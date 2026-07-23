@@ -40,6 +40,7 @@ async def client(clock: FakeClock) -> AsyncIterator[AsyncClient]:
             version=PROTOCOL_VERSION,
             heartbeat_timeout_s=30,
             session_reap_interval_s=0.01,
+            push_allowed_hosts=frozenset({"collector", "127.0.0.1"}),
         ),
         topology=build_topology(MockConfig(), seed=7),
         telemetry_clock=clock,
@@ -203,6 +204,19 @@ async def test_login_validates_envelope_credentials_and_receiver(
     )
     assert wrong_password.json()["error_code"] == 100
 
+    blocked_receiver = await client.post(
+        "/north/login",
+        json=request_body(
+            {
+                "ip": "metadata.internal",
+                "port": "80",
+                "username": "admin",
+                "password": "mockpass",
+            }
+        ),
+    )
+    assert blocked_receiver.json()["error_code"] == 1
+
     token = await login(client, ip="127.0.0.1", port="")
     assert token == "token-1"
     app = client.app
@@ -218,7 +232,7 @@ async def test_token_lifecycle_heartbeat_timeout_and_same_account_kickout(
     clock: FakeClock,
 ) -> None:
     first = await login(client)
-    second = await login(client, ip="collector-2", port="8801")
+    second = await login(client, ip="collector", port="8801")
 
     kicked = await protocol_post(client, "/north/heart", {}, first)
     assert kicked["error_code"] == 2

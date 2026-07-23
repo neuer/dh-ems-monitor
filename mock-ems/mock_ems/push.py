@@ -1,0 +1,425 @@
+"""Stateful V2.23 data and alarm push client for the Mock EMS."""
+
+from __future__ import annotations
+
+import math
+import uuid
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from mock_ems.sessions import Session, SessionStore
+from mock_ems.topology import Device, EventRule, Point, Topology
+
+
+ACK: dict[str, Any] = {
+    "error_code": 0,
+    "error_msg": "ok",
+    "data": {"status": True},
+}
+
+Delivery = Callable[
+    [str, dict[str, Any]],
+    Awaitable[Any],
+]
+
+
+class AckError(RuntimeError):
+    """Raised when a receiver does not return the exact V2.23 success ACK."""
+
+
+class PendingOverflowError(RuntimeError):
+    """Raised when unacknowledged alarm transitions reach the memory bound."""
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveAlarm:
+    guid: str
+    event_time: int
+    snapshot: str
+
+
+@dataclass(slots=True)
+class PendingData:
+    owner: Session
+    pages: list[dict[str, Any]]
+
+
+@dataclass(slots=True)
+class PendingAlarms:
+    owner: Session
+    items: list[dict[str, Any]]
+
+
+class PushCoordinator:
+    """Generate one coherent telemetry period and deliver it in ACKed pages."""
+
+    def __init__(
+        self,
+        *,
+        topology: Topology,
+        sessions: SessionStore,
+        version: str,
+        page_devices: int,
+        max_pending_alarms: int = 10_000,
+    ) -> None:
+        if page_devices <= 0:
+            raise ValueError("page_devices must be positive")
+        if max_pending_alarms <= 0:
+            raise ValueError("max_pending_alarms must be positive")
+        enabled_rule_count = sum(
+            not rule.disabled
+            for point in topology.points
+            for rule in point.rules
+        )
+        if max_pending_alarms < enabled_rule_count:
+            raise ValueError(
+                "max_pending_alarms must be at least the enabled event rule "
+                f"count ({enabled_rule_count})"
+            )
+        self.topology = topology
+        self.sessions = sessions
+        self.version = version
+        self.page_devices = page_devices
+        self.max_pending_alarms = max_pending_alarms
+        self._active_alarms: dict[tuple[str, str], ActiveAlarm] = {}
+        self._pending_data_by_token: dict[str, PendingData] = {}
+        self._pending_by_token: dict[str, PendingAlarms] = {}
+        self._alarm_overflow_count = 0
+        self._devices = {
+            device.resource_id: device for device in topology.devices
+        }
+
+    @property
+    def pending_alarm_count(self) -> int:
+        return sum(
+            len(pending.items)
+            for pending in self._pending_by_token.values()
+        )
+
+    @property
+    def alarm_overflow_count(self) -> int:
+        return self._alarm_overflow_count
+
+    async def push_once(
+        self,
+        deliver: Delivery,
+        *,
+        timestamp: int,
+    ) -> None:
+        period = int(timestamp)
+        sessions = self.sessions.active()
+        active_by_token = {session.token: session for session in sessions}
+        for pending_store in (
+            self._pending_data_by_token,
+            self._pending_by_token,
+        ):
+            for token, pending in tuple(pending_store.items()):
+                if active_by_token.get(token) is not pending.owner:
+                    pending_store.pop(token, None)
+        if not sessions:
+            return
+
+        values = {
+            point.resource_id: point.value_at(period)
+            for point in self.topology.points
+        }
+        alarm_sessions = [
+            session for session in sessions if session.alarm_subscribed
+        ]
+        first_delivery_error: Exception | None = None
+        if alarm_sessions:
+            transitions, next_active = self._evaluate_rules(values, period)
+            pending_batches = [
+                self._pending_by_token.setdefault(
+                    session.token,
+                    PendingAlarms(owner=session, items=[]),
+                )
+                for session in alarm_sessions
+            ]
+            if all(
+                len(batch.items) + len(transitions)
+                <= self.max_pending_alarms
+                for batch in pending_batches
+            ):
+                self._active_alarms = next_active
+                for batch in pending_batches:
+                    batch.items.extend(transitions)
+            elif transitions:
+                self._alarm_overflow_count += 1
+                first_delivery_error = PendingOverflowError(
+                    "alarm pending capacity reached"
+                )
+
+        for session in sessions:
+            if session.data_subscribed:
+                try:
+                    await self._push_data(session, values, period, deliver)
+                except Exception as exc:
+                    if first_delivery_error is None:
+                        first_delivery_error = exc
+
+        if not alarm_sessions:
+            if first_delivery_error is not None:
+                raise first_delivery_error
+            return
+        for session in alarm_sessions:
+            pending = self._pending_by_token[session.token]
+            if not pending.items:
+                continue
+            if not self.sessions.is_active(session):
+                self._pending_by_token.pop(session.token, None)
+                continue
+            try:
+                await _deliver(
+                    deliver,
+                    _receiver_url(session, "online_alarm_push"),
+                    {
+                        "version": self.version,
+                        "data": {"alarms": list(pending.items)},
+                    },
+                )
+            except Exception as exc:
+                if first_delivery_error is None:
+                    first_delivery_error = exc
+            else:
+                pending.items.clear()
+        if first_delivery_error is not None:
+            raise first_delivery_error
+
+    async def _push_data(
+        self,
+        session: Session,
+        values: Mapping[str, float],
+        period: int,
+        deliver: Delivery,
+    ) -> None:
+        pending = self._pending_data_by_token.get(session.token)
+        if pending is None or pending.owner is not session:
+            pending = PendingData(
+                owner=session,
+                pages=self._data_pages(values, period),
+            )
+            self._pending_data_by_token[session.token] = pending
+        while pending.pages:
+            if not self.sessions.is_active(session):
+                self._pending_data_by_token.pop(session.token, None)
+                return
+            await _deliver(
+                deliver,
+                _receiver_url(session, "online_data_push"),
+                pending.pages[0],
+            )
+            pending.pages.pop(0)
+        self._pending_data_by_token.pop(session.token, None)
+
+    def _data_pages(
+        self,
+        values: Mapping[str, float],
+        period: int,
+    ) -> list[dict[str, Any]]:
+        devices = self.topology.devices
+        total_pages = math.ceil(len(devices) / self.page_devices)
+        return [
+            {
+                "version": self.version,
+                "data": {
+                    "period": period,
+                    "page_no": offset // self.page_devices + 1,
+                    "page_size": total_pages,
+                    "devices": [
+                        self._device_payload(device, values, period)
+                        for device in devices[
+                            offset : offset + self.page_devices
+                        ]
+                    ],
+                },
+            }
+            for offset in range(0, len(devices), self.page_devices)
+        ]
+
+    def _device_payload(
+        self,
+        device: Device,
+        values: Mapping[str, float],
+        period: int,
+    ) -> dict[str, Any]:
+        points = self.topology.points_for(device.resource_id)
+        return {
+            "resource_id": device.resource_id,
+            "status": 1,
+            "points": [
+                {
+                    "resource_id": point.resource_id,
+                    "real_value": _value_string(values[point.resource_id]),
+                    "save_time": period,
+                }
+                for point in points
+            ]
+            or None,
+        }
+
+    def _evaluate_rules(
+        self,
+        values: Mapping[str, float],
+        period: int,
+    ) -> tuple[
+        list[dict[str, Any]],
+        dict[tuple[str, str], ActiveAlarm],
+    ]:
+        transitions: list[dict[str, Any]] = []
+        next_active = dict(self._active_alarms)
+        for point in self.topology.points:
+            value = values[point.resource_id]
+            device = self._devices[point.parent_id]
+            for rule in point.rules:
+                if rule.disabled:
+                    continue
+                key = (point.resource_id, rule.rule_id)
+                active = next_active.get(key)
+                if active is None and _compare(
+                    value,
+                    rule.operator,
+                    rule.operand,
+                ):
+                    active = ActiveAlarm(
+                        guid=str(
+                            uuid.uuid5(
+                                uuid.NAMESPACE_URL,
+                                (
+                                    f"dh-ems:{point.resource_id}:"
+                                    f"{rule.rule_id}:{period}"
+                                ),
+                            )
+                        ),
+                        event_time=period,
+                        snapshot=_value_string(value),
+                    )
+                    next_active[key] = active
+                    transitions.append(
+                        _alarm_payload(
+                            device,
+                            point,
+                            rule,
+                            active,
+                            msg_type=0,
+                            transition_time=period,
+                        )
+                    )
+                elif active is not None and _compare(
+                    value,
+                    rule.restore_operator,
+                    rule.restore_operand,
+                ):
+                    transitions.append(
+                        _alarm_payload(
+                            device,
+                            point,
+                            rule,
+                            active,
+                            msg_type=1,
+                            transition_time=period,
+                        )
+                    )
+                    next_active.pop(key, None)
+        return transitions, next_active
+
+
+async def _deliver(
+    deliver: Delivery,
+    url: str,
+    payload: dict[str, Any],
+) -> None:
+    ack = await deliver(url, payload)
+    if not _is_success_ack(ack):
+        raise AckError(f"receiver returned an invalid ACK for {url}")
+
+
+def _is_success_ack(ack: Any) -> bool:
+    if not isinstance(ack, Mapping):
+        return False
+    if set(ack) != {"error_code", "error_msg", "data"}:
+        return False
+    error_code = ack["error_code"]
+    data = ack["data"]
+    return (
+        isinstance(error_code, int)
+        and not isinstance(error_code, bool)
+        and error_code == 0
+        and ack["error_msg"] == "ok"
+        and isinstance(data, Mapping)
+        and set(data) == {"status"}
+        and data["status"] is True
+    )
+
+
+def _receiver_url(session: Session, endpoint: str) -> str:
+    return (
+        f"http://{session.receiver_host}:{session.receiver_port}"
+        f"/north/{endpoint}"
+    )
+
+
+def _compare(value: float, operator: str, operand: float) -> bool:
+    if operator == ">":
+        return value > operand
+    if operator == "<":
+        return value < operand
+    if operator == "=":
+        return math.isclose(value, operand, rel_tol=0.0, abs_tol=1e-9)
+    if operator == ">=":
+        return value >= operand
+    if operator == "<=":
+        return value <= operand
+    if operator == "!=":
+        return not math.isclose(value, operand, rel_tol=0.0, abs_tol=1e-9)
+    raise ValueError(f"unsupported event rule operator: {operator}")
+
+
+def _alarm_payload(
+    device: Device,
+    point: Point,
+    rule: EventRule,
+    active: ActiveAlarm,
+    *,
+    msg_type: int,
+    transition_time: int,
+) -> dict[str, Any]:
+    recovery = {
+        "recover_time": transition_time if msg_type == 1 else 0,
+        "recover_des": f"{rule.content}恢复" if msg_type == 1 else "",
+        "recover_by": "",
+    }
+    return {
+        "guid": active.guid,
+        "resource_id": point.resource_id,
+        "msg_type": msg_type,
+        "event_location": device.location,
+        "event_source": f"{device.name}/{point.name}",
+        "masked": 0,
+        "event_alarm": {
+            "event_type": rule.alarm_type,
+            "event_snapshot": active.snapshot,
+            "event_level": str(rule.level),
+            "event_time": active.event_time,
+            "content": rule.content,
+            "event_suggest": "",
+        },
+        "event_recover": recovery,
+        "event_accept": {
+            "accept_time": 0,
+            "accept_des": "",
+            "accept_by": "",
+        },
+        "event_confirm": {
+            "confirm_time": 0,
+            "confirm_des": "",
+            "confirm_by": "",
+        },
+    }
+
+
+def _value_string(value: float) -> str:
+    if value.is_integer():
+        return str(int(value))
+    return format(value, "g")

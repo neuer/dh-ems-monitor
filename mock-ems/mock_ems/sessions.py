@@ -92,6 +92,15 @@ class SessionStore:
             raise ProtocolError(2)
         session.last_heartbeat = self._clock()
 
+    def is_active(self, session: Session) -> bool:
+        if self._sessions.get(session.token) is not session:
+            return False
+        if self._clock() - session.last_heartbeat >= self._heartbeat_timeout_s:
+            self._remove(session)
+            self._remember_expired(session.token)
+            return False
+        return True
+
     def logout(self, session: Session) -> None:
         self._remove(session)
 

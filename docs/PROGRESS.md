@@ -4,11 +4,18 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T1_03`
-- 原因：T1-02 开发、复审与运行验收完成，下一项必须为 T1-03
-- 最近完成：T1-02 Mock EMS 北向服务端（commit 为包含本文件的提交）
+- 状态：`READY_FOR_T1_04`
+- 原因：T1-03 开发、复审与容器推送验收完成，下一项必须为 T1-04
+- 最近完成：T1-03 Mock EMS 推送客户端（commit 为包含本文件的提交）
 - 当前任务：无
 - `IN_PROGRESS`：无
+- T1-03 开始时间：2026-07-24T01:25:50+08:00；基线提交：`eba29ec`
+- T1-03 RED：目标 pytest collection 因 `mock_ems.push` 不存在按预期失败；应用生命周期推送配置、HTTP 客户端依赖与 Compose 运行值契约分别先红；复审回归继续复现总页数、失败页重试、告警独立投递、会话淘汰、严格 ACK、token 重用、pending 容量与双 transition 零进展等缺口
+- T1-03 GREEN：Push 目标 pytest 13/13、Mock pytest 29/29；`make ci` → Python 36/36（backend 7 + mock-ems 29）+ frontend build + ruff + 24 项规格回归全绿
+- T1-03 协议：每轮同 period 全量分页，`page_size` 按 OpenAPI 表示总页数；失败页保持原 period / page_no，收到严格布尔 ACK 后才续页；数据通道失败不阻断 event_rules 的真实产生 / 恢复判定，同 guid msg_type 0/1 未 ACK 前保留
+- T1-03 安全与容量：回调主机默认只允许 `collector`；每页 / 告警前复核 Session 对象身份，token 重用不继承旧 pending；未 ACK 告警默认上限 10000 且不小于启用规则数，溢出按尝试计数并保持规则状态事务性
+- T1-03 容器：最终镜像 `pip check` 无破损；真实 Docker 网络 ACK 接收器观察到 128 台按 50 / 50 / 28 三页顺序推送，三页 `page_size=3`、period 一致；临时容器已清理，开发 Compose 7 服务持续运行
+- T1-03 复审：多轮独立审查发现的问题均逐项复现并关闭；最终终审 Critical / Important / Minor = 0 / 0 / 0
 - T1-02 开始时间：2026-07-24T01:10:00+08:00；基线提交：`3f7878e`
 - T1-02 RED：目标 pytest collection 因 `mock_ems.application` 不存在按预期失败；Docker 契约因缺少 Mock 依赖锁与 `python -m mock_ems` 入口按预期失败；审查回归先复现错误心跳续期、墙上时钟驱动会话超时、非标准错误文案与仅 ASGI 测试等缺口
 - T1-02 GREEN：Mock pytest 16/16（含真实 TCP/Uvicorn 入口、token header、30s 主动清理、错误心跳不续期、同账号互踢、单调会话时钟、真实并发补数、有界过期 token 墓碑与 V2.23 精确错误文案）；`make ci` → Python 23/23 + frontend build + ruff + 24 项规格回归全绿
@@ -49,7 +56,7 @@
 
 ## 最近验证（2026-07-24）
 
-- `make ci` → Python pytest 23/23（backend 7 + mock-ems 16）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
+- `make ci` → Python pytest 36/36（backend 7 + mock-ems 29）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
 - `docker compose ... ps` → api / collector / worker / mock-ems / frontend / redis / timescaledb 共 7 服务运行；API、collector、frontend HTTP 200；Redis PONG。
 - Mock EMS 真实容器 HTTP → 登录、空间 / 设备 / 测点配置、实时值与 5min 历史值链路通过；镜像 `pip check` 通过。
 - `timescale/timescaledb:2.17.2-pg16` → 20 张业务表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式运行阶段日志无 ERROR / FATAL / PANIC。
@@ -60,7 +67,7 @@
 | Sprint | 状态 | 最后任务 | 验证 |
 |---|---|---|---|
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
-| Sprint 1 | IN_PROGRESS | T1-02 | Mock pytest 16/16；真实 TCP 与容器 HTTP 通过；30s 超时、互踢、补数硬约束及协议错误语义通过 |
+| Sprint 1 | IN_PROGRESS | T1-03 | Push pytest 13/13；真实容器三页 ACK 推送；规则产生 / 恢复、失败重试、会话与容量边界通过 |
 | Sprint 2 | NOT_STARTED | — | — |
 | Sprint 3 | NOT_STARTED | — | — |
 | Sprint 4 | NOT_STARTED | — | — |

@@ -36,7 +36,9 @@ class DevelopmentComposeTests(unittest.TestCase):
         )
         lock = (ROOT / "mock-ems/requirements.lock").read_text(encoding="utf-8")
         self.assertIn("fastapi~=0.115", declaration)
+        self.assertIn("httpx~=0.28", declaration)
         self.assertIn("fastapi==0.139.2", lock)
+        self.assertIn("httpx==0.28.1", lock)
         self.assertIn("uvicorn==0.51.0", lock)
 
     def test_compose_build_contexts_and_dev_addresses_match_the_contract(self) -> None:
@@ -55,6 +57,23 @@ class DevelopmentComposeTests(unittest.TestCase):
             "MOCK_EMS_PASSWORD: ${MOCK_EMS_PASSWORD:-mockpass}",
             compose,
         )
+        self.assertIn(
+            "MOCK_PUSH_INTERVAL_S: ${MOCK_PUSH_INTERVAL_S:-10}",
+            compose,
+        )
+        self.assertIn(
+            "MOCK_PUSH_PAGE_DEVICES: ${MOCK_PUSH_PAGE_DEVICES:-50}",
+            compose,
+        )
+        self.assertIn(
+            "MOCK_PUSH_ALLOWED_HOSTS: ${MOCK_PUSH_ALLOWED_HOSTS:-collector}",
+            compose,
+        )
+        self.assertIn(
+            "MOCK_PUSH_MAX_PENDING_ALARMS: "
+            "${MOCK_PUSH_MAX_PENDING_ALARMS:-10000}",
+            compose,
+        )
 
         expected = (
             "base_url=http://mock-ems:9000, "
@@ -64,6 +83,10 @@ class DevelopmentComposeTests(unittest.TestCase):
         dev_spec = (ROOT / "docs/DEV-SPEC.md").read_text(encoding="utf-8")
         self.assertIn("MOCK_EMS_USERNAME=admin", env_example)
         self.assertIn("MOCK_EMS_PASSWORD=mockpass", env_example)
+        self.assertIn("MOCK_PUSH_INTERVAL_S=10", env_example)
+        self.assertIn("MOCK_PUSH_PAGE_DEVICES=50", env_example)
+        self.assertIn("MOCK_PUSH_ALLOWED_HOSTS=collector", env_example)
+        self.assertIn("MOCK_PUSH_MAX_PENDING_ALARMS=10000", env_example)
         self.assertIn(expected, env_example)
         self.assertIn("http://mock-ems:9000", dev_spec)
         self.assertIn("recv_host=collector, recv_port=8800", dev_spec)

@@ -1,3 +1,4 @@
 # Mock EMS runtime
 fastapi~=0.115
+httpx~=0.28
 uvicorn[standard]

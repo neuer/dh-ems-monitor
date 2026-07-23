@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import math
 import os
 import re
 import time
@@ -13,9 +14,11 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, Request
 
 from mock_ems.protocol import PROTOCOL_VERSION, ProtocolError, response
+from mock_ems.push import Delivery, PushCoordinator
 from mock_ems.sessions import Session, SessionStore
 from mock_ems.topology import (
     Device,
@@ -46,12 +49,33 @@ class ServerConfig:
     version: str = PROTOCOL_VERSION
     heartbeat_timeout_s: int = 30
     session_reap_interval_s: float = 1.0
+    push_interval_s: float = 10.0
+    push_page_devices: int = 50
+    push_max_pending_alarms: int = 10_000
+    push_allowed_hosts: frozenset[str] = frozenset({"collector"})
 
     def __post_init__(self) -> None:
         if self.heartbeat_timeout_s <= 0:
             raise ValueError("heartbeat_timeout_s must be positive")
-        if self.session_reap_interval_s <= 0:
+        if (
+            not math.isfinite(self.session_reap_interval_s)
+            or self.session_reap_interval_s <= 0
+        ):
             raise ValueError("session_reap_interval_s must be positive")
+        if (
+            not math.isfinite(self.push_interval_s)
+            or self.push_interval_s <= 0
+        ):
+            raise ValueError("push_interval_s must be positive")
+        if self.push_page_devices <= 0:
+            raise ValueError("push_page_devices must be positive")
+        if self.push_max_pending_alarms <= 0:
+            raise ValueError("push_max_pending_alarms must be positive")
+        if not self.push_allowed_hosts or any(
+            not HOST_PATTERN.fullmatch(host)
+            for host in self.push_allowed_hosts
+        ):
+            raise ValueError("push_allowed_hosts must contain valid hostnames")
 
     @classmethod
     def from_env(
@@ -69,11 +93,45 @@ class ServerConfig:
             raise ValueError(
                 "MOCK_HEARTBEAT_TIMEOUT_S must be a positive integer"
             )
+        try:
+            push_interval = float(source.get("MOCK_PUSH_INTERVAL_S", "10"))
+        except ValueError as exc:
+            raise ValueError(
+                "MOCK_PUSH_INTERVAL_S must be a positive number"
+            ) from exc
+        try:
+            push_page_devices = int(
+                source.get("MOCK_PUSH_PAGE_DEVICES", "50")
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "MOCK_PUSH_PAGE_DEVICES must be a positive integer"
+            ) from exc
+        try:
+            push_max_pending_alarms = int(
+                source.get("MOCK_PUSH_MAX_PENDING_ALARMS", "10000")
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "MOCK_PUSH_MAX_PENDING_ALARMS must be a positive integer"
+            ) from exc
+        push_allowed_hosts = frozenset(
+            host.strip()
+            for host in source.get(
+                "MOCK_PUSH_ALLOWED_HOSTS",
+                "collector",
+            ).split(",")
+            if host.strip()
+        )
         return cls(
             username=source.get("MOCK_EMS_USERNAME", "admin"),
             password=source.get("MOCK_EMS_PASSWORD", "mockpass"),
             version=source.get("MOCK_EMS_VERSION", PROTOCOL_VERSION),
             heartbeat_timeout_s=timeout,
+            push_interval_s=push_interval,
+            push_page_devices=push_page_devices,
+            push_max_pending_alarms=push_max_pending_alarms,
+            push_allowed_hosts=push_allowed_hosts,
         )
 
 
@@ -94,6 +152,13 @@ class MockEmsService:
             clock=session_clock,
             token_factory=token_factory,
             heartbeat_timeout_s=config.heartbeat_timeout_s,
+        )
+        self.push = PushCoordinator(
+            topology=topology,
+            sessions=self.sessions,
+            version=config.version,
+            page_devices=config.push_page_devices,
+            max_pending_alarms=config.push_max_pending_alarms,
         )
         self.offline_value_lock = asyncio.Lock()
         self.offline_value_delay_s = 0.0
@@ -134,6 +199,7 @@ class MockEmsService:
         if (
             not isinstance(host, str)
             or not HOST_PATTERN.fullmatch(host)
+            or host not in self.config.push_allowed_hosts
             or not isinstance(port, str)
             or not isinstance(username, str)
             or not USERNAME_PATTERN.fullmatch(username)
@@ -367,6 +433,7 @@ def create_app(
     telemetry_clock: Callable[[], float] = time.time,
     session_clock: Callable[[], float] = time.monotonic,
     token_factory: Callable[[], str] | None = None,
+    push_delivery: Delivery | None = None,
 ) -> FastAPI:
     active_config = ServerConfig.from_env() if config is None else config
     active_topology = build_topology() if topology is None else topology
@@ -380,13 +447,39 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        http_client: httpx.AsyncClient | None = None
+        active_delivery = push_delivery
+        if active_delivery is None:
+            http_client = httpx.AsyncClient(
+                timeout=5,
+                trust_env=False,
+            )
+
+            async def deliver(
+                url: str,
+                payload: dict[str, Any],
+            ) -> dict[str, Any]:
+                assert http_client is not None
+                result = await http_client.post(url, json=payload)
+                result.raise_for_status()
+                return result.json()
+
+            active_delivery = deliver
+
         reaper = asyncio.create_task(_session_reaper(service))
+        pusher = asyncio.create_task(
+            _push_loop(service, active_delivery),
+        )
         try:
             yield
         finally:
-            reaper.cancel()
-            with suppress(asyncio.CancelledError):
-                await reaper
+            for task in (reaper, pusher):
+                task.cancel()
+            for task in (reaper, pusher):
+                with suppress(asyncio.CancelledError):
+                    await task
+            if http_client is not None:
+                await http_client.aclose()
 
     app = FastAPI(
         title="DH-EMS Mock EMS",
@@ -490,6 +583,23 @@ async def _session_reaper(service: MockEmsService) -> None:
     while True:
         await asyncio.sleep(service.config.session_reap_interval_s)
         service.sessions.expire_stale()
+
+
+async def _push_loop(
+    service: MockEmsService,
+    deliver: Delivery,
+) -> None:
+    while True:
+        try:
+            await service.push.push_once(
+                deliver,
+                timestamp=int(service.telemetry_clock()),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception("Mock EMS push cycle failed")
+        await asyncio.sleep(service.config.push_interval_s)
 
 
 def _integer(value: Any) -> int:

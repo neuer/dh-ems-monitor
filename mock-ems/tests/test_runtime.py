@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import json
 import os
+import queue
 import socket
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
 
 from mock_ems.protocol import PROTOCOL_VERSION
+from mock_ems.push import ACK
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,12 +28,39 @@ def _available_port() -> int:
 
 def test_module_entrypoint_serves_real_tcp_and_token_header() -> None:
     port = _available_port()
+    received: queue.Queue[tuple[str, dict]] = queue.Queue()
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers["content-length"])
+            payload = json.loads(self.rfile.read(length))
+            received.put((self.path, payload))
+            body = json.dumps(ACK).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _format: str, *_args: object) -> None:
+            return
+
+    receiver = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
+    receiver_thread = threading.Thread(
+        target=receiver.serve_forever,
+        daemon=True,
+    )
+    receiver_thread.start()
+    receiver_port = receiver.server_address[1]
     environment = os.environ.copy()
     environment.update(
         {
             "MOCK_PORT": str(port),
             "MOCK_EMS_USERNAME": "admin",
             "MOCK_EMS_PASSWORD": "mockpass",
+            "MOCK_PUSH_INTERVAL_S": "0.05",
+            "MOCK_PUSH_PAGE_DEVICES": "200",
+            "MOCK_PUSH_ALLOWED_HOSTS": "127.0.0.1",
             "PYTHONPATH": str(ROOT),
         }
     )
@@ -68,8 +100,8 @@ def test_module_entrypoint_serves_real_tcp_and_token_header() -> None:
                 json={
                     "version": PROTOCOL_VERSION,
                     "data": {
-                        "ip": "collector",
-                        "port": "8800",
+                        "ip": "127.0.0.1",
+                        "port": str(receiver_port),
                         "username": "admin",
                         "password": "mockpass",
                     },
@@ -91,6 +123,22 @@ def test_module_entrypoint_serves_real_tcp_and_token_header() -> None:
                 "error_msg": "ok",
                 "data": {},
             }
+
+            subscribed = client.post(
+                f"{base_url}/north/online_data_subscribe",
+                json={
+                    "version": PROTOCOL_VERSION,
+                    "data": {"subscribe": True},
+                },
+                headers={"token": token},
+                timeout=1,
+            )
+            assert subscribed.json()["error_code"] == 0
+            push_path, push_payload = received.get(timeout=2)
+            assert push_path == "/north/online_data_push"
+            assert push_payload["version"] == PROTOCOL_VERSION
+            assert push_payload["data"]["page_no"] == 1
+            assert len(push_payload["data"]["devices"]) == 128
     finally:
         client.close()
         if process.poll() is None:
@@ -100,6 +148,9 @@ def test_module_entrypoint_serves_real_tcp_and_token_header() -> None:
         except subprocess.TimeoutExpired:
             process.kill()
             output = process.communicate(timeout=3)[0]
+        receiver.shutdown()
+        receiver.server_close()
+        receiver_thread.join(timeout=3)
 
     assert not startup_error, f"{startup_error}\n{output}"
     assert process.returncode is not None

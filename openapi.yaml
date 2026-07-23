@@ -3,9 +3,9 @@ info:
   title: 动环监控平台 API
   version: 1.0.0
   description: |
-    对应 PRD v1.3。两组端点：
+    对应 PRD v1.4 已确认开发基线。两组端点：
     1. 平台自身 REST API：/api/v1/**，JWT 鉴权（AD 登录换发）；标注"仅管理员"的端点需 role=admin。
-    2. EMS 北向推送接收：/north/**，由共济 EMS 调用，token 请求头鉴权 + 来源 IP 白名单。
+    2. EMS 北向推送接收：/north/**，由共济 EMS 调用；应用层强制来源 IP 白名单，token 请求头有则校验。
     时间：REST API 一律 ISO8601（UTC）；前端展示转 Asia/Shanghai。
     WebSocket（非 OpenAPI 范畴）：/api/v1/ws，连接后首条消息 {"token":"<JWT>"} 完成鉴权；
     订阅消息 {"sub":["overview","device:0_227","alarms","system"]}；服务端按频道推送增量。
@@ -386,7 +386,7 @@ paths:
       summary: 通知流水（FR-504）
       parameters:
         - { name: channel, in: query, schema: { type: string, enum: [voice, sms, wecom, email] } }
-        - { name: status, in: query, schema: { type: string, enum: [pending, sent, failed] } }
+        - { name: status, in: query, schema: { type: string, enum: [pending, retrying, sent, failed] } }
         - { name: q, in: query, schema: { type: string } }
         - { $ref: '#/components/parameters/Page' }
         - { $ref: '#/components/parameters/PageSize' }
@@ -403,6 +403,22 @@ paths:
                         type: array
                         items: { $ref: '#/components/schemas/NotificationLog' }
           description: OK
+  /api/v1/notify/test:
+    post:
+      tags: [notify]
+      summary: 指定渠道与成员发送测试消息（FR-509，仅管理员）
+      description: 不经过告警路由；仍写 notifications(kind=test) 与 audit_logs，响应不暴露渠道密钥。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotifyTestRequest' }
+      responses:
+        '200':
+          description: 测试发送流水
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationLog' }
 
   # ================= Webhook =================
   /api/v1/webhooks:
@@ -544,6 +560,42 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SyncJob' }
           description: OK
+  /api/v1/system/backfill:
+    post:
+      tags: [system]
+      summary: 手动创建断线补数任务（仅管理员）
+      description: 写审计；数据补数由服务端强制拆成每批不超过 100 测点、每片不超过 1 天，全局严格串行且批间隔至少 2 秒。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ManualBackfillRequest' }
+      responses:
+        '202':
+          description: 已排队
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/BackfillJob' }
+  /api/v1/system/initialize:
+    post:
+      tags: [system]
+      summary: 创建首次上线历史初始化任务（仅管理员）
+      description: 写审计；复用全局串行补数队列，先告警后数据，同一时刻仅允许一个初始化计划处于活动状态。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InitializeRequest' }
+      responses:
+        '202':
+          description: 已排队
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/BackfillJob' }
   /api/v1/system/jobs:
     get:
       tags: [system]
@@ -615,8 +667,8 @@ paths:
       tags: [ems-ingress]
       summary: 接收 EMS 周期数据推送（§4.4）
       description: |
-        鉴权：来源 IP 白名单（必须，网络层执行）；token 请求头有则校验（EMS 推送是否携带以 M0 实测为准）。
-        铁律：校验后立即入队并返回，处理耗时 < 200ms。
+        鉴权：应用层强制校验来源 IP 白名单；网络 ACL 仅作纵深防御。token 请求头有则校验（EMS 推送是否携带以 M0 实测为准）。
+        铁律：校验后立即入队并返回 V2.23 envelope，处理耗时 < 200ms。
         键名容错：page_size / page_num 均接受；(period, page_no) 幂等去重。
       security: []
       requestBody:
@@ -634,7 +686,7 @@ paths:
     post:
       tags: [ems-ingress]
       summary: 接收 EMS 告警推送（§4.5）
-      description: 鉴权与 ACK 要求同数据推送（IP 白名单必须、token 有则校验）；guid 幂等；msg_type 0/1/2/3 驱动状态机，乱序按 event_time 容错。
+      description: 鉴权与 ACK 要求同数据推送（应用层 IP 白名单必须、token 有则校验）；guid 幂等；msg_type 0/1/2/3 按各自生命周期时间容错，非产生消息先到时建立 occurred=false 骨架行。
       security: []
       requestBody:
         required: true
@@ -838,17 +890,19 @@ components:
         guid: { type: string }
         resource_id: { type: string }
         resource_kind: { type: string, enum: [point, device, space, platform] }
-        level: { type: integer }
+        occurred: { type: boolean, readOnly: true, description: false 为仅供乱序合并的骨架，常规查询不返回 }
+        level: { type: integer, nullable: true }
         event_type: { type: integer, nullable: true }
-        content: { type: string }
+        content: { type: string, nullable: true }
         snapshot: { type: string, nullable: true }
-        event_time: { type: string, format: date-time }
-        event_location: { type: string }
-        event_source: { type: string }
+        event_time: { type: string, format: date-time, nullable: true }
+        event_location: { type: string, nullable: true }
+        event_source: { type: string, nullable: true }
         masked: { type: boolean }
         silenced: { type: boolean }
         storm_merged: { type: boolean }
         dedup_count: { type: integer }
+        dedup_parent_guid: { type: string, nullable: true }
         last_occur_at: { type: string, format: date-time, nullable: true }
         recovered: { type: boolean }
         recover_time: { type: string, format: date-time, nullable: true }
@@ -997,11 +1051,21 @@ components:
         kind: { type: string, enum: [alarm, remind, recover, storm_summary, selfmon, test] }
         channel: { type: string, enum: [voice, sms, wecom, email] }
         receiver: { type: string }
-        status: { type: string, enum: [pending, sent, failed] }
+        status: { type: string, enum: [pending, retrying, sent, failed] }
         attempt: { type: integer }
+        next_attempt_at: { type: string, format: date-time, nullable: true }
+        sent_at: { type: string, format: date-time, nullable: true }
         error: { type: string, nullable: true }
         cost_ms: { type: integer, nullable: true }
         created_at: { type: string, format: date-time }
+
+    NotifyTestRequest:
+      type: object
+      required: [channel, receiver, text]
+      properties:
+        channel: { type: string, enum: [voice, sms, wecom, email] }
+        receiver: { type: string, minLength: 1 }
+        text: { type: string, minLength: 1, maxLength: 500, description: 纯文本，不允许链接 }
 
     WebhookEndpoint:
       type: object
@@ -1009,7 +1073,7 @@ components:
       properties:
         id: { type: integer, readOnly: true }
         name: { type: string }
-        url: { type: string, description: 限内网白名单 }
+        url: { type: string, format: uri, description: 仅 http/https；每次投递全量解析并校验内网 CIDR，禁止重定向 }
         secret: { type: string, writeOnly: true, description: HMAC 密钥，返回时脱敏 }
         enabled: { type: boolean, default: true }
         level_filter:
@@ -1028,7 +1092,9 @@ components:
         endpoint_id: { type: integer }
         alarm_guid: { type: string, nullable: true }
         event: { type: string }
-        status: { type: string, enum: [sent, failed] }
+        status: { type: string, enum: [pending, retrying, sent, failed] }
+        attempt: { type: integer }
+        next_attempt_at: { type: string, format: date-time, nullable: true }
         http_code: { type: integer, nullable: true }
         cost_ms: { type: integer, nullable: true }
         error: { type: string, nullable: true }
@@ -1081,6 +1147,25 @@ components:
         trigger: { type: string, enum: [reconnect, manual, deploy] }
         error: { type: string, nullable: true }
 
+    ManualBackfillRequest:
+      type: object
+      required: [kind, window_start, window_end]
+      properties:
+        kind: { type: string, enum: [data, alarm, both] }
+        window_start: { type: string, format: date-time }
+        window_end: { type: string, format: date-time, description: 数据窗口超过 1 天时由服务端按天切片 }
+        point_ids:
+          type: array
+          maxItems: 100
+          description: kind 包含 data 时可选；为空表示全部活动测点，服务端仍按每批最多 100 点切分
+          items: { type: string }
+
+    InitializeRequest:
+      type: object
+      properties:
+        alarm_days: { type: integer, minimum: 1, maximum: 30, default: 30 }
+        data_days: { type: integer, minimum: 0, maximum: 7, default: 7 }
+
     SystemHealth:
       type: object
       properties:
@@ -1130,7 +1215,7 @@ components:
 
     Settings:
       type: object
-      description: 键集合 = app_settings（ems / heartbeat / debounce / storm / remind / recover_notice / freshness / backfill / reconcile / voice）。PUT 部分提交；密钥字段仅写不读。
+      description: 键集合 = app_settings（ems，含 allowed_sources / heartbeat / debounce / storm / remind / recover_notice / freshness / backfill / reconcile / voice / webhook，含 allowed_cidrs）。PUT 部分提交；密钥字段仅写不读。
       additionalProperties: true
       example:
         heartbeat: { interval_s: 15, fail_threshold: 2 }
@@ -1159,7 +1244,8 @@ components:
           properties:
             period: { type: integer, format: int64, description: Unix 秒，同周期多包一致 }
             page_no: { type: integer }
-            page_size: { type: integer, description: 现场可能为 page_num，解析层容错 }
+            page_size: { type: integer, description: V2.23 字段表使用此键，表示总页数 }
+            page_num: { type: integer, description: V2.23 示例使用的 page_size 别名，表示总页数 }
             devices:
               type: array
               items:
@@ -1177,62 +1263,79 @@ components:
                         real_value: { type: string, description: 字符串数值，入库前 float 化 }
                         save_time: { type: integer, format: int64, description: Unix 秒 }
 
+    EmsAlarmItem:
+      type: object
+      required: [guid, resource_id, msg_type]
+      properties:
+        guid: { type: string }
+        resource_id: { type: string }
+        msg_type: { type: integer, enum: [0, 1, 2, 3], description: 0产生 1恢复 2受理 3确认 }
+        event_location: { type: string }
+        event_source: { type: string }
+        masked: { type: integer, enum: [0, 1] }
+        event_alarm:
+          type: object
+          nullable: true
+          properties:
+            event_type: { type: integer }
+            event_snapshot: { type: string }
+            event_level: { type: string }
+            event_time: { type: integer, format: int64 }
+            content: { type: string }
+            event_suggest: { type: string }
+        event_recover:
+          type: object
+          nullable: true
+          properties:
+            recover_time: { type: integer, format: int64 }
+            recover_des: { type: string }
+            recover_by: { type: string }
+        event_accept:
+          type: object
+          nullable: true
+          properties:
+            accept_time:
+              nullable: true
+              oneOf:
+                - { type: integer, format: int64, description: Unix 秒 }
+                - { type: string, description: V2.23 表格声明为字符串；0 或空串视为未知 }
+            accept_des: { type: string }
+            accept_by: { type: string }
+        event_confirm:
+          type: object
+          nullable: true
+          properties:
+            confirm_time:
+              nullable: true
+              oneOf:
+                - { type: integer, format: int64, description: Unix 秒 }
+                - { type: string, description: V2.23 表格声明为字符串；0 或空串视为未知 }
+            confirm_des: { type: string }
+            confirm_by: { type: string }
+
     EmsAlarmPush:
       type: object
       properties:
         version: { type: string }
         data:
           type: object
+          description: V2.23 文档表格使用 alarms、示例使用 alarm；两种键名同时接受
           properties:
             alarms:
               type: array
-              items:
-                type: object
-                properties:
-                  guid: { type: string }
-                  resource_id: { type: string }
-                  msg_type: { type: integer, enum: [0, 1, 2, 3], description: 0产生 1恢复 2受理 3确认 }
-                  event_location: { type: string }
-                  event_source: { type: string }
-                  masked: { type: integer, enum: [0, 1] }
-                  event_alarm:
-                    type: object
-                    nullable: true
-                    properties:
-                      event_type: { type: integer }
-                      event_snapshot: { type: string }
-                      event_level: { type: string }
-                      event_time: { type: integer, format: int64 }
-                      content: { type: string }
-                      event_suggest: { type: string }
-                  event_recover:
-                    type: object
-                    nullable: true
-                    properties:
-                      recover_time: { type: integer, format: int64 }
-                      recover_des: { type: string }
-                      recover_by: { type: string }
-                  event_accept:
-                    type: object
-                    nullable: true
-                    properties:
-                      accept_time: {}
-                      accept_des: { type: string }
-                      accept_by: { type: string }
-                  event_confirm:
-                    type: object
-                    nullable: true
-                    properties:
-                      confirm_time: {}
-                      confirm_des: { type: string }
-                      confirm_by: { type: string }
+              items: { $ref: '#/components/schemas/EmsAlarmItem' }
+            alarm:
+              type: array
+              items: { $ref: '#/components/schemas/EmsAlarmItem' }
 
     EmsAck:
       type: object
+      required: [error_code, error_msg, data]
       properties:
         error_code: { type: integer, example: 0 }
         error_msg: { type: string, example: ok }
         data:
           type: object
+          required: [status]
           properties:
             status: { type: boolean, example: true }

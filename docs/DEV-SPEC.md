@@ -4,21 +4,23 @@
 
 ## 0. 自主运行边界（先读）
 
-**无干预可达终点** = TASKS.md Sprint 0–6 全部 DoD：Mock 上验收 A1–A8 / A10–A12 自动化全绿 + A13 压测脚本就绪 + `docker-compose.prod.yml` 一键可起。
-**必须人工的部分** = 真机阶段 R-01 / R-02（EMS 账号、防火墙、现场差异核实、灰度切换）——这是物理边界，不是文档缺口。到达终点后停下，输出交付说明。
+**无干预可达终点** = TASKS.md Sprint 0–6 全部开发 DoD：Mock 上验收 A1–A8 / A10–A12 自动化全绿 + `A13-smoke` 在 500 设备 / 1 万测点规模短时通过 + `docker-compose.prod.yml` 用测试证书完成静态配置与隔离验证。
+**必须人工的部分** = `A13-soak` 连续 ≥24h、真实内网 CA 证书、真机阶段 R-01 / R-02（EMS 账号、防火墙、现场差异核实、灰度切换）——这是时间 / 外部系统边界，不是代码缺口。到达无干预终点后停下，输出交付说明，不得把人工门禁标为完成。
 
 ## 1. 服务拓扑与端口（唯一事实）
 
 | 服务 | 容器名/hostname | 容器端口 | 宿主端口(dev) | 说明 |
 |---|---|---|---|---|
-| timescaledb | timescaledb | 5432 | 15432 | 挂载 schema.sql 至 initdb.d |
-| redis | redis | 6379 | 16379 | `--appendonly yes` |
-| mock-ems | mock-ems | 9000 | 9000 | 北向接口 + `/mock/*` 控制面同端口 |
-| api | api | 8000 | 8000 | FastAPI REST + WS |
-| collector | collector | 8800 | 8800 | EMS 会话 + 推送接收 HTTP 服务 |
+| timescaledb | timescaledb | 5432 | `${DB_PORT:-25432}` | 挂载 schema.sql 至 initdb.d |
+| redis | redis | 6379 | `${REDIS_PORT:-26379}` | `--appendonly yes` |
+| mock-ems | mock-ems | 9000 | `${MOCK_EMS_PORT:-29000}` | 北向接口 + `/mock/*` 控制面同端口 |
+| api | api | 8000 | `${API_PORT:-28000}` | FastAPI REST + WS |
+| collector | collector | 8800 | `${COLLECTOR_RECV_PORT:-28800}` | EMS 会话 + 推送接收 HTTP 服务 |
 | worker | worker | — | — | 队列消费 / 告警引擎 / 通知 / 导出 |
-| frontend | frontend | 5173 | 5173 | vite dev，proxy `/api`→api:8000 |
-| nginx（仅 prod） | nginx | 443 | 443 | 静态 + 反代 api/ws |
+| frontend | frontend | 5173 | `${FRONTEND_PORT:-25173}` | vite dev，proxy `/api`→api:8000 |
+| nginx（仅 prod） | nginx | 443 | `${HTTPS_PORT:-28443}` | 静态 + 反代 api/ws |
+
+**端口原则**：容器端口与服务间地址固定，宿主端口全部可覆盖且默认使用高位避让值；只允许修改 `.env` 的宿主映射，不能把宿主端口写进容器间 URL。Compose 项目名默认 `${COMPOSE_PROJECT_NAME:-dcm}`，并行任务必须使用独立项目名与独立命名卷。
 
 **三方约定值（dev）**：EMS base_url = `http://mock-ems:9000`；平台推送接收地址 = `recv_host=collector, recv_port=8800`。首启种子（见 §3）自动写入 app_settings，mock 从 login 报文取地址回推——三处由同一组值贯通。
 
@@ -29,6 +31,7 @@ backend 同一镜像三入口：`python -m app.entry.api` / `app.entry.collector
 ## 3. .env 与首启种子
 
 - `.env.example` 随包提供（复制为 `.env` 即可跑 dev，所有默认值可用）。
+- 宿主端口与规模参数必须由 Compose 插值读取：`COMPOSE_PROJECT_NAME`、`DB_PORT`、`REDIS_PORT`、`MOCK_EMS_PORT`、`API_PORT`、`COLLECTOR_RECV_PORT`、`FRONTEND_PORT`、`MOCK_DEVICES`、`MOCK_POINTS`。预检发现端口占用时只改当前仓库 `.env`，不得停止或重配其他项目。
 - **首启种子行为**：api 启动时若 `app_settings.ems.base_url` 为占位值（含 `EMS_IP`），且 `ENV=dev`，则覆写为 §1 的 dev 三方约定值。生产环境绝不自动覆写。
 - SECRET_KEY 的 dev 默认值是合法 Fernet key，仅限开发；`docs/OPS.md` 必须写明生产生成方式。
 
@@ -37,6 +40,8 @@ backend 同一镜像三入口：`python -m app.entry.api` / `app.entry.collector
 **backend（requirements.txt）**：fastapi~=0.115 · uvicorn[standard] · sqlalchemy[asyncio]~=2.0 · asyncpg · redis~=5.0 · httpx · pydantic-settings~=2.0 · **ldap3**（纯 Python，禁用 python-ldap——需编译原生库）· cryptography（Fernet）· openpyxl · loguru · apscheduler~=3.10（AsyncIOScheduler；**不引入 Celery**）· websockets
 **frontend（package.json）**：vue@3 · vite@5 · pinia · vue-router@4 · echarts@5 · axios
 **镜像**：python:3.12-slim · node:20-alpine · timescale/timescaledb:2.17.2-pg16 · redis:7-alpine · nginx:1.27-alpine
+
+主版本约束用于表达维护边界，实际构建必须同时提交精确解析结果：后端 `requirements.lock`、前端 `package-lock.json`。CI / Docker 构建只从锁文件安装（Python 使用锁定安装，Node 使用 `npm ci`）；任何依赖更新必须显式更新锁文件并单独审查。
 
 ## 5. MOCK_AD（开发登录）
 
@@ -90,6 +95,8 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 
 默认 128 台配比：UPS×4、精密空调×8、配电柜×6、温湿度×80、蓄电池组×4、柴发×1、其余用"虚拟设备(8点)"补足。AI 波形 = 基线 + 幅度·sin(t/周期) + 高斯噪声；DI 每 10–60 分钟随机翻转一次（有规则的 DI 默认保持正常态，仅由注入触发）。
 
+`MOCK_POINTS=0` 时保留模板自然点数；正数时生成器必须在保留每台设备至少一个测点的前提下，按稳定设备 ID 顺序轮询增补 `虚拟AI-NNNNN`，或从模板尾部确定性裁剪，最终总数必须精确等于目标。容量门禁固定使用 `MOCK_DEVICES=500 MOCK_POINTS=10000`，测试必须断言设备数和测点数，避免只放大设备却未达到设计测点规模。
+
 ## 9. WebSocket 消息格式（`/api/v1/ws`）
 
 ```jsonc
@@ -105,8 +112,28 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 
 - 入口 `tests/e2e/run.sh`：compose 起环境 → 等 healthz → pytest。A6 由 run.sh 内 `docker compose restart api collector worker` 实现（pytest 标记 external）。
 - 时间敏感场景：pytest fixture 先 `PUT /api/v1/settings` 将 `debounce.window_min=0.2`、`remind.interval_min=0.2`（分钟为单位允许小数），跑完 reset。
-- A13：`tests/perf/soak.sh`，`MOCK_DEVICES=500` 重启 mock 后运行，输出 §7.1 指标报告；不入常规 CI。
+- `A13-smoke`：`tests/perf/smoke.sh`，以 `MOCK_DEVICES=500 MOCK_POINTS=10000` 启动独立 Compose 项目，等待稳态后短时采样全部 §7.1 指标；进入 Sprint 6 开发 DoD。
+- `A13-soak`：`tests/perf/soak.sh`，同规模连续运行 ≥24h，输出含时间窗、样本量、P95、最大队列深度和失败计数的报告；人工 / 夜间触发，不入常规 CI，也不属于目标模式完成条件。
 
 ## 11. 前端工程约定
 
 vite proxy：`/api` 与 `/api/v1/ws`(ws:true) → `http://api:8000`。设计 tokens 从 `docs/ui-prototype.html` 的 `:root` 原样迁移为 `src/styles/tokens.css`。ECharts 按需引入。不做移动端适配（D13），最低 1366×768。
+
+## 12. 网络与外连安全边界
+
+### 12.1 EMS 推送入口
+
+- `/north/online_data_push` 与 `/north/online_alarm_push` 必须在应用层强制校验来源 IP；反向代理或防火墙 ACL 只是纵深防御，不能作为唯一校验点。
+- `app_settings.ems.allowed_sources` 存放字面 IP 或 CIDR。dev 种子只允许 Compose 网络中解析出的 mock-ems 地址；prod 为空时接收端 fail-closed，并产生配置自监控告警。
+- 只信任显式配置的反向代理，未启用可信代理时使用 socket peer IP；启用时只接受最后一跳可信代理写入的转发头，禁止直接信任任意 `X-Forwarded-For`。
+- token 头存在时使用常量时间比较；来源或 token 校验失败不得入 Redis Stream，并按 V2.23 错误 envelope 返回，日志不记录 token。
+
+### 12.2 Webhook SSRF
+
+- URL 只允许 `http` / `https`，禁止用户名密码、非白名单端口和空 hostname。保存、测试和每次重试前解析全部 A / AAAA；所有解析结果都必须落在 `app_settings.webhook.allowed_cidrs`，任一地址越界即拒绝。
+- 每次投递重新解析并把实际连接地址与本次解析集核对，防止 DNS 重绑定；默认拒绝 loopback、link-local、multicast、未指定地址和云元数据地址，除非该精确网段显式进入白名单。
+- HTTP 客户端禁止跟随重定向；任何 3xx 均按失败记录，避免从已批准 URL 跳往公网或元数据服务。
+
+## 13. 生产 TLS 输入
+
+prod 编排只挂载外部提供的内部 CA 证书与私钥，路径由 `TLS_CERT_PATH` / `TLS_KEY_PATH` 指定，仓库不生成、不提交生产私钥。无人值守开发阶段允许用临时测试证书验证 nginx 配置、HTTPS 与服务隔离；真实内网 CA 签发、主机名匹配和终端信任链验证属于发布门禁。

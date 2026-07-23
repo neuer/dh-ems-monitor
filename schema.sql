@@ -1,6 +1,6 @@
 -- =====================================================================
 -- 动环监控平台 · 数据库结构 v1.0
--- 对应 PRD v1.3 §6 / §7.1 · TimescaleDB 2.x on PostgreSQL 16
+-- 对应 PRD v1.4 §6 / §7.1 · TimescaleDB 2.x on PostgreSQL 16
 -- 用法：挂载至 postgres 容器 /docker-entrypoint-initdb.d/ 作为初始化脚本
 -- 约定：时间一律 timestamptz（存 UTC）；EMS 对象 ID 原样存 text
 -- =====================================================================
@@ -110,11 +110,12 @@ CREATE TABLE alarms (
   guid            text PRIMARY KEY,
   resource_id     text NOT NULL,
   resource_kind   text NOT NULL DEFAULT 'point',   -- point | device | space | platform(自监控)
-  level           smallint NOT NULL,               -- 1-5
+  occurred        boolean NOT NULL DEFAULT false,  -- 产生报文已到达；false 为乱序生命周期骨架行
+  level           smallint CHECK (level BETWEEN 1 AND 5),
   event_type      smallint,                        -- V2.23 event_type 枚举
   content         text,
   snapshot        text,                            -- 触发快照值（原文 string）
-  event_time      timestamptz NOT NULL,
+  event_time      timestamptz,
   event_location  text,
   event_source    text,
   masked          boolean NOT NULL DEFAULT false,  -- EMS 侧屏蔽
@@ -150,11 +151,11 @@ CREATE TABLE alarms (
   updated_at      timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_alarms_active ON alarms(level, event_time DESC)
-  WHERE NOT recovered AND NOT manual_closed;
-CREATE INDEX idx_alarms_time   ON alarms(event_time DESC);
-CREATE INDEX idx_alarms_res    ON alarms(resource_id, event_time DESC);
+  WHERE occurred AND NOT recovered AND NOT manual_closed;
+CREATE INDEX idx_alarms_time   ON alarms(event_time DESC) WHERE occurred;
+CREATE INDEX idx_alarms_res    ON alarms(resource_id, event_time DESC) WHERE occurred;
 CREATE INDEX idx_alarms_remind ON alarms(last_remind_at)
-  WHERE NOT recovered AND NOT acked AND NOT manual_closed AND level <= 2;
+  WHERE occurred AND NOT recovered AND NOT acked AND NOT manual_closed AND level <= 2;
 
 -- 告警原始报文留存 90 天（排障用，PRD §6）
 CREATE TABLE alarm_msg_log (
@@ -200,14 +201,19 @@ CREATE TABLE notifications (
   kind       text NOT NULL DEFAULT 'alarm',      -- alarm|remind|recover|storm_summary|selfmon|test
   channel    text NOT NULL,                      -- voice|sms|wecom|email
   receiver   text,
-  status     text NOT NULL DEFAULT 'pending',    -- pending|sent|failed
-  attempt    smallint NOT NULL DEFAULT 1,        -- 重试 1/5/15min，最多 3 次（FR-505）
+  status     text NOT NULL DEFAULT 'pending',    -- pending|retrying|sent|failed
+  attempt    smallint NOT NULL DEFAULT 0,        -- 已执行次数；失败后按 1/5/15min，最多 3 次（FR-505）
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  sent_at    timestamptz,
   error      text,
   cost_ms    integer,
-  created_at timestamptz NOT NULL DEFAULT now()
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_notif_alarm ON notifications(alarm_guid);
 CREATE INDEX idx_notif_time  ON notifications(created_at DESC);
+CREATE INDEX idx_notif_due   ON notifications(next_attempt_at, id)
+  WHERE status IN ('pending', 'retrying');
 
 CREATE TABLE silence_rules (
   id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -249,13 +255,18 @@ CREATE TABLE webhook_deliveries (
   endpoint_id bigint NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
   alarm_guid  text,
   event       text NOT NULL,                     -- occur|recover|ack|test
-  status      text NOT NULL,                     -- sent|failed
+  status      text NOT NULL DEFAULT 'pending',   -- pending|retrying|sent|failed
+  attempt     smallint NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
   http_code   integer,
   cost_ms     integer,
   error       text,
-  created_at  timestamptz NOT NULL DEFAULT now()
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_whd_time ON webhook_deliveries(created_at DESC);
+CREATE INDEX idx_whd_due ON webhook_deliveries(next_attempt_at, id)
+  WHERE status IN ('pending', 'retrying');
 -- 留存 90 天：由后台清理任务执行（非 hypertable）
 
 -- =====================================================================

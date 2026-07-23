@@ -4,8 +4,9 @@
 
 单机房动环监控平台：接管共济 EMS 的展示与告警职能，EMS 退居采集引擎。**一期纯只读**——绝不实现、绝不调用 `set_event_rules` 与 `/north/setting`。
 
-- 唯一事实源：`docs/PRD.md`（v1.3），条款冲突时以 PRD 为准
-- 视觉与信息架构基准：`docs/ui-prototype.html`（含设计 tokens 与实现要点页）
+- 唯一产品事实源：`docs/PRD.md`（v1.4 已确认开发基线），条款冲突时以 PRD 为准
+- EMS 协议事实源：`docs/共济基础设施监控数据接入标准V2.23.pdf`（原件只读保存）；协议字段、错误码与 ACK 以该 PDF 为准，产品侧容错与限制以 PRD 为准
+- 视觉与信息架构基准：`docs/ui-prototype.html`（含设计 tokens 与实现要点页）；文件缺失时按 `docs/READINESS.md` 停在 T3-04 前，不自行臆造视觉规范
 - 契约：`openapi.yaml`（平台 API + EMS 推送接收）、`schema.sql`（数据库结构，初始化挂载，**不用 ORM create_all**）
 - 任务顺序：`TASKS.md`，逐项执行、逐项 commit
 - **运行时具体值**（自主边界、端口拓扑、依赖钉死、dev 模拟、Mock 数据字典、报文形状）：`docs/DEV-SPEC.md`，与本文件同级约束
@@ -22,7 +23,7 @@
 | 部署 | Docker Compose；dev 编排含 mock-ems，prod 编排不含 |
 | 测试 | pytest（asyncio）+ httpx；e2e 通过 mock 控制面驱动 |
 
-依赖主版本钉死与镜像清单见 `docs/DEV-SPEC.md` §4（要点：ldap3 而非 python-ldap；APScheduler 而非 Celery）。
+依赖主版本钉死、锁文件要求与镜像清单见 `docs/DEV-SPEC.md` §4（要点：ldap3 而非 python-ldap；APScheduler 而非 Celery）。
 
 ## 目录结构
 
@@ -39,9 +40,9 @@ tests/e2e/
 ## 铁律（违反即 bug）
 
 1. **一期绝不写 EMS**：`set_event_rules`、`/north/setting` 不实现、不调用。
-2. **先 ACK 后处理**：`/north/*` 接收端点校验（IP 白名单必须；token 有则校验，EMS 推送是否携带 token 以 M0 实测为准）后立即入队并返回 `{status:true}`，同步路径 >200ms 视为缺陷。
+2. **先 ACK 后处理**：`/north/*` 接收端点在应用层强制校验来源 IP 白名单，token 有则校验（EMS 推送是否携带 token 以 M0 实测为准）；通过后立即入队，并按 V2.23 返回 `{"error_code":0,"error_msg":"ok","data":{"status":true}}`，同步路径 >200ms 视为缺陷。网络 ACL 仅作纵深防御，不能代替应用层校验。
 3. **键名容错**：`page_size/page_num`、`alarms/alarm`、`resource_id/resource_ids` 同时接受（现场与文档已知不一致，PRD §9.1）。
-4. **告警以 guid 幂等**；msg_type 乱序按 event_time 容错 upsert；原始报文必入 `alarm_msg_log`。防抖是**通知层抑制**：每 guid 独立成行（dedup_parent_guid 指向首条），绝不合并存储——否则被吞 guid 的恢复报文无处可落。
+4. **告警以 guid 幂等**；msg_type 乱序按各自生命周期时间容错 upsert。恢复 / 受理 / 确认可先于产生到达，此时先建 `occurred=false` 的骨架行，产生报文到达后补齐；骨架行不进入活动告警 API 与通知。原始报文必入 `alarm_msg_log`。防抖是**通知层抑制**：每 guid 独立成行（dedup_parent_guid 指向首条），绝不合并存储——否则被吞 guid 的恢复报文无处可落。
 5. **补数约束**：offline_value 每批 ≤100 测点、≤1 天，全局严格串行、批间隔 ≥2s；写入标 `source='backfill'`；断线期原始 10s 数据不可恢复（5min 粒度），不要试图伪造。
 6. **心跳 15s**；连续 2 次失败→断线流程：退避重连(1→60s)→重登→重订阅→补数→配置比对。error_code 2/106 重登；3/100 停止重试并发 1 级自监控告警。
 7. **时间**：库内一律 timestamptz 存 UTC；EMS 的 Unix 秒按 UTC 解释；前端统一转 Asia/Shanghai 显示。

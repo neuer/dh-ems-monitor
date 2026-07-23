@@ -37,7 +37,7 @@
 
 - [x] T2-01 会话管理器：登录（上报 recv_host:recv_port）、心跳 15s、连续 2 次失败→断线流程（指数退避 1→60s 重连→重登→重订阅→触发补数→触发配置比对）；error_code 2/106 重登、3/100 停止并自监控告警
 - [x] T2-02 配置同步：startup + 每日 02:00 + 手动 API；三接口拉取→全量比对→软删除；event_rules/filter 原串入库；结果写 sync_jobs，失败自监控告警；未知 resource_id 防抖触发比对、设备连续 3 周期缺席标记过期（PRD §4.3）
-- [ ] T2-03 推送接收端点（`/north/online_data_push|online_alarm_push`）：应用层强制校验 IP 白名单、token 有则校验（M0 实测定强度）→入 Redis Stream→立即返回 V2.23 ACK `{"error_code":0,"error_msg":"ok","data":{"status":true}}`（<200ms）；网络 ACL 仅作纵深防御；键名容错（page_size/page_num、alarms/alarm、resource_id/resource_ids）；(period,page_no) 与 guid 幂等
+- [x] T2-03 推送接收端点（`/north/online_data_push|online_alarm_push`）：应用层强制校验 IP 白名单、token 有则校验（M0 实测定强度）→入 Redis Stream→立即返回 V2.23 ACK `{"error_code":0,"error_msg":"ok","data":{"status":true}}`（<200ms）；网络 ACL 仅作纵深防御；键名容错（page_size/page_num、alarms/alarm、resource_id/resource_ids）；(period,page_no) 与 guid 幂等
 - [ ] T2-04 worker 数据消费：批量 upsert point_values（executemany / COPY，冲突 DO NOTHING）；Redis 实时值缓存 hash；devices.comm_status 更新 + device_status_log + 状态变化事件；Redis pub/sub → WS 频道
 - [ ] T2-05 worker 告警状态机：guid 幂等 upsert；msg_type 0/1/2/3 → 对应字段并按各自生命周期时间防旧报文覆盖新状态；恢复/受理/确认先到时创建 `occurred=false` 骨架，产生到达后补齐，骨架不查询不通知；原始报文入 alarm_msg_log；恢复来源标 `ems`
 - [ ] T2-06 断线补偿 + 上线初始化：backfill_jobs 队列（全局串行、批 ≤100 点 ≤1 天、间隔 ≥2s）；数据标 `source=backfill`（5min 粒度写入）；`init_data_days=7` / `init_alarm_days=30` 可配；长中断按天切片、先告警后数据

@@ -26,15 +26,22 @@ class FakeResult:
         return self._value
 
 
+class FakeKnownResult:
+    def all(self) -> list[tuple[str, str]]:
+        return []
+
+
 class FakeSession:
     def __init__(self, value: dict[str, Any]) -> None:
         self._value = value
 
     async def execute(
         self,
-        _statement: object,
+        statement: object,
         _parameters: object = None,
-    ) -> FakeResult:
+    ) -> FakeResult | FakeKnownResult:
+        if "UNION ALL" in str(statement):
+            return FakeKnownResult()
         return FakeResult(self._value)
 
 
@@ -127,6 +134,7 @@ async def test_real_collector_runtime_connects_db_redis_and_mock_ems() -> None:
             "version": "20170714124155",
             "recv_host": "collector",
             "recv_port": 8800,
+            "allowed_sources": ["127.0.0.1"],
         }
     )
     redis = FakeRedis()

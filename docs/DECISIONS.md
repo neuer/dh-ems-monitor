@@ -22,3 +22,5 @@
 | DEC-016 | 2026-07-24 | collector 以 Redis 中最后一次成功会话 checkpoint 作为补数窗口起点；重订阅后把 backfill 与 config_compare 依次写入同一 Stream，后续消费者按 Stream ID 串行处理 | 覆盖心跳检测延迟与计划停机缺口，并把 PRD 的恢复触发顺序具体化为可持久、可审计且不会被并行消费者打乱的命令序列 |
 | DEC-017 | 2026-07-24 | T2-02 先注册手动配置同步 API 并默认拒绝未认证请求；T3-01 接入真实管理员身份后才开放，届时补齐用户名与客户端 IP 审计 | 避免为了提前满足手动入口而暴露无鉴权管理 API，同时保留 API→Redis Stream→collector 的完整可测链路 |
 | DEC-018 | 2026-07-24 | 设备连续三轮缺席的“数据过期”状态存入 Redis Set `dcm:devices:data-stale`，不改写 EMS 真实 `comm_status`；设备重新出现即移除 | schema 没有独立 stale 列，复用 `comm_status=0` 会混淆 EMS 通信中断与平台推送缺席；Redis 标记可由后续资产 API 合并展示 |
+| DEC-019 | 2026-07-24 | EMS 实时数据与告警分别进入 `dcm:ingress:data` / `dcm:ingress:alarm` Stream；Lua 单往返按 `EXISTS → XADD → SET EX` 完成入队与幂等标记，数据 `(period,page_no)` 标记保留 2 天、告警 `(guid,msg_type,生命周期时间)` 标记保留 90 天 | 便于 T2-04 / T2-05 独立消费并保证 ACK 预算；XADD 在幂等标记前可避免 Redis 运行时错误留下无 TTL 标记而永久丢消息；有限期标记避免 Redis 键无界增长，过期后的最终幂等仍由时序唯一键与 alarms.guid 数据库约束兜底 |
+| DEC-020 | 2026-07-24 | 配置同步消费者只对尚未实现的 backfill 保持顺序阻塞；遇到独立的 `self_monitor` 命令只推进自己的 cursor，不删除 Stream 项，也不阻塞后续 config_compare | 自监控由后续独立消费者持有自己的 cursor 处理，不属于补数→比对顺序链；把两者都视为未知命令会让空白名单等自监控事件永久卡住配置同步 |

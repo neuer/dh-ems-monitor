@@ -859,8 +859,11 @@ class ConfigSyncCommandConsumer:
             _redis_text(key): _redis_text(value)
             for key, value in fields.items()
         }
-        handled = values.get("type") == "config_compare"
-        if not handled:
+        entry_type = values.get("type")
+        if entry_type == "self_monitor":
+            await self._redis.set(self._cursor_key, message_id)
+            return True
+        if entry_type != "config_compare":
             return False
         raw_trigger = values.get("trigger", "schedule")
         trigger = (

@@ -1,0 +1,1019 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import socket
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from ipaddress import ip_address, ip_network
+from time import monotonic
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+from sqlalchemy import text
+
+LOGGER = logging.getLogger(__name__)
+
+
+ACK: dict[str, Any] = {
+    "error_code": 0,
+    "error_msg": "ok",
+    "data": {"status": True},
+}
+
+_ENQUEUE_BATCH = """
+local added = {}
+for key_index = 2, #KEYS do
+  if redis.call('EXISTS', KEYS[key_index]) == 0 then
+    local argument_index = 3 + ((key_index - 2) * 2)
+    redis.call(
+      'XADD',
+      KEYS[1],
+      '*',
+      'kind',
+      ARGV[1],
+      'idempotency_key',
+      ARGV[argument_index],
+      'payload',
+      ARGV[argument_index + 1]
+    )
+    redis.call(
+      'SET',
+      KEYS[key_index],
+      '1',
+      'EX',
+      tonumber(ARGV[2])
+    )
+    table.insert(added, key_index - 1)
+  end
+end
+return added
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class IngressPolicy:
+    expected_version: str
+    allowed_sources: tuple[str, ...]
+    trusted_proxies: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class KnownResources:
+    spaces: frozenset[str]
+    devices: frozenset[str]
+    points: frozenset[str]
+
+    @property
+    def all(self) -> frozenset[str]:
+        return self.spaces | self.devices | self.points
+
+
+@dataclass(frozen=True, slots=True)
+class _DataDriftObservation:
+    period: int
+    page_no: int
+    page_size: int
+    devices: frozenset[str]
+    points: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class _AlarmDriftObservation:
+    resource_ids: tuple[str, ...]
+
+
+_DriftObservation = _DataDriftObservation | _AlarmDriftObservation
+
+
+PolicyProvider = Callable[[], Awaitable[IngressPolicy]]
+HostResolver = Callable[[str], Awaitable[tuple[str, ...]]]
+SelfMonitor = Callable[[int | None, str, int], Awaitable[None]]
+KnownResourceProvider = Callable[[], Awaitable[KnownResources]]
+
+
+class IngressRejection(ValueError):
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class DatabaseIngressPolicyProvider:
+    def __init__(
+        self,
+        *,
+        database: Any,
+        env: str,
+        cache_ttl_s: float = 30,
+        clock: Callable[[], float] = monotonic,
+        resolver: HostResolver | None = None,
+        self_monitor: SelfMonitor | None = None,
+    ) -> None:
+        if cache_ttl_s <= 0:
+            raise ValueError("cache_ttl_s must be positive")
+        self._database = database
+        self._env = env
+        self._cache_ttl_s = cache_ttl_s
+        self._clock = clock
+        self._resolver = resolver or _resolve_host_addresses
+        self._self_monitor = self_monitor
+        self._cached: IngressPolicy | None = None
+        self._cached_at = 0.0
+        self._lock = asyncio.Lock()
+        self._refresh_task: asyncio.Task[None] | None = None
+        self._empty_allowlist_alerted = False
+
+    async def __call__(self) -> IngressPolicy:
+        now = self._clock()
+        cached = self._cached
+        if cached is not None:
+            if (
+                now - self._cached_at >= self._cache_ttl_s
+                and self._refresh_task is None
+            ):
+                task = asyncio.create_task(
+                    self._refresh(),
+                    name="ems-ingress-policy-refresh",
+                )
+                self._refresh_task = task
+                task.add_done_callback(self._refresh_finished)
+            return cached
+        async with self._lock:
+            cached = self._cached
+            if cached is not None:
+                return cached
+            policy = await self._load()
+            self._cached = policy
+            self._cached_at = self._clock()
+            return policy
+
+    async def aclose(self) -> None:
+        task = self._refresh_task
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _refresh(self) -> None:
+        try:
+            async with self._lock:
+                policy = await self._load()
+                self._cached = policy
+                self._cached_at = self._clock()
+        except Exception as exc:
+            LOGGER.warning(
+                "EMS ingress policy refresh failed: %s",
+                type(exc).__name__,
+            )
+
+    def _refresh_finished(
+        self,
+        task: asyncio.Task[None],
+    ) -> None:
+        if self._refresh_task is task:
+            self._refresh_task = None
+
+    async def _load(self) -> IngressPolicy:
+        async with self._database.session() as session:
+            result = await session.execute(
+                text(
+                    "SELECT value FROM app_settings "
+                    "WHERE key = 'ems'"
+                )
+            )
+            stored = result.scalar_one_or_none()
+            if self._env == "dev" and isinstance(stored, Mapping):
+                base_url = stored.get("base_url")
+                hostname = (
+                    urlsplit(base_url).hostname
+                    if isinstance(base_url, str)
+                    else None
+                )
+                if not hostname:
+                    raise ValueError(
+                        "EMS ingress base_url is invalid"
+                    )
+                resolved_sources = list(
+                    await self._resolver(hostname)
+                )
+                stored_sources = stored.get(
+                    "allowed_sources",
+                    (),
+                )
+                stored = {
+                    **stored,
+                    "allowed_sources": resolved_sources,
+                }
+                if (
+                    not isinstance(stored_sources, (list, tuple))
+                    or list(stored_sources) != resolved_sources
+                ):
+                    await session.execute(
+                        text(
+                            "UPDATE app_settings "
+                            "SET value = jsonb_set("
+                            "value, '{allowed_sources}', "
+                            "CAST(:sources AS jsonb), true"
+                            "), updated_at = now() "
+                            "WHERE key = 'ems'"
+                        ),
+                        {
+                            "sources": json.dumps(
+                                resolved_sources
+                            )
+                        },
+                    )
+                    await session.commit()
+        policy = _parse_policy(stored)
+        if (
+            self._env != "dev"
+            and not policy.allowed_sources
+            and self._self_monitor is not None
+            and not self._empty_allowlist_alerted
+        ):
+            await self._self_monitor(
+                None,
+                "EMS ingress allowed_sources is empty",
+                1,
+            )
+            self._empty_allowlist_alerted = True
+        elif policy.allowed_sources:
+            self._empty_allowlist_alerted = False
+        return policy
+
+
+class DatabaseKnownResourceProvider:
+    def __init__(
+        self,
+        *,
+        database: Any,
+        cache_ttl_s: float = 30,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
+        if cache_ttl_s <= 0:
+            raise ValueError("cache_ttl_s must be positive")
+        self._database = database
+        self._cache_ttl_s = cache_ttl_s
+        self._clock = clock
+        self._cached: KnownResources | None = None
+        self._cached_at = 0.0
+        self._lock = asyncio.Lock()
+
+    async def __call__(self) -> KnownResources:
+        now = self._clock()
+        cached = self._cached
+        if (
+            cached is not None
+            and now - self._cached_at < self._cache_ttl_s
+        ):
+            return cached
+        async with self._lock:
+            now = self._clock()
+            cached = self._cached
+            if (
+                cached is not None
+                and now - self._cached_at < self._cache_ttl_s
+            ):
+                return cached
+            async with self._database.session() as session:
+                result = await session.execute(
+                    text(
+                        "SELECT resource_id, 'space' AS resource_kind "
+                        "FROM spaces WHERE NOT is_deleted "
+                        "UNION ALL "
+                        "SELECT resource_id, 'device' AS resource_kind "
+                        "FROM devices WHERE NOT is_deleted "
+                        "UNION ALL "
+                        "SELECT resource_id, 'point' AS resource_kind "
+                        "FROM points WHERE NOT is_deleted"
+                    )
+                )
+                rows = result.all()
+            groups: dict[str, set[str]] = {
+                "space": set(),
+                "device": set(),
+                "point": set(),
+            }
+            for resource_id, resource_kind in rows:
+                if (
+                    not isinstance(resource_id, str)
+                    or resource_kind not in groups
+                ):
+                    raise ValueError(
+                        "invalid known resource row"
+                    )
+                groups[resource_kind].add(resource_id)
+            resources = KnownResources(
+                spaces=frozenset(groups["space"]),
+                devices=frozenset(groups["device"]),
+                points=frozenset(groups["point"]),
+            )
+            self._cached = resources
+            self._cached_at = now
+            return resources
+
+
+class EmsPushIngress:
+    def __init__(
+        self,
+        *,
+        redis: Any,
+        policy_provider: PolicyProvider,
+        drift_monitor: Any | None = None,
+        known_resources: KnownResourceProvider | None = None,
+        max_pending_periods: int = 4,
+        max_drift_queue: int = 32,
+    ) -> None:
+        if max_pending_periods <= 0:
+            raise ValueError("max_pending_periods must be positive")
+        if max_drift_queue <= 0:
+            raise ValueError("max_drift_queue must be positive")
+        self._redis = redis
+        self._policy_provider = policy_provider
+        self._drift_monitor = drift_monitor
+        self._known_resources = known_resources
+        self._period_pages: dict[
+            int,
+            tuple[int, dict[int, set[str]]],
+        ] = {}
+        self._period_lock = asyncio.Lock()
+        self._max_pending_periods = max_pending_periods
+        self._drift_queue: asyncio.Queue[_DriftObservation] = (
+            asyncio.Queue(maxsize=max_drift_queue)
+        )
+        self._drift_worker: asyncio.Task[None] | None = None
+
+    @property
+    def pending_drift_observations(self) -> int:
+        return self._drift_queue.qsize()
+
+    async def receive_data(
+        self,
+        payload: object,
+        *,
+        peer_ip: str,
+        token: str | None,
+        forwarded_for: str | None = None,
+        authorized_policy: IngressPolicy | None = None,
+    ) -> dict[str, Any]:
+        if not isinstance(payload, Mapping):
+            raise ValueError("invalid EMS data push")
+        policy = authorized_policy or await self.authorize(
+            peer_ip=peer_ip,
+            token=token,
+            forwarded_for=forwarded_for,
+        )
+        normalized = _normalize_data_push(
+            payload,
+            expected_version=policy.expected_version,
+        )
+        data = normalized["data"]
+        idempotency_key = f"{data['period']}:{data['page_no']}"
+        added = await self._enqueue_batch(
+            stream="dcm:ingress:data",
+            kind="data",
+            ttl_s=172_800,
+            items=(
+                (
+                    "dcm:ingress:data:dedup:"
+                    f"{idempotency_key}",
+                    idempotency_key,
+                    json.dumps(
+                        normalized,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ),
+                ),
+            ),
+        )
+        if (
+            added
+            and self._drift_monitor is not None
+            and self._known_resources is not None
+        ):
+            self._schedule_drift(
+                _data_drift_observation(normalized)
+            )
+        return ACK
+
+    async def receive_alarm(
+        self,
+        payload: object,
+        *,
+        peer_ip: str,
+        token: str | None,
+        forwarded_for: str | None = None,
+        authorized_policy: IngressPolicy | None = None,
+    ) -> dict[str, Any]:
+        if not isinstance(payload, Mapping):
+            raise ValueError("invalid EMS alarm push")
+        policy = authorized_policy or await self.authorize(
+            peer_ip=peer_ip,
+            token=token,
+            forwarded_for=forwarded_for,
+        )
+        items = _normalize_alarm_push(
+            payload,
+            expected_version=policy.expected_version,
+        )
+        queue_items = tuple(
+            (
+                "dcm:ingress:alarm:dedup:"
+                f"{_alarm_idempotency_key(item)}",
+                _alarm_idempotency_key(item),
+                json.dumps(
+                    item,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+            )
+            for item in items
+        )
+        added = await self._enqueue_batch(
+            stream="dcm:ingress:alarm",
+            kind="alarm",
+            ttl_s=7_776_000,
+            items=queue_items,
+        )
+        if (
+            added
+            and self._drift_monitor is not None
+            and self._known_resources is not None
+        ):
+            self._schedule_drift(
+                _AlarmDriftObservation(
+                    resource_ids=tuple(
+                        items[item_index - 1]["resource_id"]
+                        for item_index in added
+                    )
+                )
+            )
+        return ACK
+
+    async def authorize(
+        self,
+        *,
+        peer_ip: str,
+        token: str | None,
+        forwarded_for: str | None = None,
+    ) -> IngressPolicy:
+        policy = await self._policy_provider()
+        source_ip = _source_ip(
+            peer_ip,
+            forwarded_for,
+            policy.trusted_proxies,
+        )
+        _require_allowed_source(source_ip, policy.allowed_sources)
+        await self._require_token(token)
+        return policy
+
+    async def aclose(self) -> None:
+        worker = self._drift_worker
+        if worker is not None:
+            worker.cancel()
+            await asyncio.gather(
+                worker,
+                return_exceptions=True,
+            )
+        close_policy = getattr(
+            self._policy_provider,
+            "aclose",
+            None,
+        )
+        if close_policy is not None:
+            await close_policy()
+
+    def _schedule_drift(
+        self,
+        observation: _DriftObservation,
+    ) -> None:
+        if self._drift_queue.full():
+            self._drift_queue.get_nowait()
+            self._drift_queue.task_done()
+            LOGGER.warning(
+                "EMS ingress drift queue full; "
+                "discarded oldest observation"
+            )
+        self._drift_queue.put_nowait(observation)
+        if (
+            self._drift_worker is None
+            or self._drift_worker.done()
+        ):
+            self._drift_worker = asyncio.create_task(
+                self._run_drift_worker(),
+                name="ems-ingress-drift",
+            )
+
+    async def _run_drift_worker(self) -> None:
+        while True:
+            observation = await self._drift_queue.get()
+            try:
+                if isinstance(
+                    observation,
+                    _DataDriftObservation,
+                ):
+                    await self._observe_data_resources(observation)
+                else:
+                    await self._observe_alarm_resources(observation)
+            except Exception as exc:
+                LOGGER.warning(
+                    "EMS ingress drift observation failed: %s",
+                    type(exc).__name__,
+                )
+            finally:
+                self._drift_queue.task_done()
+
+    async def _enqueue_batch(
+        self,
+        *,
+        stream: str,
+        kind: str,
+        ttl_s: int,
+        items: tuple[tuple[str, str, str], ...],
+    ) -> tuple[int, ...]:
+        if not items:
+            return ()
+        keys = [stream, *(item[0] for item in items)]
+        arguments = [
+            kind,
+            str(ttl_s),
+            *(
+                value
+                for _, idempotency_key, payload in items
+                for value in (idempotency_key, payload)
+            ),
+        ]
+        try:
+            result = await self._redis.eval(
+                _ENQUEUE_BATCH,
+                len(keys),
+                *keys,
+                *arguments,
+            )
+            return tuple(int(value) for value in result)
+        except Exception as exc:
+            LOGGER.warning(
+                "EMS ingress queue unavailable: %s",
+                type(exc).__name__,
+            )
+            raise IngressRejection(
+                1,
+                "queue unavailable",
+            ) from exc
+
+    async def _require_token(self, token: str | None) -> None:
+        if token is None:
+            return
+        try:
+            active = await self._redis.get(
+                "dcm:ems:active_token"
+            )
+            if isinstance(active, bytes):
+                active = active.decode("utf-8")
+        except Exception as exc:
+            LOGGER.warning(
+                "EMS ingress token store unavailable: %s",
+                type(exc).__name__,
+            )
+            raise IngressRejection(
+                1,
+                "receiver unavailable",
+            ) from exc
+        if (
+            not isinstance(active, str)
+            or not hmac.compare_digest(active, token)
+        ):
+            raise IngressRejection(2, "token invalid")
+
+    async def _observe_data_resources(
+        self,
+        observation: _DataDriftObservation,
+    ) -> None:
+        provider = self._known_resources
+        if provider is None:
+            return
+        known = await provider()
+        for device_id in observation.devices:
+            if device_id not in known.devices:
+                await self._drift_monitor.observe_unknown_resource(
+                    device_id
+                )
+        for point_id in observation.points:
+            if point_id not in known.points:
+                await self._drift_monitor.observe_unknown_resource(
+                    point_id
+                )
+        completed = await self._add_period_page(
+            period=observation.period,
+            page_no=observation.page_no,
+            page_size=observation.page_size,
+            devices=set(observation.devices),
+        )
+        if completed is not None:
+            await self._drift_monitor.observe_device_period(
+                completed,
+                set(known.devices),
+            )
+
+    async def _observe_alarm_resources(
+        self,
+        observation: _AlarmDriftObservation,
+    ) -> None:
+        provider = self._known_resources
+        if provider is None:
+            return
+        known = await provider()
+        for resource_id in observation.resource_ids:
+            if resource_id not in known.all:
+                await self._drift_monitor.observe_unknown_resource(
+                    resource_id
+                )
+
+    async def _add_period_page(
+        self,
+        *,
+        period: int,
+        page_no: int,
+        page_size: int,
+        devices: set[str],
+    ) -> set[str] | None:
+        async with self._period_lock:
+            pending = self._period_pages.get(period)
+            if pending is None:
+                if (
+                    len(self._period_pages)
+                    >= self._max_pending_periods
+                ):
+                    oldest = min(self._period_pages)
+                    if period < oldest:
+                        return None
+                    self._period_pages.pop(oldest, None)
+                pages: dict[int, set[str]] = {}
+                pending = (page_size, pages)
+                self._period_pages[period] = pending
+            total_pages, pages = pending
+            if total_pages != page_size:
+                raise ValueError("conflicting EMS page total")
+            pages[page_no] = devices
+            if len(pages) != total_pages:
+                return None
+            self._period_pages.pop(period, None)
+            return set().union(*pages.values())
+
+
+def _normalize_data_push(
+    payload: object,
+    *,
+    expected_version: str,
+) -> dict[str, Any]:
+    if not isinstance(payload, Mapping):
+        raise ValueError("invalid EMS data push")
+    if payload.get("version") != expected_version:
+        raise ValueError("invalid EMS version")
+    data = payload.get("data")
+    if not isinstance(data, Mapping):
+        raise ValueError("invalid EMS data push")
+    period = _positive_integer(data.get("period"), "period")
+    page_no = _positive_integer(data.get("page_no"), "page_no")
+    if (
+        "page_size" in data
+        and "page_num" in data
+        and data["page_size"] != data["page_num"]
+    ):
+        raise ValueError("conflicting EMS page aliases")
+    page_size_value = data.get("page_size", data.get("page_num"))
+    page_size = _positive_integer(page_size_value, "page_size")
+    if page_no > page_size:
+        raise ValueError("invalid EMS page_no")
+    devices = data.get("devices")
+    if not isinstance(devices, list) or not all(
+        isinstance(device, Mapping) for device in devices
+    ):
+        raise ValueError("invalid EMS devices")
+    normalized_devices = [
+        _normalize_device(device) for device in devices
+    ]
+    normalized = dict(payload)
+    normalized["data"] = {
+        **dict(data),
+        "period": period,
+        "page_no": page_no,
+        "page_size": page_size,
+        "devices": normalized_devices,
+    }
+    normalized["data"].pop("page_num", None)
+    return normalized
+
+
+def _data_drift_observation(
+    payload: Mapping[str, Any],
+) -> _DataDriftObservation:
+    data = payload["data"]
+    devices = data["devices"]
+    return _DataDriftObservation(
+        period=data["period"],
+        page_no=data["page_no"],
+        page_size=data["page_size"],
+        devices=frozenset(
+            device["resource_id"] for device in devices
+        ),
+        points=frozenset(
+            point["resource_id"]
+            for device in devices
+            for point in (device["points"] or ())
+        ),
+    )
+
+
+def _parse_policy(
+    stored: object,
+) -> IngressPolicy:
+    if not isinstance(stored, Mapping):
+        raise ValueError("EMS ingress policy is missing")
+    version = stored.get("version")
+    if not isinstance(version, str) or not version:
+        raise ValueError("EMS ingress version is invalid")
+    allowed_sources = _network_values(
+        stored.get("allowed_sources", ()),
+        "allowed_sources",
+    )
+    trusted_proxies = _network_values(
+        stored.get("trusted_proxies", ()),
+        "trusted_proxies",
+    )
+    return IngressPolicy(
+        expected_version=version,
+        allowed_sources=allowed_sources,
+        trusted_proxies=trusted_proxies,
+    )
+
+
+async def _resolve_host_addresses(host: str) -> tuple[str, ...]:
+    loop = asyncio.get_running_loop()
+    records = await loop.getaddrinfo(
+        host,
+        None,
+        type=socket.SOCK_STREAM,
+    )
+    return tuple(
+        sorted({str(record[4][0]) for record in records})
+    )
+
+
+def _network_values(
+    value: object,
+    name: str,
+) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)) or not all(
+        isinstance(item, str) and item for item in value
+    ):
+        raise ValueError(f"EMS ingress {name} is invalid")
+    values = tuple(value)
+    for item in values:
+        ip_network(item, strict=False)
+    return values
+
+
+def _normalize_device(device: Mapping[str, Any]) -> dict[str, Any]:
+    resource_id = _resource_id(device)
+    status = device.get("status")
+    if (
+        isinstance(status, bool)
+        or not isinstance(status, int)
+        or status not in {0, 1}
+    ):
+        raise ValueError("invalid EMS device status")
+    points = device.get("points")
+    if points is not None and (
+        not isinstance(points, list)
+        or not all(isinstance(point, Mapping) for point in points)
+    ):
+        raise ValueError("invalid EMS points")
+    normalized = {
+        **dict(device),
+        "resource_id": resource_id,
+        "status": status,
+        "points": (
+            None
+            if points is None
+            else [_normalize_point(point) for point in points]
+        ),
+    }
+    normalized.pop("resource_ids", None)
+    return normalized
+
+
+def _normalize_point(point: Mapping[str, Any]) -> dict[str, Any]:
+    resource_id = _resource_id(point)
+    real_value = point.get("real_value")
+    if not isinstance(real_value, str):
+        raise ValueError("invalid EMS point real_value")
+    save_time = point.get("save_time")
+    if (
+        isinstance(save_time, bool)
+        or not isinstance(save_time, int)
+        or save_time < 0
+    ):
+        raise ValueError("invalid EMS point save_time")
+    normalized = {
+        **dict(point),
+        "resource_id": resource_id,
+        "real_value": real_value,
+        "save_time": save_time,
+    }
+    normalized.pop("resource_ids", None)
+    return normalized
+
+
+def _normalize_alarm_push(
+    payload: object,
+    *,
+    expected_version: str,
+) -> list[dict[str, Any]]:
+    if not isinstance(payload, Mapping):
+        raise ValueError("invalid EMS alarm push")
+    if payload.get("version") != expected_version:
+        raise ValueError("invalid EMS version")
+    data = payload.get("data")
+    if not isinstance(data, Mapping):
+        raise ValueError("invalid EMS alarm push")
+    items = data.get("alarms", data.get("alarm"))
+    if not isinstance(items, list) or not all(
+        isinstance(item, Mapping) for item in items
+    ):
+        raise ValueError("invalid EMS alarms")
+    normalized: list[dict[str, Any]] = []
+    for item in items:
+        guid = item.get("guid")
+        if not isinstance(guid, str) or not guid:
+            raise ValueError("invalid EMS alarm guid")
+        resource_id = _resource_id(item)
+        msg_type = item.get("msg_type")
+        if (
+            isinstance(msg_type, bool)
+            or not isinstance(msg_type, int)
+            or msg_type not in {0, 1, 2, 3}
+        ):
+            raise ValueError("invalid EMS alarm msg_type")
+        lifecycle = {
+            0: ("event_alarm", "event_time"),
+            1: ("event_recover", "recover_time"),
+            2: ("event_accept", "accept_time"),
+            3: ("event_confirm", "confirm_time"),
+        }[msg_type]
+        for section_name in (
+            "event_alarm",
+            "event_recover",
+            "event_accept",
+            "event_confirm",
+        ):
+            section = item.get(section_name)
+            if section is not None and not isinstance(
+                section,
+                Mapping,
+            ):
+                raise ValueError(
+                    f"invalid EMS alarm {section_name}"
+                )
+        section = item.get(lifecycle[0])
+        if not isinstance(section, Mapping):
+            raise ValueError(
+                f"invalid EMS alarm {lifecycle[0]}"
+            )
+        if lifecycle[1] not in section:
+            raise ValueError(
+                f"invalid EMS alarm {lifecycle[1]}"
+            )
+        timestamp = _alarm_lifecycle_time(
+            section[lifecycle[1]],
+            name=lifecycle[1],
+            allow_unknown=msg_type in {2, 3},
+        )
+        normalized_item = {
+            **dict(item),
+            "guid": guid,
+            "resource_id": resource_id,
+            "msg_type": msg_type,
+            lifecycle[0]: {
+                **dict(section),
+                lifecycle[1]: timestamp,
+            },
+        }
+        normalized_item.pop("resource_ids", None)
+        normalized.append(normalized_item)
+    return normalized
+
+
+def _resource_id(item: Mapping[str, Any]) -> str:
+    value = item.get("resource_id", item.get("resource_ids"))
+    if (
+        isinstance(value, list)
+        and len(value) == 1
+        and isinstance(value[0], str)
+    ):
+        value = value[0]
+    if not isinstance(value, str) or not value:
+        raise ValueError("invalid EMS resource_id")
+    return value
+
+
+def _alarm_idempotency_key(item: Mapping[str, Any]) -> str:
+    msg_type = item["msg_type"]
+    lifecycle = {
+        0: ("event_alarm", "event_time"),
+        1: ("event_recover", "recover_time"),
+        2: ("event_accept", "accept_time"),
+        3: ("event_confirm", "confirm_time"),
+    }[msg_type]
+    section = item[lifecycle[0]]
+    timestamp = section[lifecycle[1]]
+    if timestamp is None:
+        canonical = json.dumps(
+            item,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        timestamp_key = (
+            "unknown-"
+            f"{hashlib.sha256(canonical.encode()).hexdigest()}"
+        )
+    else:
+        timestamp_key = str(timestamp)
+    guid = quote(item["guid"], safe="")
+    return f"{guid}:{msg_type}:{timestamp_key}"
+
+
+def _alarm_lifecycle_time(
+    value: object,
+    *,
+    name: str,
+    allow_unknown: bool,
+) -> int | None:
+    if allow_unknown and (
+        value is None
+        or value == ""
+        or (
+            not isinstance(value, bool)
+            and value in (0, "0")
+        )
+    ):
+        return None
+    if (
+        allow_unknown
+        and isinstance(value, str)
+        and value.isdecimal()
+    ):
+        value = int(value)
+    return _positive_integer(value, name)
+
+
+def _positive_integer(value: object, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"invalid EMS {name}")
+    return value
+
+
+def _source_ip(
+    peer_ip: str,
+    forwarded_for: str | None,
+    trusted_proxies: tuple[str, ...],
+) -> str:
+    peer = ip_address(peer_ip)
+    if forwarded_for is None or not _in_networks(
+        peer,
+        trusted_proxies,
+    ):
+        return str(peer)
+    forwarded = [
+        ip_address(value.strip())
+        for value in forwarded_for.split(",")
+        if value.strip()
+    ]
+    if not forwarded:
+        raise ValueError("invalid forwarded source")
+    for candidate in reversed(forwarded):
+        if not _in_networks(candidate, trusted_proxies):
+            return str(candidate)
+    return str(forwarded[0])
+
+
+def _require_allowed_source(
+    source_ip: str,
+    allowed_sources: tuple[str, ...],
+) -> None:
+    if not allowed_sources or not _in_networks(
+        ip_address(source_ip),
+        allowed_sources,
+    ):
+        raise ValueError("EMS source is not allowed")
+
+
+def _in_networks(address: Any, networks: tuple[str, ...]) -> bool:
+    return any(
+        address in ip_network(value, strict=False)
+        for value in networks
+    )

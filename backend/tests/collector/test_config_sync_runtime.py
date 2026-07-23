@@ -203,6 +203,35 @@ async def test_consumer_maps_persistent_commands_and_reuses_manual_job() -> None
 
 
 @pytest.mark.asyncio
+async def test_self_monitor_does_not_block_later_config_compare() -> None:
+    redis = FakeRedis()
+    service = FakeService()
+    consumer = ConfigSyncCommandConsumer(
+        redis=redis,
+        service=service,
+    )
+
+    assert await consumer.process_entry(
+        "1-0",
+        {
+            "type": "self_monitor",
+            "reason": "EMS ingress allowed_sources is empty",
+            "level": "1",
+        },
+    )
+    assert await consumer.process_entry(
+        "2-0",
+        {
+            "type": "config_compare",
+            "trigger": "schedule",
+        },
+    )
+
+    assert service.calls == [("schedule", None)]
+    assert redis.values["dcm:collector:config-sync-cursor"] == "2-0"
+
+
+@pytest.mark.asyncio
 async def test_new_consumer_starts_after_historical_stream_tail() -> None:
     redis = FakeRedis(
         history=[

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Protocol
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 
@@ -19,10 +21,19 @@ from app.collector.config_sync import (
     build_configuration_drift_monitor,
 )
 from app.collector.hooks import RedisSessionHooks
+from app.collector.ingress import (
+    DatabaseIngressPolicyProvider,
+    DatabaseKnownResourceProvider,
+    EmsPushIngress,
+    IngressRejection,
+)
 from app.collector.session import EmsSessionManager
 from app.collector.token_store import RedisTokenStore
 from app.core.config import Settings, get_settings
 from app.core.database import Database
+
+
+_MAX_PUSH_BODY_BYTES = 4 * 1024 * 1024
 
 
 class SessionManagerLifecycle(Protocol):
@@ -57,6 +68,7 @@ def create_collector_app(
     configuration_drift_monitor: (
         ConfigurationDriftMonitor | None
     ) = None,
+    ingress: EmsPushIngress | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     resolved_database = database or Database(resolved_settings)
@@ -68,82 +80,130 @@ def create_collector_app(
         active_ems_client = ems_client
         active_config_sync_runtime = config_sync_runtime
         active_drift_monitor = configuration_drift_monitor
-        if active_manager is None:
-            if redis is None:
-                redis = Redis.from_url(
-                    resolved_settings.redis_url.get_secret_value(),
-                    encoding="utf-8",
-                    decode_responses=True,
-                )
-            if active_ems_client is None:
-                active_ems_client = EmsNorthboundClient()
-            session_hooks = RedisSessionHooks(redis)
-            active_manager = EmsSessionManager(
-                config_provider=DatabaseEmsConfigProvider(
-                    database=resolved_database,
-                    settings=resolved_settings,
-                ),
-                client=active_ems_client,
-                token_store=RedisTokenStore(redis),
-                hooks=session_hooks.as_hooks(),
-            )
-            sync_repository = DatabaseConfigSyncRepository(
-                resolved_database
-            )
-            sync_service = ConfigSyncService(
-                session_manager=active_manager,
-                client=active_ems_client,
-                repository=sync_repository,
-                self_monitor=session_hooks.self_monitor,
-            )
-            active_config_sync_runtime = ConfigSyncRuntime(
-                service=sync_service,
-                consumer=ConfigSyncCommandConsumer(
-                    redis=redis,
-                    service=sync_service,
-                ),
-            )
-            if active_drift_monitor is None:
-                active_drift_monitor = (
-                    await build_configuration_drift_monitor(
-                        redis=redis,
-                        trigger_compare=(
-                            session_hooks.config_compare
-                        ),
+        active_ingress = ingress
+        ingress_self_monitor = None
+        manager_started = False
+        sync_started = False
+        try:
+            if active_manager is None:
+                if redis is None:
+                    redis = Redis.from_url(
+                        resolved_settings.redis_url.get_secret_value(),
+                        encoding="utf-8",
+                        decode_responses=True,
                     )
+                if active_ems_client is None:
+                    active_ems_client = EmsNorthboundClient()
+                session_hooks = RedisSessionHooks(redis)
+                ingress_self_monitor = session_hooks.self_monitor
+                active_manager = EmsSessionManager(
+                    config_provider=DatabaseEmsConfigProvider(
+                        database=resolved_database,
+                        settings=resolved_settings,
+                    ),
+                    client=active_ems_client,
+                    token_store=RedisTokenStore(redis),
+                    hooks=session_hooks.as_hooks(),
                 )
-        app.state.session_manager = active_manager
-        app.state.config_sync_runtime = active_config_sync_runtime
-        app.state.configuration_drift_monitor = (
-            active_drift_monitor
-        )
-        if active_config_sync_runtime is not None:
-            await active_config_sync_runtime.start()
-        try:
-            await active_manager.start()
-        except Exception:
+                sync_repository = DatabaseConfigSyncRepository(
+                    resolved_database
+                )
+                sync_service = ConfigSyncService(
+                    session_manager=active_manager,
+                    client=active_ems_client,
+                    repository=sync_repository,
+                    self_monitor=session_hooks.self_monitor,
+                )
+                active_config_sync_runtime = ConfigSyncRuntime(
+                    service=sync_service,
+                    consumer=ConfigSyncCommandConsumer(
+                        redis=redis,
+                        service=sync_service,
+                    ),
+                )
+                if active_drift_monitor is None:
+                    active_drift_monitor = (
+                        await build_configuration_drift_monitor(
+                            redis=redis,
+                            trigger_compare=(
+                                session_hooks.config_compare
+                            ),
+                        )
+                    )
+            should_build_ingress = (
+                manager is None
+                or (
+                    redis_client is not None
+                    and database is not None
+                )
+            )
+            if (
+                active_ingress is None
+                and should_build_ingress
+            ):
+                if redis is None:
+                    redis = Redis.from_url(
+                        resolved_settings.redis_url.get_secret_value(),
+                        encoding="utf-8",
+                        decode_responses=True,
+                    )
+                policy_provider = DatabaseIngressPolicyProvider(
+                    database=resolved_database,
+                    env=resolved_settings.env,
+                    self_monitor=ingress_self_monitor,
+                )
+                await policy_provider()
+                known_resources = None
+                if active_drift_monitor is not None:
+                    known_resources = DatabaseKnownResourceProvider(
+                        database=resolved_database,
+                    )
+                    await known_resources()
+                active_ingress = EmsPushIngress(
+                    redis=redis,
+                    policy_provider=policy_provider,
+                    drift_monitor=active_drift_monitor,
+                    known_resources=known_resources,
+                )
+            app.state.session_manager = active_manager
+            app.state.config_sync_runtime = (
+                active_config_sync_runtime
+            )
+            app.state.configuration_drift_monitor = (
+                active_drift_monitor
+            )
+            app.state.ingress = active_ingress
             if active_config_sync_runtime is not None:
-                await active_config_sync_runtime.stop()
-            raise
-        try:
+                sync_started = True
+                await active_config_sync_runtime.start()
+            manager_started = True
+            await active_manager.start()
             yield
         finally:
             try:
-                await active_manager.stop()
+                if manager_started and active_manager is not None:
+                    await active_manager.stop()
             finally:
                 try:
-                    if active_config_sync_runtime is not None:
+                    if (
+                        sync_started
+                        and active_config_sync_runtime is not None
+                    ):
                         await active_config_sync_runtime.stop()
                 finally:
                     try:
-                        if active_ems_client is not None:
-                            await active_ems_client.aclose()
+                        if active_ingress is not None:
+                            await active_ingress.aclose()
                     finally:
                         try:
-                            if redis is not None:
-                                await redis.aclose()
+                            if active_ems_client is not None:
+                                await active_ems_client.aclose()
                         finally:
-                            await resolved_database.dispose()
+                            try:
+                                if redis is not None:
+                                    await redis.aclose()
+                            finally:
+                                await resolved_database.dispose()
 
     app = FastAPI(
         title="动环监控平台采集服务",
@@ -152,6 +212,7 @@ def create_collector_app(
     )
     app.state.settings = resolved_settings
     app.state.database = resolved_database
+    app.state.ingress = ingress
 
     @app.get(
         "/healthz",
@@ -177,4 +238,141 @@ def create_collector_app(
             )
         return {"status": "ok", "service": "collector"}
 
+    @app.post("/north/online_data_push")
+    async def online_data_push(request: Request) -> dict[str, Any]:
+        active_ingress = app.state.ingress
+        if active_ingress is None:
+            return {
+                "error_code": 1,
+                "error_msg": "receiver unavailable",
+                "data": {"status": False},
+            }
+        try:
+            async with asyncio.timeout(0.18):
+                peer_ip = (
+                    request.client.host
+                    if request.client is not None
+                    else ""
+                )
+                token = request.headers.get("token")
+                forwarded_for = request.headers.get(
+                    "x-forwarded-for"
+                )
+                policy = await active_ingress.authorize(
+                    peer_ip=peer_ip,
+                    token=token,
+                    forwarded_for=forwarded_for,
+                )
+                payload = await _read_push_json(request)
+                return await active_ingress.receive_data(
+                    payload,
+                    peer_ip=peer_ip,
+                    token=token,
+                    forwarded_for=forwarded_for,
+                    authorized_policy=policy,
+                )
+        except TimeoutError:
+            return {
+                "error_code": 1,
+                "error_msg": "receiver timeout",
+                "data": {"status": False},
+            }
+        except IngressRejection as exc:
+            return {
+                "error_code": exc.code,
+                "error_msg": exc.message,
+                "data": {"status": False},
+            }
+        except ValueError:
+            return {
+                "error_code": 1,
+                "error_msg": "request rejected",
+                "data": {"status": False},
+            }
+
+    @app.post("/north/online_alarm_push")
+    async def online_alarm_push(request: Request) -> dict[str, Any]:
+        active_ingress = app.state.ingress
+        if active_ingress is None:
+            return {
+                "error_code": 1,
+                "error_msg": "receiver unavailable",
+                "data": {"status": False},
+            }
+        try:
+            async with asyncio.timeout(0.18):
+                peer_ip = (
+                    request.client.host
+                    if request.client is not None
+                    else ""
+                )
+                token = request.headers.get("token")
+                forwarded_for = request.headers.get(
+                    "x-forwarded-for"
+                )
+                policy = await active_ingress.authorize(
+                    peer_ip=peer_ip,
+                    token=token,
+                    forwarded_for=forwarded_for,
+                )
+                payload = await _read_push_json(request)
+                return await active_ingress.receive_alarm(
+                    payload,
+                    peer_ip=peer_ip,
+                    token=token,
+                    forwarded_for=forwarded_for,
+                    authorized_policy=policy,
+                )
+        except TimeoutError:
+            return {
+                "error_code": 1,
+                "error_msg": "receiver timeout",
+                "data": {"status": False},
+            }
+        except IngressRejection as exc:
+            return {
+                "error_code": exc.code,
+                "error_msg": exc.message,
+                "data": {"status": False},
+            }
+        except ValueError:
+            return {
+                "error_code": 1,
+                "error_msg": "request rejected",
+                "data": {"status": False},
+            }
+
     return app
+
+
+async def _read_push_json(request: Request) -> object:
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared_size = int(content_length)
+        except ValueError as exc:
+            raise ValueError("invalid content length") from exc
+        if (
+            declared_size < 0
+            or declared_size > _MAX_PUSH_BODY_BYTES
+        ):
+            raise ValueError("EMS push body is too large")
+
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            _append_push_chunk(body, chunk)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("invalid EMS push body") from exc
+    return json.loads(body)
+
+
+def _append_push_chunk(
+    body: bytearray,
+    chunk: bytes,
+) -> None:
+    if len(body) + len(chunk) > _MAX_PUSH_BODY_BYTES:
+        raise ValueError("EMS push body is too large")
+    body.extend(chunk)

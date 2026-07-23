@@ -1,8 +1,11 @@
 SHELL := /bin/sh
 PYTHON ?= python3.12
 COMPOSE := docker compose --env-file .env -f deploy/docker-compose.dev.yml
+VENV ?= $(CURDIR)/.venv
+UV_CACHE_DIR ?= $(CURDIR)/tmp/uv-cache
+NPM_CONFIG_CACHE ?= $(CURDIR)/tmp/npm-cache
 
-.PHONY: dev test ci
+.PHONY: dev backend-sync backend-test frontend-install frontend-build test ci
 
 .env: .env.example
 	cp .env.example .env
@@ -10,9 +13,29 @@ COMPOSE := docker compose --env-file .env -f deploy/docker-compose.dev.yml
 dev: .env
 	$(COMPOSE) up --build
 
-test:
+backend-sync:
+	UV_CACHE_DIR=$(UV_CACHE_DIR) uv venv \
+		--python $(PYTHON) \
+		--allow-existing \
+		$(VENV)
+	UV_CACHE_DIR=$(UV_CACHE_DIR) uv pip sync \
+		--python $(VENV)/bin/python \
+		backend/requirements.lock
+
+backend-test: backend-sync
+	$(VENV)/bin/python -m pytest backend/tests -q -W error
+
+frontend-install:
+	npm_config_cache=$(NPM_CONFIG_CACHE) npm ci --prefix frontend \
+		--no-audit \
+		--fund=false
+
+frontend-build: frontend-install
+	npm run build --prefix frontend
+
+test: backend-test
 	$(PYTHON) -m unittest discover -s tests/spec -p 'test_*.py' -v
 
-ci:
-	ruff check backend scripts tests/spec
+ci: backend-test frontend-build
+	$(VENV)/bin/ruff check backend scripts tests/spec
 	$(PYTHON) scripts/verify_spec.py

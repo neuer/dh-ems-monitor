@@ -31,6 +31,12 @@ from app.collector.ingress import (
     EmsPushIngress,
     IngressRejection,
 )
+from app.collector.monitoring import (
+    AlarmReconciler,
+    DataFreshnessMonitor,
+    DatabaseMonitoringRepository,
+    PlatformAlarmPublisher,
+)
 from app.collector.session import EmsSessionManager
 from app.collector.token_store import RedisTokenStore
 from app.core.config import Settings, get_settings
@@ -118,6 +124,20 @@ def create_collector_app(
                     repository=sync_repository,
                     self_monitor=session_hooks.self_monitor,
                 )
+                monitoring_repository = DatabaseMonitoringRepository(
+                    resolved_database
+                )
+                platform_alarm_publisher = PlatformAlarmPublisher(
+                    redis=redis
+                )
+                history_execution_lock = asyncio.Lock()
+                reconciler = AlarmReconciler(
+                    session_manager=active_manager,
+                    client=active_ems_client,
+                    repository=monitoring_repository,
+                    redis=redis,
+                    execution_lock=history_execution_lock,
+                )
                 backfill_service = BackfillService(
                     session_manager=active_manager,
                     client=active_ems_client,
@@ -125,6 +145,15 @@ def create_collector_app(
                         resolved_database
                     ),
                     redis=redis,
+                    reconcile=reconciler.reconcile,
+                    execution_lock=history_execution_lock,
+                )
+                freshness_monitor = DataFreshnessMonitor(
+                    redis=redis,
+                    publisher=platform_alarm_publisher,
+                    threshold_s=(
+                        await monitoring_repository.freshness_threshold_s()
+                    ),
                 )
                 active_config_sync_runtime = ConfigSyncRuntime(
                     service=sync_service,
@@ -132,7 +161,12 @@ def create_collector_app(
                         redis=redis,
                         service=sync_service,
                         backfill_service=backfill_service,
+                        platform_alarm_publisher=(
+                            platform_alarm_publisher
+                        ),
                     ),
+                    reconciler=reconciler,
+                    freshness_monitor=freshness_monitor,
                 )
                 if active_drift_monitor is None:
                     active_drift_monitor = (

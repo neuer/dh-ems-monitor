@@ -125,10 +125,19 @@ def make_hooks(events: list[str]) -> SessionHooks:
         assert reason
         events.append(f"hook:selfmon:{code}:{level}")
 
+    async def self_monitor_recover(
+        alarm_type: str,
+        reason: str,
+    ) -> None:
+        assert alarm_type == "ems_session"
+        assert reason
+        events.append("hook:selfmon:recover")
+
     return SessionHooks(
         backfill=backfill,
         config_compare=compare,
         self_monitor=self_monitor,
+        self_monitor_recover=self_monitor_recover,
     )
 
 
@@ -216,6 +225,7 @@ async def test_reconnect_orders_subscriptions_backfill_then_compare() -> None:
         "subscribe:alarm",
         "hook:backfill",
         "hook:compare:reconnect",
+        "hook:selfmon:recover",
     ]
 
 
@@ -256,6 +266,7 @@ async def test_two_consecutive_heartbeat_failures_disconnect_and_clear() -> None
     assert manager.token is None
     assert token_store.value is None
     assert manager.disconnected_since is not None
+    assert "hook:selfmon:None:1" in events
 
 
 @pytest.mark.asyncio
@@ -848,11 +859,16 @@ async def test_redis_hooks_publish_recovery_work_in_call_order() -> None:
     await hooks.backfill(start, end)
     await hooks.config_compare("reconnect")
     await hooks.self_monitor(100, "credential rejected", 1)
+    await hooks.self_monitor_recover(
+        "ems_session",
+        "EMS session restored",
+    )
 
     assert [fields["type"] for _, fields in redis.entries] == [
         "backfill",
         "config_compare",
         "self_monitor",
+        "self_monitor_recover",
     ]
     assert all(
         stream == "dcm:collector:jobs"
@@ -861,6 +877,7 @@ async def test_redis_hooks_publish_recovery_work_in_call_order() -> None:
     assert redis.entries[0][1]["window_start"] == start.isoformat()
     assert redis.entries[1][1]["trigger"] == "reconnect"
     assert redis.entries[2][1]["level"] == "1"
+    assert redis.entries[3][1]["alarm_type"] == "ems_session"
 
 
 @pytest.mark.asyncio

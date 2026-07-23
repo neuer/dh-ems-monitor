@@ -56,6 +56,15 @@ class SpecClosureTests(unittest.TestCase):
         self.assertNotIn("event_time      timestamptz NOT NULL", schema)
         self.assertIn("WHERE occurred AND NOT recovered", schema)
 
+    def test_platform_alarm_recovery_source_is_in_contract(self) -> None:
+        openapi = read("openapi.yaml")
+        schema = read("schema.sql")
+        self.assertIn(
+            "recover_source: { type: string, nullable: true, enum: [ems, reconcile, platform] }",
+            openapi,
+        )
+        self.assertIn("-- ems | reconcile | platform", schema)
+
     def test_a13_development_and_release_gates_are_distinct(self) -> None:
         dev_spec = read("docs/DEV-SPEC.md")
         tasks = read("TASKS.md")

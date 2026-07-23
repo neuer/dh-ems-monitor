@@ -124,6 +124,47 @@ async def test_runtime_owns_durable_command_consumer() -> None:
     assert consumer.events == ["start", "stop"]
 
 
+@pytest.mark.asyncio
+async def test_runtime_owns_freshness_and_daily_reconcile() -> None:
+    class FakeReconciler:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        async def reconcile(self, trigger: str) -> int:
+            self.calls.append(trigger)
+            return 0
+
+    monitor = FakeConsumer()
+    scheduler = FakeScheduler()
+    reconciler = FakeReconciler()
+    runtime = ConfigSyncRuntime(
+        service=FakeService(),
+        scheduler=scheduler,
+        reconciler=reconciler,
+        freshness_monitor=monitor,
+    )
+
+    await runtime.start()
+
+    assert monitor.events == ["start"]
+    assert len(scheduler.jobs) == 2
+    function, trigger, options = scheduler.jobs[1]
+    assert trigger == "cron"
+    assert options == {
+        "hour": 2,
+        "minute": 30,
+        "id": "alarm-reconcile-daily",
+        "replace_existing": True,
+        "coalesce": True,
+        "max_instances": 1,
+    }
+    await function()
+    assert reconciler.calls == ["schedule"]
+
+    await runtime.stop()
+    assert monitor.events == ["start", "stop"]
+
+
 @dataclass
 class FakeRedis:
     values: dict[str, str] = field(default_factory=dict)
@@ -230,6 +271,134 @@ async def test_self_monitor_does_not_block_later_config_compare() -> None:
 
     assert service.calls == [("schedule", None)]
     assert redis.values["dcm:collector:config-sync-cursor"] == "2-0"
+
+
+@pytest.mark.asyncio
+async def test_self_monitor_command_enters_platform_alarm_pipeline() -> None:
+    calls: list[tuple[str, str, int, datetime]] = []
+
+    class FakePublisher:
+        async def occur(
+            self,
+            alarm_type: str,
+            *,
+            reason: str,
+            level: int,
+            event_time: datetime,
+        ) -> str:
+            calls.append((alarm_type, reason, level, event_time))
+            return "platform-guid"
+
+    redis = FakeRedis()
+    consumer = ConfigSyncCommandConsumer(
+        redis=redis,
+        service=FakeService(),
+        platform_alarm_publisher=FakePublisher(),
+    )
+
+    assert await consumer.process_entry(
+        "3-0",
+        {
+            "type": "self_monitor",
+            "code": "100",
+            "reason": "EMS credential rejected",
+            "level": "1",
+            "event_time": "2026-07-24T00:00:00+00:00",
+        },
+    )
+
+    assert calls == [
+        (
+            "ems_session",
+            "EMS credential rejected",
+            1,
+            datetime(2026, 7, 24, tzinfo=UTC),
+        )
+    ]
+    assert redis.values["dcm:collector:config-sync-cursor"] == "3-0"
+
+
+@pytest.mark.asyncio
+async def test_legacy_self_monitor_without_time_uses_consumer_clock() -> None:
+    calls: list[datetime] = []
+    now = datetime(2026, 7, 24, 0, 2, tzinfo=UTC)
+
+    class FakePublisher:
+        async def occur(
+            self,
+            _alarm_type: str,
+            *,
+            reason: str,
+            level: int,
+            event_time: datetime,
+        ) -> str:
+            assert reason == "legacy collector fault"
+            assert level == 1
+            calls.append(event_time)
+            return "legacy-guid"
+
+    redis = FakeRedis()
+    consumer = ConfigSyncCommandConsumer(
+        redis=redis,
+        service=FakeService(),
+        platform_alarm_publisher=FakePublisher(),
+        wall_clock=lambda: now,
+    )
+
+    assert await consumer.process_entry(
+        "3-1",
+        {
+            "type": "self_monitor",
+            "code": "",
+            "reason": "legacy collector fault",
+            "level": "1",
+        },
+    )
+
+    assert calls == [now]
+    assert redis.values["dcm:collector:config-sync-cursor"] == "3-1"
+
+
+@pytest.mark.asyncio
+async def test_self_monitor_recovery_closes_platform_alarm() -> None:
+    calls: list[tuple[str, datetime, str]] = []
+
+    class FakePublisher:
+        async def recover(
+            self,
+            alarm_type: str,
+            *,
+            event_time: datetime,
+            description: str,
+        ) -> str:
+            calls.append((alarm_type, event_time, description))
+            return "platform-guid"
+
+    redis = FakeRedis()
+    consumer = ConfigSyncCommandConsumer(
+        redis=redis,
+        service=FakeService(),
+        platform_alarm_publisher=FakePublisher(),
+    )
+
+    assert await consumer.process_entry(
+        "4-0",
+        {
+            "type": "self_monitor_recover",
+            "alarm_type": "ems_session",
+            "reason": "EMS session restored",
+            "event_time": "2026-07-24T00:01:00+00:00",
+        },
+    )
+
+    assert calls == [
+        (
+            "ems_session",
+            datetime(2026, 7, 24, 0, 1, tzinfo=UTC),
+            "EMS session restored",
+        )
+    ]
+    assert redis.values["dcm:collector:config-sync-cursor"] == "4-0"
 
 
 @pytest.mark.asyncio

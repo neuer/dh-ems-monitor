@@ -42,6 +42,8 @@ class FakeSession:
     ) -> FakeResult | FakeKnownResult:
         if "UNION ALL" in str(statement):
             return FakeKnownResult()
+        if "key = 'freshness'" in str(statement):
+            return FakeResult({"data_stall_alarm_s": 60})
         return FakeResult(self._value)
 
 
@@ -61,6 +63,7 @@ class FakeDatabase:
 class FakeRedis:
     def __init__(self) -> None:
         self.values: dict[str, str] = {}
+        self.hashes: dict[str, dict[str, str]] = {}
         self.sets: dict[str, set[str]] = {}
         self.stream: list[dict[str, str]] = []
         self.closed = False
@@ -76,6 +79,39 @@ class FakeRedis:
             return False
         self.values[key] = value
         return True
+
+    async def hget(self, key: str, field: str) -> str | None:
+        return self.hashes.get(key, {}).get(field)
+
+    async def hgetall(self, key: str) -> dict[str, str]:
+        return dict(self.hashes.get(key, {}))
+
+    async def hset(
+        self,
+        key: str,
+        field: str | None = None,
+        value: str | None = None,
+        *,
+        mapping: dict[str, Any] | None = None,
+    ) -> int:
+        selected = (
+            {field: value}
+            if mapping is None and field is not None
+            else mapping or {}
+        )
+        self.hashes.setdefault(key, {}).update(
+            {
+                str(item_key): str(item_value)
+                for item_key, item_value in selected.items()
+            }
+        )
+        return len(selected)
+
+    async def hdel(self, key: str, field: str) -> int:
+        return int(
+            self.hashes.setdefault(key, {}).pop(field, None)
+            is not None
+        )
 
     async def delete(self, key: str) -> None:
         self.values.pop(key, None)
@@ -191,6 +227,15 @@ async def test_real_collector_runtime_connects_db_redis_and_mock_ems() -> None:
             collector_app.state.config_sync_runtime._consumer
         )
         assert command_consumer._backfill_service is not None
+        assert (
+            command_consumer._backfill_service._execution_lock
+            is collector_app.state.config_sync_runtime._reconciler._lock
+        )
+        assert (
+            collector_app.state.config_sync_runtime
+            ._freshness_monitor.is_running
+        )
+        assert "dcm:collector:freshness-started-at" in redis.values
         drift_monitor = (
             collector_app.state.configuration_drift_monitor
         )

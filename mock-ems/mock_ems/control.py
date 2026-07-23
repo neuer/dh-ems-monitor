@@ -208,12 +208,8 @@ class FaultState:
         *,
         event_time: int,
     ) -> tuple[InjectedTransition, ...]:
-        if self.drop_recovery:
-            self._drop_pending_recoveries()
         self._advance_flaps(event_time)
         self._advance_storms(event_time)
-        if self.drop_recovery:
-            self._drop_pending_recoveries()
         return tuple(self._pending)
 
     def consume_transitions(self, count: int) -> None:

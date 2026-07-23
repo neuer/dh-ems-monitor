@@ -30,17 +30,18 @@ ems_confirm_time, ems_confirm_des, ems_confirm_by
 _OCCURRENCE_UPSERT = text(
     f"""
     INSERT INTO alarms (
-      guid, resource_id, occurred, level, event_type, content,
+      guid, resource_id, resource_kind, occurred, level, event_type, content,
       snapshot, event_time, event_location, event_source,
       masked, last_occur_at
     )
     VALUES (
-      :guid, :resource_id, true, :level, :event_type, :content,
+      :guid, :resource_id, :resource_kind, true, :level, :event_type, :content,
       :snapshot, :lifecycle_time, :event_location, :event_source,
       :masked, :lifecycle_time
     )
     ON CONFLICT (guid) DO UPDATE SET
       resource_id = EXCLUDED.resource_id,
+      resource_kind = EXCLUDED.resource_kind,
       occurred = true,
       level = EXCLUDED.level,
       event_type = EXCLUDED.event_type,
@@ -61,12 +62,12 @@ _OCCURRENCE_UPSERT = text(
 _RECOVERY_UPSERT = text(
     f"""
     INSERT INTO alarms (
-      guid, resource_id, occurred, recovered,
+      guid, resource_id, resource_kind, occurred, recovered,
       recover_time, recover_des, recover_by, recover_source
     )
     VALUES (
-      :guid, :resource_id, false, true,
-      :lifecycle_time, :description, :actor, 'ems'
+      :guid, :resource_id, :resource_kind, false, true,
+      :lifecycle_time, :description, :actor, :recover_source
     )
     ON CONFLICT (guid) DO UPDATE SET
       resource_id = EXCLUDED.resource_id,
@@ -74,7 +75,7 @@ _RECOVERY_UPSERT = text(
       recover_time = EXCLUDED.recover_time,
       recover_des = EXCLUDED.recover_des,
       recover_by = EXCLUDED.recover_by,
-      recover_source = 'ems',
+      recover_source = :recover_source,
       updated_at = now()
     WHERE alarms.recover_time IS NULL
        OR alarms.recover_time < EXCLUDED.recover_time
@@ -311,6 +312,7 @@ class DatabaseAlarmRepository:
                 {
                     "guid": message.guid,
                     "resource_id": message.resource_id,
+                    "resource_kind": message.resource_kind,
                     "lifecycle_time": message.lifecycle_time,
                     "level": message.level,
                     "event_type": message.event_type,
@@ -323,6 +325,15 @@ class DatabaseAlarmRepository:
                         "" if unknown_time_without_metadata else message.description
                     ),
                     "actor": "" if unknown_time_without_metadata else message.actor,
+                    "recover_source": (
+                        "reconcile"
+                        if message.ingest_source == "reconcile"
+                        else (
+                            "platform"
+                            if message.ingest_source == "platform"
+                            else "ems"
+                        )
+                    ),
                 },
             )
             row = alarm_result.mappings().one_or_none()

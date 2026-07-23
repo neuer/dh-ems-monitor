@@ -444,6 +444,113 @@ async def test_initialization_alarm_is_stored_without_realtime_event() -> None:
 
 
 @pytest.mark.asyncio
+async def test_reconcile_recovery_records_reconcile_source() -> None:
+    original = _lifecycle_payload(1, 120)
+    payload = {
+        **original,
+        "_raw_payload": original,
+        "_ingest_source": "reconcile",
+    }
+    row = _alarm_row(occurred=True)
+    row["recovered"] = True
+    row["recover_time"] = datetime.fromtimestamp(120, UTC)
+    row["recover_source"] = "reconcile"
+    database = FakeDatabase(alarm_row=row)
+    repository = DatabaseAlarmRepository(database=database)
+    message = parse_alarm_entry(
+        _entry(payload),
+        now=datetime.fromtimestamp(200, UTC),
+    )
+
+    result = await repository.apply("14-2", message)
+
+    _sql, parameters = next(
+        (sql, parameters)
+        for sql, parameters in database.session_value.commands
+        if "INSERT INTO alarms" in sql
+    )
+    assert parameters["recover_source"] == "reconcile"
+    assert result.events[0].action == "recover"
+    assert json.loads(result.events[0].payload)["data"][
+        "recover_source"
+    ] == "reconcile"
+
+
+@pytest.mark.asyncio
+async def test_platform_occurrence_persists_platform_resource_kind() -> None:
+    original = _occurrence_payload(guid="platform-guid")
+    original["resource_id"] = "platform:data_stall"
+    payload = {
+        **original,
+        "_raw_payload": original,
+        "_ingest_source": "platform",
+        "_resource_kind": "platform",
+    }
+    row = _alarm_row(occurred=True)
+    row["guid"] = "platform-guid"
+    row["resource_id"] = "platform:data_stall"
+    row["resource_kind"] = "platform"
+    database = FakeDatabase(alarm_row=row)
+    repository = DatabaseAlarmRepository(database=database)
+    message = parse_alarm_entry(
+        _entry(payload),
+        now=datetime.fromtimestamp(200, UTC),
+    )
+
+    result = await repository.apply("14-3", message)
+
+    _sql, parameters = next(
+        (sql, parameters)
+        for sql, parameters in database.session_value.commands
+        if "INSERT INTO alarms" in sql
+    )
+    assert parameters["resource_kind"] == "platform"
+    event = json.loads(result.events[0].payload)
+    assert event["data"]["resource_kind"] == "platform"
+
+
+@pytest.mark.asyncio
+async def test_platform_recovery_records_platform_source() -> None:
+    original = _lifecycle_payload(
+        1,
+        130,
+        guid="platform-guid",
+    )
+    original["resource_id"] = "platform:data_stall"
+    payload = {
+        **original,
+        "_raw_payload": original,
+        "_ingest_source": "platform",
+        "_resource_kind": "platform",
+    }
+    row = _alarm_row(occurred=True)
+    row["guid"] = "platform-guid"
+    row["resource_id"] = "platform:data_stall"
+    row["resource_kind"] = "platform"
+    row["recovered"] = True
+    row["recover_source"] = "platform"
+    database = FakeDatabase(alarm_row=row)
+    repository = DatabaseAlarmRepository(database=database)
+    message = parse_alarm_entry(
+        _entry(payload),
+        now=datetime.fromtimestamp(200, UTC),
+    )
+
+    result = await repository.apply("14-4", message)
+
+    _sql, parameters = next(
+        (sql, parameters)
+        for sql, parameters in database.session_value.commands
+        if "INSERT INTO alarms" in sql
+    )
+    assert parameters["resource_kind"] == "platform"
+    assert parameters["recover_source"] == "platform"
+    assert json.loads(result.events[0].payload)["data"][
+        "recover_source"
+    ] == "platform"
+
+
+@pytest.mark.asyncio
 async def test_unknown_accept_time_uses_first_write_sentinel() -> None:
     payload = _lifecycle_payload(2, None)
     payload["event_accept"].pop("accept_des")

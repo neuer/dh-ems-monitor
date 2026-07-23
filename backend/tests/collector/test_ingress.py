@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -27,6 +27,7 @@ from app.core.config import Settings
 class FakeRedis:
     def __init__(self) -> None:
         self.values = {"dcm:ems:active_token": "active-token"}
+        self.hashes: dict[str, dict[str, str]] = {}
         self.entries: list[tuple[str, dict[str, str]]] = []
         self.dedup: set[str] = set()
         self.closed = False
@@ -34,6 +35,21 @@ class FakeRedis:
 
     async def get(self, key: str) -> str | None:
         return self.values.get(key)
+
+    async def hset(
+        self,
+        key: str,
+        *,
+        mapping: dict[str, Any],
+    ) -> int:
+        target = self.hashes.setdefault(key, {})
+        target.update(
+            {
+                str(field): str(value)
+                for field, value in mapping.items()
+            }
+        )
+        return len(mapping)
 
     async def eval(
         self,
@@ -166,6 +182,45 @@ async def policy() -> IngressPolicy:
         expected_version="20170714124155",
         allowed_sources=("172.20.0.0/16",),
     )
+
+
+@pytest.mark.asyncio
+async def test_valid_duplicate_data_push_refreshes_received_timestamp() -> None:
+    redis = FakeRedis()
+    now = datetime.fromtimestamp(1_721_865_700, UTC)
+    ingress = EmsPushIngress(
+        redis=redis,
+        policy_provider=policy,
+        wall_clock=lambda: now,
+    )
+    payload = {
+        "version": "20170714124155",
+        "data": {
+            "period": 1_721_865_600,
+            "page_no": 1,
+            "page_size": 3,
+            "devices": [],
+        },
+    }
+
+    await ingress.receive_data(
+        payload,
+        peer_ip="172.20.0.3",
+        token=None,
+    )
+    now += timedelta(seconds=5)
+    await ingress.receive_data(
+        payload,
+        peer_ip="172.20.0.3",
+        token=None,
+    )
+
+    assert len(redis.entries) == 1
+    assert redis.hashes["dcm:collector:data-push"] == {
+        "last_at": now.isoformat(),
+        "period": "1721865600",
+        "pages": "3",
+    }
 
 
 @pytest.mark.asyncio

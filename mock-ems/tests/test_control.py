@@ -497,6 +497,10 @@ async def test_drop_recovery_also_suppresses_real_rule_recovery() -> None:
             timestamp=int(clock()),
         )
         assert len(payloads) == before
+        assert [
+            item["msg_type"]
+            for item in app.state.mock_ems.push.alarm_history
+        ] == [0, 1]
 
 
 @pytest.mark.asyncio

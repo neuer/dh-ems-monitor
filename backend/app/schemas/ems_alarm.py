@@ -25,6 +25,7 @@ class AlarmMessage:
     actor: str | None
     raw_payload: Mapping[str, Any]
     ingest_source: str = "realtime"
+    resource_kind: str = "point"
 
 
 def parse_alarm_payload(
@@ -38,8 +39,22 @@ def parse_alarm_payload(
     if not isinstance(raw_payload, Mapping):
         raise ValueError("invalid alarm raw payload")
     ingest_source = payload.get("_ingest_source", "realtime")
-    if ingest_source not in {"realtime", "backfill", "init"}:
+    if ingest_source not in {
+        "realtime",
+        "backfill",
+        "init",
+        "reconcile",
+        "platform",
+    }:
         raise ValueError("invalid alarm ingest source")
+    resource_kind = (
+        "platform" if ingest_source == "platform" else "point"
+    )
+    if (
+        ingest_source == "platform"
+        and payload.get("_resource_kind") != "platform"
+    ):
+        raise ValueError("invalid platform alarm resource kind")
 
     guid = _nonempty_string(payload.get("guid"), "guid")
     resource_id = _nonempty_string(
@@ -135,6 +150,7 @@ def parse_alarm_payload(
         actor=actor,
         raw_payload=dict(raw_payload),
         ingest_source=ingest_source,
+        resource_kind=resource_kind,
     )
 
 

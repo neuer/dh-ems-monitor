@@ -362,10 +362,11 @@ class EmsPushIngress:
             token=token,
             forwarded_for=forwarded_for,
         )
+        received_at = self._wall_clock()
         normalized = _normalize_data_push(
             payload,
             expected_version=policy.expected_version,
-            now=self._wall_clock(),
+            now=received_at,
         )
         data = normalized["data"]
         idempotency_key = f"{data['period']}:{data['page_no']}"
@@ -392,6 +393,14 @@ class EmsPushIngress:
             and self._known_resources is not None
         ):
             self._schedule_drift(_data_drift_observation(normalized))
+        await self._redis.hset(
+            "dcm:collector:data-push",
+            mapping={
+                "last_at": received_at.astimezone(UTC).isoformat(),
+                "period": data["period"],
+                "pages": data["page_size"],
+            },
+        )
         return ACK
 
     async def receive_alarm(

@@ -195,13 +195,24 @@ class EmsNorthboundClient:
         window_start: datetime,
         window_end: datetime,
         resource_ids: list[str],
+        recover_states: list[int] | None = None,
     ) -> dict[str, Any]:
+        selected_recover_states = (
+            [0, 1] if recover_states is None else recover_states
+        )
         if (
             not resource_ids
             or window_start.tzinfo is None
             or window_end.tzinfo is None
             or window_end < window_start
             or window_end - window_start > timedelta(days=1)
+            or not selected_recover_states
+            or any(
+                isinstance(state, bool)
+                or not isinstance(state, int)
+                or state not in {0, 1}
+                for state in selected_recover_states
+            )
         ):
             raise ValueError("invalid offline_alarm request")
         data = await self._post(
@@ -213,7 +224,7 @@ class EmsNorthboundClient:
                 "resource_ids": resource_ids,
                 "event_level": [1, 2, 3, 4, 5],
                 "event_type": [],
-                "is_recover": [0, 1],
+                "is_recover": selected_recover_states,
                 "confirm_type": [],
                 "is_accept": [],
                 "masked": [],

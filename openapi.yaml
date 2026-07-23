@@ -906,7 +906,7 @@ components:
         last_occur_at: { type: string, format: date-time, nullable: true }
         recovered: { type: boolean }
         recover_time: { type: string, format: date-time, nullable: true }
-        recover_source: { type: string, nullable: true, enum: [ems, reconcile] }
+        recover_source: { type: string, nullable: true, enum: [ems, reconcile, platform] }
         acked: { type: boolean }
         ack_by: { type: string, nullable: true }
         ack_time: { type: string, format: date-time, nullable: true }

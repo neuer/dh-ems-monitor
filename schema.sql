@@ -137,12 +137,12 @@ CREATE TABLE alarms (
   dedup_count     integer NOT NULL DEFAULT 1,      -- 防抖窗口内重复次数（记于首条）
   dedup_parent_guid text,                          -- 子告警指向首条；防抖=通知层抑制，存储不合并
   last_occur_at   timestamptz,
-  -- 恢复维度（EMS 驱动 / 对账纠偏）
+  -- 恢复维度（EMS 驱动 / 对账纠偏 / 平台自监控）
   recovered       boolean NOT NULL DEFAULT false,
   recover_time    timestamptz,
   recover_des     text,
   recover_by      text,
-  recover_source  text,                            -- ems | reconcile
+  recover_source  text,                            -- ems | reconcile | platform
   -- EMS 侧受理 / 确认（仅参考展示）
   ems_accept_time  timestamptz, ems_accept_des  text, ems_accept_by  text,
   ems_confirm_time timestamptz, ems_confirm_des text, ems_confirm_by text,

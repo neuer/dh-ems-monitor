@@ -5,7 +5,7 @@ import json
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 import logging
 from time import monotonic
 from typing import Any, Protocol
@@ -695,6 +695,10 @@ class ConsumerLifecycle(Protocol):
     async def stop(self) -> None: ...
 
 
+class AlarmReconcileService(Protocol):
+    async def reconcile(self, trigger: str) -> int: ...
+
+
 class ConfigSyncRuntime:
     """Own the singleton 02:00 scheduler for configuration sync."""
 
@@ -704,18 +708,25 @@ class ConfigSyncRuntime:
         service: SyncService,
         scheduler: Scheduler | None = None,
         consumer: ConsumerLifecycle | None = None,
+        reconciler: AlarmReconcileService | None = None,
+        freshness_monitor: ConsumerLifecycle | None = None,
     ) -> None:
         self._service = service
         self._scheduler = scheduler or AsyncIOScheduler(
             timezone=ZoneInfo("Asia/Shanghai")
         )
         self._consumer = consumer
+        self._reconciler = reconciler
+        self._freshness_monitor = freshness_monitor
         self._started = False
 
     @property
     def is_running(self) -> bool:
         return self._started and (
             self._consumer is None or self._consumer.is_running
+        ) and (
+            self._freshness_monitor is None
+            or self._freshness_monitor.is_running
         )
 
     async def start(self) -> None:
@@ -726,6 +737,8 @@ class ConfigSyncRuntime:
         if self._consumer is not None:
             await self._consumer.start()
         try:
+            if self._freshness_monitor is not None:
+                await self._freshness_monitor.start()
             self._scheduler.add_job(
                 self._run_scheduled_sync,
                 "cron",
@@ -736,11 +749,26 @@ class ConfigSyncRuntime:
                 coalesce=True,
                 max_instances=1,
             )
+            if self._reconciler is not None:
+                self._scheduler.add_job(
+                    self._run_scheduled_reconcile,
+                    "cron",
+                    hour=2,
+                    minute=30,
+                    id="alarm-reconcile-daily",
+                    replace_existing=True,
+                    coalesce=True,
+                    max_instances=1,
+                )
             self._scheduler.start()
             self._started = True
         except Exception:
-            if self._consumer is not None:
-                await self._consumer.stop()
+            try:
+                if self._freshness_monitor is not None:
+                    await self._freshness_monitor.stop()
+            finally:
+                if self._consumer is not None:
+                    await self._consumer.stop()
             raise
 
     async def stop(self) -> None:
@@ -750,13 +778,21 @@ class ConfigSyncRuntime:
             self._scheduler.shutdown(wait=False)
         finally:
             try:
-                if self._consumer is not None:
-                    await self._consumer.stop()
+                if self._freshness_monitor is not None:
+                    await self._freshness_monitor.stop()
             finally:
-                self._started = False
+                try:
+                    if self._consumer is not None:
+                        await self._consumer.stop()
+                finally:
+                    self._started = False
 
     async def _run_scheduled_sync(self) -> None:
         await self._service.sync("schedule")
+
+    async def _run_scheduled_reconcile(self) -> None:
+        if self._reconciler is not None:
+            await self._reconciler.reconcile("schedule")
 
 
 class ConfigSyncCommandConsumer:
@@ -768,16 +804,22 @@ class ConfigSyncCommandConsumer:
         redis: Any,
         service: SyncService,
         backfill_service: Any | None = None,
+        platform_alarm_publisher: Any | None = None,
         stream: str = "dcm:collector:jobs",
         cursor_key: str = "dcm:collector:config-sync-cursor",
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        wall_clock: Callable[[], datetime] = (
+            lambda: datetime.now(UTC)
+        ),
     ) -> None:
         self._redis = redis
         self._service = service
         self._backfill_service = backfill_service
+        self._platform_alarm_publisher = platform_alarm_publisher
         self._stream = stream
         self._cursor_key = cursor_key
         self._sleep = sleep
+        self._wall_clock = wall_clock
         self._task: asyncio.Task[None] | None = None
         self._cursor: str | None = None
 
@@ -864,7 +906,62 @@ class ConfigSyncCommandConsumer:
             for key, value in fields.items()
         }
         entry_type = values.get("type")
+        if entry_type == "self_monitor_recover":
+            if self._platform_alarm_publisher is not None:
+                alarm_type = values.get("alarm_type")
+                reason = values.get("reason")
+                raw_event_time = values.get("event_time")
+                event_time = _aware_datetime(
+                    (
+                        raw_event_time
+                        if raw_event_time is not None
+                        else self._wall_clock().isoformat()
+                    ),
+                    "self-monitor recovery event_time",
+                )
+                if (
+                    not isinstance(alarm_type, str)
+                    or not alarm_type
+                    or not isinstance(reason, str)
+                    or not reason
+                ):
+                    raise ValueError(
+                        "invalid self-monitor recovery command"
+                    )
+                await self._platform_alarm_publisher.recover(
+                    alarm_type,
+                    event_time=event_time,
+                    description=reason,
+                )
+            await self._redis.set(self._cursor_key, message_id)
+            return True
         if entry_type == "self_monitor":
+            if self._platform_alarm_publisher is not None:
+                reason = values.get("reason")
+                raw_level = values.get("level")
+                raw_event_time = values.get("event_time")
+                event_time = _aware_datetime(
+                    (
+                        raw_event_time
+                        if raw_event_time is not None
+                        else self._wall_clock().isoformat()
+                    ),
+                    "self-monitor event_time",
+                )
+                if (
+                    not isinstance(reason, str)
+                    or not reason
+                    or raw_level is None
+                    or not raw_level.isdigit()
+                    or int(raw_level) not in {1, 2, 3, 4, 5}
+                ):
+                    raise ValueError("invalid self-monitor command")
+                await self._platform_alarm_publisher.occur(
+                    _self_monitor_alarm_type(values),
+                    reason=reason,
+                    level=int(raw_level),
+                    event_time=event_time,
+                )
             await self._redis.set(self._cursor_key, message_id)
             return True
         if entry_type == "backfill":
@@ -962,6 +1059,15 @@ def _aware_datetime(raw: str | None, name: str) -> datetime:
     if value.tzinfo is None:
         raise ValueError(f"invalid {name}")
     return value
+
+
+def _self_monitor_alarm_type(values: Mapping[str, str]) -> str:
+    reason = values.get("reason", "").lower()
+    if "configuration sync" in reason:
+        return "config_sync"
+    if "allowed_sources" in reason:
+        return "ems_ingress_configuration"
+    return "ems_session"
 
 
 class ManualConfigSyncDispatcher:

@@ -625,6 +625,35 @@ async def test_data_backfill_batches_points_and_waits_two_seconds() -> None:
 
 
 @pytest.mark.asyncio
+async def test_completed_backfill_command_triggers_one_alarm_reconcile() -> None:
+    repository = FakeBackfillRepository(
+        jobs={6: data_job(6)},
+        point_ids=(),
+    )
+    reconciles: list[str] = []
+
+    async def reconcile(trigger: str) -> int:
+        reconciles.append(trigger)
+        return 0
+
+    service = BackfillService(
+        session_manager=FakeBackfillSession(snapshot=object()),
+        client=FakeBackfillClient(),
+        repository=repository,
+        redis=FakeBackfillRedis(),
+        reconcile=reconcile,
+    )
+
+    await service.run_jobs([6])
+
+    assert repository.events == [
+        "6:running:0",
+        "6:success:None",
+    ]
+    assert reconciles == ["backfill"]
+
+
+@pytest.mark.asyncio
 async def test_requested_unknown_point_fails_instead_of_false_success() -> None:
     repository = FakeBackfillRepository(
         jobs={8: data_job(8)},

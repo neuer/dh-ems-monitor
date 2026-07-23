@@ -786,13 +786,16 @@ class BackfillService:
         repository: BackfillRepository,
         redis: Any,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        reconcile: Callable[[str], Awaitable[int]] | None = None,
+        execution_lock: asyncio.Lock | None = None,
     ) -> None:
         self._session_manager = session_manager
         self._client = client
         self._repository = repository
         self._redis = redis
         self._sleep = sleep
-        self._execution_lock = asyncio.Lock()
+        self._reconcile = reconcile
+        self._execution_lock = execution_lock or asyncio.Lock()
         self._made_data_request = False
         self._planner = BackfillPlanner()
 
@@ -826,6 +829,8 @@ class BackfillService:
         async with self._execution_lock:
             for job_id in job_ids:
                 await self._run_job(job_id, point_ids=point_ids)
+        if self._reconcile is not None:
+            await self._reconcile("backfill")
 
     async def _run_job(
         self,

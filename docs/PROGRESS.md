@@ -4,11 +4,19 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T2_07`
-- 原因：T2-06 已完成代码、TDD、独立终审、全仓 CI 与真实断线回灌验收，下一步从 T2-07 开始
-- 最近完成：T2-06 断线补偿与上线初始化（commit 为包含本文件的提交）
-- 当前任务：T2-07
-- `READY_FOR_T2_07`：T2-07
+- 状态：`READY_FOR_T3_01`
+- 原因：T2-07 与 Sprint 2 DoD 已闭合，下一步按 TASKS.md 进入 T3-01 认证与 RBAC
+- 最近完成：T2-07 告警对账 + 自监控（本任务提交）
+- 当前任务：T3-01
+- `READY_FOR_T3_01`：T2-07 已完成，等待本任务独立提交
+- T2-07 开始时间：2026-07-24T06:52:12+08:00；基线提交：`c93a660`
+- T2-07 完成时间：2026-07-24T07:30:26+08:00
+- T2-07 RED：先以失败回归覆盖恢复过滤 / 日切片 / 活动 guid、02:30 与补数后触发、history 全局串行锁、60s 新鲜度边沿与启动宽限、会话断线 / 恢复平台告警、Mock 吞在线恢复但保留历史、A5 加速组件编排；复审继续复现全局 last_at 漏扫迟到旧活动告警、legacy self_monitor 缺 event_time 卡共享 cursor、guid 命中但 resource_id 错配及 platform recover_source 契约漂移
+- T2-07 GREEN：最终 Python pytest 311/311、frontend production build、Ruff 与 25 项规格回归全绿；对账始终从当前最早 active event_time 起按 ≤1 天切片，仅接纳 guid + resource_id 同时匹配的恢复，补数 / 初始化 / 对账共用单一历史调用锁；状态写 `dcm:collector:reconcile-status`
+- T2-07 自监控：有效或幂等数据页刷新 `dcm:collector:data-push`，60s 边界产生 `platform:data_stall` 并在下一页恢复；两次心跳失败 / 普通会话断线产生 `platform:ems_session`，成功重登恢复；配置 / 凭据等既有 self_monitor 统一进入 alarm Stream，旧命令缺 event_time 时用 consumer UTC 兼容，平台恢复落 `recover_source=platform`
+- T2-07 真实 A5：`disconnect(120)` 从 23:22:09Z 起；EMS session 在约 23s 落库、data stall 在最后有效页后 60s 落库，断线期唯一告警未提前出现；23:24:35Z 后台自动登录 + 双订阅，alarm 作业 40 先于 data 作业 41，分别 1/1 与 9/9 成功，告警原文仅 1 条，两类平台告警自动恢复；120s 短于 5min，窗口起点与最后 realtime 唯一键冲突故不伪造新行，T2-06 长窗口已实证 4340 条 five 粒度回补
+- T2-07 真实对账：`drop_recovery=true` 下规则告警发生入库而恢复在线报文被吞，平台保持 active 且仅 1 条发生原文；下一次补数完成后 offline_alarm 返回历史恢复，同 guid 增加恰好 1 条恢复原文，`recover_source=reconcile`、reconcile `fixed=1`
+- T2-07 清理与复审：4 个 probe 告警 / 7 条原文 / 4 个 backfill 作业 / 2 个 sync 作业 / 884 条 probe 测点值 / 7 条内部事件 / 13 条命令与唯一 dedup key 已精确删除，Mock reset、平台 active hash=0、实时值恢复自然波形、7 服务持续运行；独立终审 Critical / Important / Minor = 0 / 0 / 0，一期禁 EMS 写边界保持
 - T2-06 开始时间：2026-07-24T06:02:52+08:00；基线提交：`997fbd8`
 - T2-06 完成时间：2026-07-24T06:50:58+08:00
 - T2-06 RED：先以失败回归覆盖计划切片 / 告警优先、持久队列与 request_key 幂等、全局串行、≤100 点 / ≤1 天 / ≥2s、断点续跑、API 权限与审计、初始化互斥和事件抑制；复审继续复现无会话 / disconnect 期间 Mock 不生成历史、微秒窗口拒绝 EMS 整秒、部分响应漏检、失败请求未节流、内部 source 可伪造与非法值未过滤

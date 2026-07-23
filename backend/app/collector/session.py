@@ -126,6 +126,13 @@ async def _noop_self_monitor(
     return None
 
 
+async def _noop_self_monitor_recover(
+    _: str,
+    __: str,
+) -> None:
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class SessionHooks:
     backfill: Callable[[datetime, datetime], Awaitable[None]] = (
@@ -136,6 +143,10 @@ class SessionHooks:
         [int | None, str, int],
         Awaitable[None],
     ] = _noop_self_monitor
+    self_monitor_recover: Callable[
+        [str, str],
+        Awaitable[None],
+    ] = _noop_self_monitor_recover
 
 
 class EmsSessionManager:
@@ -321,6 +332,8 @@ class EmsSessionManager:
                 trigger = "startup"
             await self._hooks.config_compare(trigger)
             await self._record_healthy(reconnected_at)
+            if recovering_since is not None:
+                await self._emit_self_monitor_recovery()
         except asyncio.CancelledError:
             self.state = SessionState.DISCONNECTED
             raise
@@ -394,6 +407,7 @@ class EmsSessionManager:
             )
         await self._hooks.config_compare("reconnect")
         await self._record_healthy(restored_at)
+        await self._emit_self_monitor_recovery()
         self.disconnected_since = None
 
     async def _record_heartbeat_failure(self) -> HeartbeatAction:
@@ -416,13 +430,16 @@ class EmsSessionManager:
         code: int | None,
         reason: str,
     ) -> None:
+        already_disconnected = (
+            self.state is SessionState.DISCONNECTED
+        )
         await self._clear_token()
         if self.disconnected_since is None:
             self.disconnected_since = (
                 self.last_healthy_at or self._wall_clock()
             )
         self.state = SessionState.DISCONNECTED
-        if code == 1:
+        if not already_disconnected:
             await self._emit_self_monitor(code, reason)
         if code in {2, 106}:
             self.next_reconnect_delay = 0
@@ -435,6 +452,9 @@ class EmsSessionManager:
             )
 
     async def _mark_disconnected(self, *, immediate: bool) -> None:
+        already_disconnected = (
+            self.state is SessionState.DISCONNECTED
+        )
         await self._clear_token()
         if self.disconnected_since is None:
             self.disconnected_since = (
@@ -442,6 +462,11 @@ class EmsSessionManager:
             )
         self.state = SessionState.DISCONNECTED
         self.next_reconnect_delay = 0 if immediate else 1
+        if not already_disconnected:
+            await self._emit_self_monitor(
+                None,
+                "EMS session disconnected",
+            )
 
     async def _enter_fatal(self, code: int, reason: str) -> None:
         await self._clear_token()
@@ -475,6 +500,18 @@ class EmsSessionManager:
         except Exception as exc:
             LOGGER.warning(
                 "EMS self-monitor hook failed: %s",
+                type(exc).__name__,
+            )
+
+    async def _emit_self_monitor_recovery(self) -> None:
+        try:
+            await self._hooks.self_monitor_recover(
+                "ems_session",
+                "EMS session restored",
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "EMS self-monitor recovery hook failed: %s",
                 type(exc).__name__,
             )
 

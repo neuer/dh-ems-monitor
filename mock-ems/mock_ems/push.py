@@ -167,21 +167,24 @@ class PushCoordinator:
 
         first_delivery_error: Exception | None = None
         if alarm_sessions:
-            rule_transitions, next_active = self._evaluate_rules(
+            rule_history, next_active = self._evaluate_rules(
                 values,
                 period,
             )
             injected: tuple[InjectedTransition, ...] = ()
+            drop_recovery = False
             if self.faults is not None:
-                if self.faults.drop_recovery:
-                    rule_transitions = [
-                        item
-                        for item in rule_transitions
-                        if item["msg_type"] != 1
-                    ]
+                drop_recovery = self.faults.drop_recovery
                 injected = self.faults.collect_transitions(
                     event_time=period,
                 )
+            rule_delivery = [
+                item
+                for item in rule_history
+                if not (
+                    drop_recovery and item["msg_type"] == 1
+                )
+            ]
             pending_batches = [
                 self._pending_by_token.setdefault(
                     session.token,
@@ -206,25 +209,43 @@ class PushCoordinator:
                 for batch in pending_batches
             )
             accepted_injected_count = 0
-            if len(rule_transitions) <= available:
-                accepted_injected_count = min(
-                    len(injected),
-                    available - len(rule_transitions),
-                )
+            if len(rule_delivery) <= available:
+                remaining = available - len(rule_delivery)
+                for transition in injected:
+                    if not (
+                        drop_recovery
+                        and transition.msg_type == 1
+                    ):
+                        if remaining <= 0:
+                            break
+                        remaining -= 1
+                    accepted_injected_count += 1
                 accepted_injected = injected[:accepted_injected_count]
-                transitions = [
-                    *rule_transitions,
+                history_transitions = [
+                    *rule_history,
                     *(
                         self._injected_payload(item)
                         for item in accepted_injected
                     ),
                 ]
+                delivery_transitions = [
+                    *rule_delivery,
+                    *(
+                        self._injected_payload(item)
+                        for item in accepted_injected
+                        if not (
+                            drop_recovery
+                            and item.msg_type == 1
+                        )
+                    ),
+                ]
                 self._alarm_history.extend(
-                    copy.deepcopy(item) for item in transitions
+                    copy.deepcopy(item)
+                    for item in history_transitions
                 )
                 self._active_alarms = next_active
                 for batch in pending_batches:
-                    batch.items.extend(transitions)
+                    batch.items.extend(delivery_transitions)
                 if self.faults is not None:
                     self.faults.consume_transitions(
                         accepted_injected_count
@@ -232,7 +253,7 @@ class PushCoordinator:
             if (
                 self._undelivered_alarms
                 or
-                len(rule_transitions) > available
+                len(rule_delivery) > available
                 or accepted_injected_count < len(injected)
             ):
                 self._alarm_overflow_count += 1
@@ -332,12 +353,6 @@ class PushCoordinator:
         rule_transitions, next_active = self._evaluate_rules(values, period)
         injected: tuple[InjectedTransition, ...] = ()
         if self.faults is not None:
-            if self.faults.drop_recovery:
-                rule_transitions = [
-                    item
-                    for item in rule_transitions
-                    if item["msg_type"] != 1
-                ]
             injected = self.faults.collect_transitions(
                 event_time=period,
             )

@@ -1,0 +1,102 @@
+# TASKS · 动环监控平台
+
+**执行约定**
+- 严格按顺序执行；完成一项将 `[ ]` 改为 `[x]`，单独 commit（格式 `feat(T2-03): 推送接收端点与幂等`）。
+- 每个 Sprint 结束：`make ci`（ruff + pytest + 前端 build）全绿后才进入下一 Sprint。
+- 唯一事实源：`docs/PRD.md`（v1.3）；视觉基准：`docs/ui-prototype.html`；契约：`openapi.yaml` / `schema.sql`；行为铁律：`CLAUDE.md`。
+- 遇到 PRD 未覆盖的决策：选择最简单方案实现，并在 `docs/DECISIONS.md` 追加一行记录，不要停下来等确认。
+- **自主运行边界**：无干预终点 = Sprint 0–6 全部 DoD（Mock 验收全绿 + prod 编排就绪），到达后停止并输出交付说明；真机阶段 R-01/R-02 必须人工（DEV-SPEC §0）。运行时具体值一律以 `docs/DEV-SPEC.md` 为准。
+
+---
+
+## Sprint 0 · 脚手架（0.5 周）
+
+- [ ] T0-01 Monorepo 结构：`backend/`（collector+worker+api 同包不同入口）、`frontend/`、`mock-ems/`、`deploy/`、`docs/`、`tests/e2e/`；`.gitignore`、`.editorconfig`、`Makefile`（dev / ci / test）
+- [ ] T0-02 开发编排：`deploy/docker-compose.dev.yml` 与 `.env.example` **已随包提供**（端口拓扑见 DEV-SPEC §1/§3），本任务为补齐 backend / mock-ems 的 Dockerfile 使编排可起，并校验三方约定值（mock 地址 / recv_host:port）贯通
+- [ ] T0-03 backend 骨架：FastAPI 应用工厂、pydantic-settings 配置、结构化 JSON 日志（loguru 或 std logging+json）、`/healthz`、SQLAlchemy 2.0 async + asyncpg 会话管理
+- [ ] T0-04 CI：`make ci` 跑通；GitHub Actions 或本地脚本均可
+
+**DoD**：`docker compose up` 后 `/healthz` 200，schema 全部建表与策略创建成功（检查 timescaledb 日志无报错）。
+
+---
+
+## Sprint 1 · Mock EMS（PRD §12，1 周）
+
+- [ ] T1-01 拓扑与数据生成器（§12.3）：环境变量 `MOCK_DEVICES`（默认 128）；设备类型模板（UPS 24 点 / 精密空调 18 / 配电 32 / 温湿度 2 / 电池 16 / 柴发 12），每类带典型 event_rules 与 filter；空间树 园区→楼→层→房间；AI 正弦+噪声（按类型基线），DI 低频翻转
+- [ ] T1-02 北向服务端：`/north/login|logout|heart`、`get_space_list|get_device_list|get_spot_list`、`online_data_subscribe|online_alarm_subscribe`、`online_data`、`offline_value`、`offline_alarm`；协议保真：version 校验、token 请求头、心跳 30s 过期断连、同账号互踢、offline_value 硬约束（≤100 测点 / ≤1 天 / 单并发 / 最小 5min）、错误码语义（0/1/2/3/100/101/106）
+- [ ] T1-03 推送客户端：订阅后向登录注册的 ip:port 每 10s 全量分页 POST `online_data_push`；告警由 event_rules 对生成值**真实判定**产生/恢复（msg_type 0/1），POST `online_alarm_push`；等待 ACK 再发下一页
+- [ ] T1-04 故障注入控制面 `POST /mock/*`（§12.4 全 11 条：set_value / trigger_alarm / flap / storm / device_offline / disconnect / drop_recovery / token_expire / latency / schema_variant / reset）
+- [ ] T1-05 Mock 自测：pytest 覆盖心跳过期→token 失效、互踢、offline_value 约束拒绝、schema_variant 键名切换
+
+**DoD**：脚本演示 登录→订阅→收到分页推送→触发告警→收到告警推送 全流程；11 条控制指令可用。
+
+---
+
+## Sprint 2 · 采集链路（PRD §4，1 周）
+
+- [ ] T2-01 会话管理器：登录（上报 recv_host:recv_port）、心跳 15s、连续 2 次失败→断线流程（指数退避 1→60s 重连→重登→重订阅→触发补数→触发配置比对）；error_code 2/106 重登、3/100 停止并自监控告警
+- [ ] T2-02 配置同步：startup + 每日 02:00 + 手动 API；三接口拉取→全量比对→软删除；event_rules/filter 原串入库；结果写 sync_jobs，失败自监控告警；未知 resource_id 防抖触发比对、设备连续 3 周期缺席标记过期（PRD §4.3）
+- [ ] T2-03 推送接收端点（`/north/online_data_push|online_alarm_push`）：IP 白名单必须、token 有则校验（M0 实测定强度）→入 Redis Stream→立即返回 `{status:true}`（<200ms）；键名容错（page_size/page_num、alarms/alarm、resource_id/resource_ids）；(period,page_no) 与 guid 幂等
+- [ ] T2-04 worker 数据消费：批量 upsert point_values（executemany / COPY，冲突 DO NOTHING）；Redis 实时值缓存 hash；devices.comm_status 更新 + device_status_log + 状态变化事件；Redis pub/sub → WS 频道
+- [ ] T2-05 worker 告警状态机：guid 幂等 upsert；msg_type 0/1/2/3 → 对应字段；乱序按 event_time 容错；原始报文入 alarm_msg_log；恢复来源标 `ems`
+- [ ] T2-06 断线补偿 + 上线初始化：backfill_jobs 队列（全局串行、批 ≤100 点 ≤1 天、间隔 ≥2s）；数据标 `source=backfill`（5min 粒度写入）；`init_data_days=7` / `init_alarm_days=30` 可配；长中断按天切片、先告警后数据
+- [ ] T2-07 告警对账 + 自监控：每日 02:30 与每次补偿完成后，offline_alarm(is_recover) 核对活动告警，纠正的恢复标 `recover_source=reconcile`；数据新鲜度 >60s 无推送→平台自告警（resource_kind=platform, level=1）
+
+**DoD**：对 Mock 执行 `disconnect(120)`：≤60s 产生自告警→自动恢复会话→告警补齐→数据 5min 粒度回补（= 验收 A5 雏形，写成 pytest）。
+
+---
+
+## Sprint 3 · API 与前端框架（PRD M2，1 周）
+
+- [ ] T3-01 认证授权：AD LDAP bind + AD 组→角色映射 + JWT（8h）；`MOCK_AD=1` 时本地账号表直验（开发用）；登录失败锁定 5 次/15min；登录写审计
+- [ ] T3-02 资产与时序 API：spaces/tree、devices（筛选分页）、device points（合并 Redis 实时值）、`points/{id}/values`（granularity 自动分层，近 1h 强制 raw）
+- [ ] T3-03 WebSocket 网关：首条消息 JWT 鉴权；频道 overview / device:{id} / alarms / system；来自 Redis pub/sub
+- [ ] T3-04 前端脚手架：Vite + Vue3 + Pinia + Router + ECharts；从 `docs/ui-prototype.html` 迁移 CSS tokens 与基础组件（btn/tag/dot/card/table/pills/menu）；布局（216 侧栏 + 54 顶栏 + 链路脉搏全局组件，吃 system 频道）
+- [ ] T3-05 概览页（FR-101~105）
+- [ ] T3-06 资产监控页（树 + 设备表，FR-201/202/206）
+- [ ] T3-07 设备详情页（测点表实时刷新 + ECharts 曲线：阈值 markLine、DI 阶梯 step:'end'、backfill 段虚线样式，FR-203~205/601/602）
+
+**DoD**：浏览器对 Mock 实时看数：值 10s 级刷新、曲线三档粒度切换正确。
+
+---
+
+## Sprint 4 · 告警中心（PRD M3，1 周）
+
+- [ ] T4-01 告警 API：active / history 组合查询 / 详情+时间线（聚合 alarm_msg_log、notifications、审计）
+- [ ] T4-02 操作：ack（批量、admin）、close（必填备注、admin）、全部写审计
+- [ ] T4-03 活动告警页：级别色条、筛选 pills、批量确认、行内确认/静默下拉、静默行降灰（对齐原型）
+- [ ] T4-04 历史告警页：组合筛选 + 分页 + "导出 Excel"按钮（任务化，Sprint 6 落地下载）
+- [ ] T4-05 静默规则页 + 快速静默：CRUD、once/daily/weekly 窗口（daily 跨零点）、快速静默 4 档时长+必填原因（FR-403/405）
+
+**DoD**：手动演练 A4（静默零通知入库）与 A12（快速静默 2h 到期恢复）通过。
+
+---
+
+## Sprint 5 · 降噪与通知（PRD M4，1 周）
+
+- [ ] T5-01 降噪管道（顺序：静默判定→防抖→风暴抑制）：防抖=通知层抑制——每 guid 独立入库、dedup_parent_guid 指向首条、首条累加 dedup_count，同测点+同类型 5min 窗口内不重复通知；风暴 滑窗 1min 全局>50 或单设备>10 →仅入库+每 5min 汇总通知；参数读 app_settings
+- [ ] T5-02 渠道适配器（统一接口 send(kind, receivers, text)）：企微群机器人 webhook、内部短信平台 HTTP、SMTP、语音 stub（voice.provider=none 时自动降级短信并在流水标注）
+- [ ] T5-03 路由与可靠性：矩阵路由→notifications 落库→异步发送；重试 1/5/15min×3；渠道连续失败 10 次熔断+自监控告警；恢复通知（1-3 级企微，开关）；重复提醒调度（1-2 级活动未确认每 30min，确认/恢复/静默/风暴即停，FR-508）
+- [ ] T5-04 Webhook：端点 CRUD（URL 内网白名单、secret 加密）、事件投递（occur/recover/ack，HMAC 签名头，队列化）、重试 1/5/15min、连续失败 20 次停用、test 接口、投递流水
+- [ ] T5-05 通知配置页（矩阵编辑 + 通知组 + 模板预览 + 渠道测试发送 FR-509）与通知记录页
+
+**DoD**：pytest 自动化通过 A1（10s 四渠道流水）、A2（防抖计数）、A3（风暴汇总）、A10（Webhook 签名+重试）、A11（30min 重发、确认即停）。
+
+---
+
+## Sprint 6 · 收尾（PRD M5，1 周）
+
+- [ ] T6-01 统计 API + 统计分析页：total/MTTA(avg+median)/MTTR/by_level/by_type/Top10（点击跳转历史筛选）/daily 堆叠；include_silenced 开关
+- [ ] T6-02 导出：openpyxl 后台任务（point_data ≤50 万行 / alarm_list ≤5 万行）、下载中心页、文件 7 天过期清理
+- [ ] T6-03 系统状态页（health 全量卡片 + 任务表）、系统设置页（EMS 连接/参数，密钥脱敏）、审计日志页
+- [ ] T6-04 e2e 固化：`tests/e2e/` 覆盖 A1–A8、A10–A12（映射 PRD §12.5；时间敏感场景将 remind/debounce 参数调小执行），纳入 CI；A6 用 compose restart 实现；A13 压测脚本（MOCK_DEVICES 放大至 500）单独交付，人工/夜间触发
+- [ ] T6-05 交付物：`deploy/docker-compose.prod.yml`（无 mock、无 vite，nginx 静态+反代+内部 CA HTTPS）、备份脚本（每日全备+WAL 归档）、`docs/OPS.md` 运维手册（部署/备份恢复/常见故障）
+
+**DoD**：PRD §11 全部验收场景通过（除 A9）；`docker compose -f docker-compose.prod.yml up` 一键启动。
+
+---
+
+## 真机阶段（人工主导，Claude Code 配合改代码）
+
+- [ ] R-01 M0 核实清单（PRD §9.1 七项）；所有现场差异回填 mock-ems 并记录其 CHANGELOG
+- [ ] R-02 真机复跑 A1 / A5 / A6 / A9；上线首周通知矩阵仅开企微+邮件（D20），观察并调校降噪参数后恢复全渠道；并行观察 1–2 周后切换主界面（G1）

@@ -1,0 +1,1238 @@
+openapi: 3.0.3
+info:
+  title: 动环监控平台 API
+  version: 1.0.0
+  description: |
+    对应 PRD v1.3。两组端点：
+    1. 平台自身 REST API：/api/v1/**，JWT 鉴权（AD 登录换发）；标注"仅管理员"的端点需 role=admin。
+    2. EMS 北向推送接收：/north/**，由共济 EMS 调用，token 请求头鉴权 + 来源 IP 白名单。
+    时间：REST API 一律 ISO8601（UTC）；前端展示转 Asia/Shanghai。
+    WebSocket（非 OpenAPI 范畴）：/api/v1/ws，连接后首条消息 {"token":"<JWT>"} 完成鉴权；
+    订阅消息 {"sub":["overview","device:0_227","alarms","system"]}；服务端按频道推送增量。
+servers:
+  - url: /
+
+tags:
+  - name: auth
+  - name: overview
+  - name: assets
+  - name: timeseries
+  - name: alarms
+  - name: silences
+  - name: notify
+  - name: webhooks
+  - name: exports
+  - name: system
+  - name: ems-ingress
+    description: 由 EMS 调用的推送接收端点（平台实现服务端）
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ================= 认证 =================
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      summary: AD 域账号登录，换发 JWT
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponse' }
+          description: OK
+        '401': { $ref: '#/components/responses/Err' }
+  /api/v1/auth/me:
+    get:
+      tags: [auth]
+      summary: 当前用户信息与角色
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+          description: OK
+
+  # ================= 概览 =================
+  /api/v1/overview:
+    get:
+      tags: [overview]
+      summary: 概览页聚合数据（FR-101~105）
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Overview' }
+          description: OK
+
+  # ================= 资产 =================
+  /api/v1/spaces/tree:
+    get:
+      tags: [assets]
+      summary: 空间树（含各节点设备数）
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/SpaceNode' }
+          description: OK
+  /api/v1/devices:
+    get:
+      tags: [assets]
+      summary: 设备列表（FR-202）
+      parameters:
+        - { name: q, in: query, schema: { type: string }, description: 名称/ID 模糊 }
+        - { name: space_id, in: query, schema: { type: string }, description: 含子级空间 }
+        - { name: device_type, in: query, schema: { type: string } }
+        - { name: comm_status, in: query, schema: { type: integer, enum: [0, 1] } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PageSize' }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Device' }
+          description: OK
+  /api/v1/devices/{id}:
+    get:
+      tags: [assets]
+      summary: 设备详情
+      parameters: [{ $ref: '#/components/parameters/ResId' }]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Device' }
+          description: OK
+  /api/v1/devices/{id}/points:
+    get:
+      tags: [assets]
+      summary: 设备下测点列表（含实时值，FR-203/205）
+      parameters: [{ $ref: '#/components/parameters/ResId' }]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Point' }
+          description: OK
+
+  # ================= 时序 =================
+  /api/v1/points/{id}/values:
+    get:
+      tags: [timeseries]
+      summary: 测点历史值（FR-601）
+      description: granularity=auto 时按跨度选层（≤24h raw / ≤90d 5m / 其余 1h）；近 1 小时内一律 raw（cagg 刷新延迟）。DI 前端阶梯图取 last。
+      parameters:
+        - { $ref: '#/components/parameters/ResId' }
+        - { name: start, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: end, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: granularity, in: query, schema: { type: string, enum: [auto, raw, 5m, 1h], default: auto } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Series' }
+          description: OK
+
+  # ================= 告警 =================
+  /api/v1/alarms/active:
+    get:
+      tags: [alarms]
+      summary: 活动告警（FR-301）
+      parameters:
+        - { name: levels, in: query, schema: { type: array, items: { type: integer } }, style: form, explode: false }
+        - { name: acked, in: query, schema: { type: boolean } }
+        - { name: q, in: query, schema: { type: string } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PageSize' }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Alarm' }
+          description: OK
+  /api/v1/alarms:
+    get:
+      tags: [alarms]
+      summary: 历史告警组合查询（FR-304）
+      parameters:
+        - { name: begin, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: end, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: levels, in: query, schema: { type: array, items: { type: integer } }, style: form, explode: false }
+        - { name: types, in: query, schema: { type: array, items: { type: integer } }, style: form, explode: false }
+        - { name: recovered, in: query, schema: { type: boolean } }
+        - { name: acked, in: query, schema: { type: boolean } }
+        - { name: include_silenced, in: query, schema: { type: boolean, default: true } }
+        - { name: q, in: query, schema: { type: string } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PageSize' }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Alarm' }
+          description: OK
+  /api/v1/alarms/stats:
+    get:
+      tags: [alarms]
+      summary: 告警统计（FR-901~906）
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date-time } }
+        - { name: include_silenced, in: query, schema: { type: boolean, default: false } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AlarmStats' }
+          description: OK
+  /api/v1/alarms/{guid}:
+    get:
+      tags: [alarms]
+      summary: 告警详情 + 时间线（FR-303）
+      parameters: [{ name: guid, in: path, required: true, schema: { type: string } }]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AlarmDetail' }
+          description: OK
+  /api/v1/alarms/ack:
+    post:
+      tags: [alarms]
+      summary: 确认告警，支持批量（FR-302，仅管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AckRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/OkCount' }
+  /api/v1/alarms/{guid}/close:
+    post:
+      tags: [alarms]
+      summary: 人工关闭活动告警（FR-307，仅管理员，必填备注）
+      parameters: [{ name: guid, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note: { type: string, minLength: 2 }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+
+  # ================= 静默 =================
+  /api/v1/silences:
+    get:
+      tags: [silences]
+      summary: 静默规则列表（FR-403）
+      parameters:
+        - { name: state, in: query, schema: { type: string, enum: [active, expired, all], default: active } }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/SilenceRule' }
+          description: OK
+    post:
+      tags: [silences]
+      summary: 新建静默规则（仅管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SilenceRule' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /api/v1/silences/{id}:
+    put:
+      tags: [silences]
+      summary: 修改 / 启停静默规则（仅管理员）
+      parameters: [{ $ref: '#/components/parameters/NumId' }]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SilenceRule' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+    delete:
+      tags: [silences]
+      summary: 删除静默规则（仅管理员）
+      parameters: [{ $ref: '#/components/parameters/NumId' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /api/v1/silences/quick:
+    post:
+      tags: [silences]
+      summary: 快速静默测点（FR-405，仅管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [point_id, duration_min, reason]
+              properties:
+                point_id: { type: string }
+                duration_min: { type: integer, enum: [30, 120, 480, 1440] }
+                reason: { type: string, minLength: 2 }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+
+  # ================= 通知 =================
+  /api/v1/notify/matrix:
+    get:
+      tags: [notify]
+      summary: 级别→渠道矩阵（FR-501）
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/NotifyMatrixRow' }
+          description: OK
+    put:
+      tags: [notify]
+      summary: 更新矩阵（仅管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items: { $ref: '#/components/schemas/NotifyMatrixRow' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /api/v1/notify/groups:
+    get:
+      tags: [notify]
+      summary: 通知组及成员（FR-502）
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/NotifyGroup' }
+          description: OK
+    post:
+      tags: [notify]
+      summary: 新建通知组（仅管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotifyGroup' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /api/v1/notify/groups/{id}:
+    put:
+      tags: [notify]
+      summary: 更新通知组与成员（仅管理员，整组提交）
+      parameters: [{ $ref: '#/components/parameters/NumId' }]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotifyGroup' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+    delete:
+      tags: [notify]
+      summary: 删除通知组（仅管理员，被矩阵引用时拒绝）
+      parameters: [{ $ref: '#/components/parameters/NumId' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /api/v1/notify/logs:
+    get:
+      tags: [notify]
+      summary: 通知流水（FR-504）
+      parameters:
+        - { name: channel, in: query, schema: { type: string, enum: [voice, sms, wecom, email] } }
+        - { name: status, in: query, schema: { type: string, enum: [pending, sent, failed] } }
+        - { name: q, in: query, schema: { type: string } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PageSize' }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/NotificationLog' }
+          description: OK
+
+  # ================= Webhook =================
+  /api/v1/webhooks:
+    get:
+      tags: [webhooks]
+      summary: Webhook 端点列表（FR-1001）
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/WebhookEndpoint' }
+          description: OK
+    post:
+      tags: [webhooks]
+      summary: 新建端点（仅管理员，URL 限内网白名单）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebhookEndpoint' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /api/v1/webhooks/{id}:
+    put:
+      tags: [webhooks]
+      summary: 更新端点（仅管理员）
+      parameters: [{ $ref: '#/components/parameters/NumId' }]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebhookEndpoint' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+    delete:
+      tags: [webhooks]
+      summary: 删除端点（仅管理员）
+      parameters: [{ $ref: '#/components/parameters/NumId' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /api/v1/webhooks/{id}/test:
+    post:
+      tags: [webhooks]
+      summary: 发送测试事件并回显响应（FR-1005）
+      parameters: [{ $ref: '#/components/parameters/NumId' }]
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookDelivery' }
+          description: OK
+  /api/v1/webhooks/{id}/deliveries:
+    get:
+      tags: [webhooks]
+      summary: 端点投递流水（FR-1004）
+      parameters:
+        - { $ref: '#/components/parameters/NumId' }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PageSize' }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/WebhookDelivery' }
+          description: OK
+
+  # ================= 导出 =================
+  /api/v1/exports:
+    post:
+      tags: [exports]
+      summary: 发起导出任务（FR-306 / FR-603）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, params]
+              properties:
+                kind: { type: string, enum: [point_data, alarm_list] }
+                params:
+                  type: object
+                  description: point_data:{point_ids[],start,end,granularity}；alarm_list:{与 /alarms 查询参数一致}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExportJob' }
+          description: OK
+    get:
+      tags: [exports]
+      summary: 我的导出任务（下载中心）
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ExportJob' }
+          description: OK
+  /api/v1/exports/{id}/download:
+    get:
+      tags: [exports]
+      summary: 下载导出文件（xlsx，过期 404）
+      parameters: [{ $ref: '#/components/parameters/NumId' }]
+      responses:
+        '200':
+          description: 文件流
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: { type: string, format: binary }
+
+  # ================= 系统 =================
+  /api/v1/system/health:
+    get:
+      tags: [system]
+      summary: 采集链路与平台自监控（FR-701）
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SystemHealth' }
+          description: OK
+  /api/v1/system/sync:
+    post:
+      tags: [system]
+      summary: 触发手动全量配置同步（FR-802，仅管理员）
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SyncJob' }
+          description: OK
+  /api/v1/system/jobs:
+    get:
+      tags: [system]
+      summary: 补数 / 初始化 / 同步任务列表
+      parameters:
+        - { name: kind, in: query, schema: { type: string, enum: [sync, backfill, all], default: all } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sync:
+                    type: array
+                    items: { $ref: '#/components/schemas/SyncJob' }
+                  backfill:
+                    type: array
+                    items: { $ref: '#/components/schemas/BackfillJob' }
+  /api/v1/settings:
+    get:
+      tags: [system]
+      summary: 系统参数（FR-801/803，仅管理员；密钥字段脱敏返回）
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Settings' }
+          description: OK
+    put:
+      tags: [system]
+      summary: 更新系统参数（仅管理员，部分提交；写审计）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Settings' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+  /api/v1/audit:
+    get:
+      tags: [system]
+      summary: 审计日志（仅管理员）
+      parameters:
+        - { name: username, in: query, schema: { type: string } }
+        - { name: action, in: query, schema: { type: string } }
+        - { name: begin, in: query, schema: { type: string, format: date-time } }
+        - { name: end, in: query, schema: { type: string, format: date-time } }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PageSize' }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PageMeta' }
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/AuditLog' }
+          description: OK
+
+  # ================= EMS 推送接收（平台实现服务端） =================
+  /north/online_data_push:
+    post:
+      tags: [ems-ingress]
+      summary: 接收 EMS 周期数据推送（§4.4）
+      description: |
+        鉴权：来源 IP 白名单（必须，网络层执行）；token 请求头有则校验（EMS 推送是否携带以 M0 实测为准）。
+        铁律：校验后立即入队并返回，处理耗时 < 200ms。
+        键名容错：page_size / page_num 均接受；(period, page_no) 幂等去重。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EmsDataPush' }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmsAck' }
+          description: OK
+  /north/online_alarm_push:
+    post:
+      tags: [ems-ingress]
+      summary: 接收 EMS 告警推送（§4.5）
+      description: 鉴权与 ACK 要求同数据推送（IP 白名单必须、token 有则校验）；guid 幂等；msg_type 0/1/2/3 驱动状态机，乱序按 event_time 容错。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EmsAlarmPush' }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmsAck' }
+          description: OK
+
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+    emsToken: { type: apiKey, in: header, name: token }
+
+  parameters:
+    Page: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+    PageSize: { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 20 } }
+    ResId: { name: id, in: path, required: true, schema: { type: string }, description: EMS resource_id }
+    NumId: { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+
+  responses:
+    Ok:
+      description: 成功
+      content:
+        application/json:
+          schema:
+            type: object
+            properties: { ok: { type: boolean } }
+    OkCount:
+      description: 成功（含处理条数）
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              ok: { type: boolean }
+              count: { type: integer }
+    Err:
+      description: 错误
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+        detail: { type: string }
+
+    PageMeta:
+      type: object
+      properties:
+        total: { type: integer }
+        page: { type: integer }
+        page_size: { type: integer }
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string, description: AD sAMAccountName }
+        password: { type: string }
+
+    LoginResponse:
+      type: object
+      properties:
+        token: { type: string, description: JWT，有效期 8h }
+        user: { $ref: '#/components/schemas/User' }
+
+    User:
+      type: object
+      properties:
+        username: { type: string }
+        display_name: { type: string }
+        role: { type: string, enum: [admin, viewer] }
+
+    Overview:
+      type: object
+      properties:
+        alarm_by_level:
+          type: object
+          description: '级别 -> 活动数量，如 {"1":1,"2":2,...}'
+          additionalProperties: { type: integer }
+        devices:
+          type: object
+          properties:
+            total: { type: integer }
+            online: { type: integer }
+            offline: { type: integer }
+            offline_list:
+              type: array
+              items: { type: string }
+        link: { $ref: '#/components/schemas/LinkBrief' }
+        today_notify:
+          type: object
+          properties:
+            total: { type: integer }
+            success_rate: { type: number }
+            by_channel:
+              type: object
+              additionalProperties: { type: integer }
+            reminds: { type: integer }
+        silences_active:
+          type: array
+          items: { $ref: '#/components/schemas/SilenceRule' }
+        recent_alarms:
+          type: array
+          items: { $ref: '#/components/schemas/Alarm' }
+        trend_24h:
+          type: array
+          description: 24 项，每项为该小时各级别计数
+          items:
+            type: object
+            additionalProperties: { type: integer }
+
+    LinkBrief:
+      type: object
+      properties:
+        online: { type: boolean }
+        connected_since: { type: string, format: date-time }
+        last_data_push_at: { type: string, format: date-time }
+        last_alarm_push_at: { type: string, format: date-time }
+        queue_backlog: { type: integer }
+
+    SpaceNode:
+      type: object
+      properties:
+        resource_id: { type: string }
+        name: { type: string }
+        space_type: { type: integer }
+        device_count: { type: integer }
+        children:
+          type: array
+          items: { $ref: '#/components/schemas/SpaceNode' }
+
+    Device:
+      type: object
+      properties:
+        resource_id: { type: string }
+        name: { type: string }
+        device_type: { type: string }
+        parent_id: { type: string }
+        location: { type: string }
+        comm_status: { type: integer, enum: [0, 1] }
+        comm_since: { type: string, format: date-time, nullable: true, description: 当前状态起始时间 }
+        last_seen: { type: string, format: date-time }
+        active_alarms: { type: integer }
+        point_count: { type: integer }
+        is_deleted: { type: boolean }
+
+    Point:
+      type: object
+      properties:
+        resource_id: { type: string }
+        name: { type: string }
+        spot_type: { type: integer, description: 1 AI / 2 DI / 3 控制量 }
+        unit: { type: string, nullable: true }
+        mapper: { type: string, nullable: true }
+        access: { type: string }
+        event_rules:
+          type: array
+          description: 解析后的 EMS 规则（只读展示）
+          items:
+            type: object
+            additionalProperties: { type: string }
+        filter: { type: string, nullable: true }
+        parent_id: { type: string }
+        realtime:
+          type: object
+          nullable: true
+          properties:
+            value: { type: string }
+            save_time: { type: string, format: date-time }
+
+    Series:
+      type: object
+      properties:
+        point_id: { type: string }
+        unit: { type: string, nullable: true }
+        granularity: { type: string, enum: [raw, 5m, 1h] }
+        points:
+          type: array
+          items:
+            type: object
+            properties:
+              t: { type: string, format: date-time }
+              v: { type: number, description: raw=原始值；聚合=avg }
+              min: { type: number, nullable: true }
+              max: { type: number, nullable: true }
+              last: { type: number, nullable: true, description: DI 阶梯图取此值 }
+              src: { type: string, nullable: true, enum: [realtime, backfill, init] }
+
+    Alarm:
+      type: object
+      properties:
+        guid: { type: string }
+        resource_id: { type: string }
+        resource_kind: { type: string, enum: [point, device, space, platform] }
+        level: { type: integer }
+        event_type: { type: integer, nullable: true }
+        content: { type: string }
+        snapshot: { type: string, nullable: true }
+        event_time: { type: string, format: date-time }
+        event_location: { type: string }
+        event_source: { type: string }
+        masked: { type: boolean }
+        silenced: { type: boolean }
+        storm_merged: { type: boolean }
+        dedup_count: { type: integer }
+        last_occur_at: { type: string, format: date-time, nullable: true }
+        recovered: { type: boolean }
+        recover_time: { type: string, format: date-time, nullable: true }
+        recover_source: { type: string, nullable: true, enum: [ems, reconcile] }
+        acked: { type: boolean }
+        ack_by: { type: string, nullable: true }
+        ack_time: { type: string, format: date-time, nullable: true }
+        ack_note: { type: string, nullable: true }
+        manual_closed: { type: boolean }
+        closed_by: { type: string, nullable: true }
+        closed_time: { type: string, format: date-time, nullable: true }
+        closed_note: { type: string, nullable: true }
+        remind_count: { type: integer }
+        ems_accept_time: { type: string, format: date-time, nullable: true }
+        ems_confirm_time: { type: string, format: date-time, nullable: true }
+
+    AlarmDetail:
+      allOf:
+        - { $ref: '#/components/schemas/Alarm' }
+        - type: object
+          properties:
+            timeline:
+              type: array
+              items:
+                type: object
+                properties:
+                  ts: { type: string, format: date-time }
+                  kind: { type: string, enum: [occur, dedup, notify, remind, ems_accept, ems_confirm, ack, recover, close, webhook] }
+                  detail: { type: string }
+
+    AckRequest:
+      type: object
+      required: [guids]
+      properties:
+        guids:
+          type: array
+          minItems: 1
+          items: { type: string }
+        note: { type: string, nullable: true }
+
+    AlarmStats:
+      type: object
+      properties:
+        total: { type: integer }
+        delta_pct: { type: number, nullable: true, description: 较上一等长周期变化 }
+        mtta_avg_s: { type: number, nullable: true }
+        mtta_median_s: { type: number, nullable: true }
+        mttr_avg_s: { type: number, nullable: true, description: 产生→恢复 }
+        by_level:
+          type: object
+          additionalProperties: { type: integer }
+        by_type:
+          type: object
+          additionalProperties: { type: integer }
+        top_devices:
+          type: array
+          items:
+            type: object
+            properties:
+              resource_id: { type: string }
+              name: { type: string }
+              count: { type: integer }
+        top_points:
+          type: array
+          items:
+            type: object
+            properties:
+              resource_id: { type: string }
+              name: { type: string }
+              count: { type: integer }
+        daily:
+          type: array
+          items:
+            type: object
+            properties:
+              date: { type: string, format: date }
+              by_level:
+                type: object
+                additionalProperties: { type: integer }
+        silenced_blocked: { type: integer }
+        debounce_merged: { type: integer }
+
+    SilenceRule:
+      type: object
+      required: [scope_type, scope_id, window_type, reason]
+      properties:
+        id: { type: integer, readOnly: true }
+        scope_type: { type: string, enum: [space, device, point] }
+        scope_id: { type: string }
+        scope_name: { type: string, readOnly: true }
+        include_children: { type: boolean, default: true }
+        window_type: { type: string, enum: [once, daily, weekly] }
+        once_start: { type: string, format: date-time, nullable: true }
+        once_end: { type: string, format: date-time, nullable: true }
+        daily_start: { type: string, nullable: true, example: '22:00' }
+        daily_end: { type: string, nullable: true, example: '06:00' }
+        weekdays:
+          type: array
+          nullable: true
+          items: { type: integer, minimum: 1, maximum: 7 }
+        levels:
+          type: array
+          description: 空 = 全部级别
+          items: { type: integer }
+        reason: { type: string }
+        quick: { type: boolean, readOnly: true }
+        enabled: { type: boolean, default: true }
+        created_by: { type: string, readOnly: true }
+        created_at: { type: string, format: date-time, readOnly: true }
+
+    NotifyMatrixRow:
+      type: object
+      properties:
+        level: { type: integer }
+        voice: { type: boolean }
+        sms: { type: boolean }
+        wecom: { type: boolean }
+        email: { type: boolean }
+        group_id: { type: integer }
+
+    NotifyGroup:
+      type: object
+      required: [name]
+      properties:
+        id: { type: integer, readOnly: true }
+        name: { type: string }
+        members:
+          type: array
+          items:
+            type: object
+            required: [name]
+            properties:
+              id: { type: integer, readOnly: true }
+              name: { type: string }
+              phone: { type: string, nullable: true }
+              email: { type: string, nullable: true }
+              wecom: { type: string, nullable: true }
+              enabled: { type: boolean, default: true }
+
+    NotificationLog:
+      type: object
+      properties:
+        id: { type: integer }
+        alarm_guid: { type: string, nullable: true }
+        alarm_content: { type: string, nullable: true }
+        kind: { type: string, enum: [alarm, remind, recover, storm_summary, selfmon, test] }
+        channel: { type: string, enum: [voice, sms, wecom, email] }
+        receiver: { type: string }
+        status: { type: string, enum: [pending, sent, failed] }
+        attempt: { type: integer }
+        error: { type: string, nullable: true }
+        cost_ms: { type: integer, nullable: true }
+        created_at: { type: string, format: date-time }
+
+    WebhookEndpoint:
+      type: object
+      required: [name, url, secret]
+      properties:
+        id: { type: integer, readOnly: true }
+        name: { type: string }
+        url: { type: string, description: 限内网白名单 }
+        secret: { type: string, writeOnly: true, description: HMAC 密钥，返回时脱敏 }
+        enabled: { type: boolean, default: true }
+        level_filter:
+          type: array
+          items: { type: integer }
+        event_filter:
+          type: array
+          items: { type: string, enum: [occur, recover, ack] }
+        fail_count: { type: integer, readOnly: true }
+        disabled_note: { type: string, nullable: true, readOnly: true }
+
+    WebhookDelivery:
+      type: object
+      properties:
+        id: { type: integer }
+        endpoint_id: { type: integer }
+        alarm_guid: { type: string, nullable: true }
+        event: { type: string }
+        status: { type: string, enum: [sent, failed] }
+        http_code: { type: integer, nullable: true }
+        cost_ms: { type: integer, nullable: true }
+        error: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+
+    WebhookEvent:
+      type: object
+      description: |
+        平台向外部端点投递的事件体（FR-1002/1003）。
+        请求头：X-DCM-Timestamp（Unix 秒）、X-DCM-Signature = hex(HMAC_SHA256(secret, "{timestamp}.{raw_body}"))。
+        接收方应拒绝 |now - timestamp| > 300s 的请求（防重放）。不经过降噪与通知矩阵，全量投递。
+      properties:
+        event: { type: string, enum: [occur, recover, ack, test] }
+        ts: { type: string, format: date-time }
+        alarm: { $ref: '#/components/schemas/Alarm' }
+
+    ExportJob:
+      type: object
+      properties:
+        id: { type: integer }
+        kind: { type: string, enum: [point_data, alarm_list] }
+        params: { type: object }
+        status: { type: string, enum: [queued, running, success, failed] }
+        row_count: { type: integer, nullable: true }
+        error: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time, nullable: true }
+
+    SyncJob:
+      type: object
+      properties:
+        id: { type: integer }
+        trigger: { type: string, enum: [startup, schedule, manual] }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time, nullable: true }
+        status: { type: string, enum: [running, success, failed] }
+        stats: { type: object, nullable: true }
+        error: { type: string, nullable: true }
+
+    BackfillJob:
+      type: object
+      properties:
+        id: { type: integer }
+        kind: { type: string, enum: [data, alarm, init_data, init_alarm] }
+        window_start: { type: string, format: date-time }
+        window_end: { type: string, format: date-time }
+        status: { type: string, enum: [queued, running, success, failed] }
+        batches_total: { type: integer, nullable: true }
+        batches_done: { type: integer }
+        trigger: { type: string, enum: [reconnect, manual, deploy] }
+        error: { type: string, nullable: true }
+
+    SystemHealth:
+      type: object
+      properties:
+        ems_session:
+          type: object
+          properties:
+            online: { type: boolean }
+            connected_since: { type: string, format: date-time, nullable: true }
+            last_heartbeat_at: { type: string, format: date-time, nullable: true }
+            heartbeat_streak: { type: integer }
+            token_refreshed_at: { type: string, format: date-time, nullable: true }
+        data_push:
+          type: object
+          properties:
+            last_at: { type: string, format: date-time, nullable: true }
+            period: { type: integer, nullable: true }
+            pages: { type: integer, nullable: true }
+            latency_ms: { type: integer, nullable: true }
+            rows_today: { type: integer }
+            stalled: { type: boolean, description: '>60s 无推送' }
+        alarm_push:
+          type: object
+          properties:
+            last_at: { type: string, format: date-time, nullable: true }
+            today_occur: { type: integer }
+            today_recover: { type: integer }
+        reconcile:
+          type: object
+          properties:
+            last_at: { type: string, format: date-time, nullable: true }
+            fixed: { type: integer }
+        queue:
+          type: object
+          properties:
+            backlog: { type: integer }
+            peak_today: { type: integer }
+            rate_per_s: { type: number }
+        storm_active: { type: boolean }
+        selfmon:
+          type: object
+          properties:
+            credentials_ok: { type: boolean }
+            channels_ok: { type: boolean }
+            webhooks_ok: { type: boolean }
+            disk_used_pct: { type: number }
+            last_backup_at: { type: string, format: date-time, nullable: true }
+
+    Settings:
+      type: object
+      description: 键集合 = app_settings（ems / heartbeat / debounce / storm / remind / recover_notice / freshness / backfill / reconcile / voice）。PUT 部分提交；密钥字段仅写不读。
+      additionalProperties: true
+      example:
+        heartbeat: { interval_s: 15, fail_threshold: 2 }
+        storm: { global_per_min: 50, device_per_min: 10, summary_interval_min: 5 }
+
+    AuditLog:
+      type: object
+      properties:
+        id: { type: integer }
+        created_at: { type: string, format: date-time }
+        username: { type: string }
+        action: { type: string }
+        object_type: { type: string, nullable: true }
+        object_id: { type: string, nullable: true }
+        before: { type: object, nullable: true }
+        after: { type: object, nullable: true }
+        client_ip: { type: string, nullable: true }
+
+    # -------- EMS 推送报文（V2.23，含键名容错说明） --------
+    EmsDataPush:
+      type: object
+      properties:
+        version: { type: string }
+        data:
+          type: object
+          properties:
+            period: { type: integer, format: int64, description: Unix 秒，同周期多包一致 }
+            page_no: { type: integer }
+            page_size: { type: integer, description: 现场可能为 page_num，解析层容错 }
+            devices:
+              type: array
+              items:
+                type: object
+                properties:
+                  resource_id: { type: string }
+                  status: { type: integer, enum: [0, 1] }
+                  points:
+                    type: array
+                    nullable: true
+                    items:
+                      type: object
+                      properties:
+                        resource_id: { type: string }
+                        real_value: { type: string, description: 字符串数值，入库前 float 化 }
+                        save_time: { type: integer, format: int64, description: Unix 秒 }
+
+    EmsAlarmPush:
+      type: object
+      properties:
+        version: { type: string }
+        data:
+          type: object
+          properties:
+            alarms:
+              type: array
+              items:
+                type: object
+                properties:
+                  guid: { type: string }
+                  resource_id: { type: string }
+                  msg_type: { type: integer, enum: [0, 1, 2, 3], description: 0产生 1恢复 2受理 3确认 }
+                  event_location: { type: string }
+                  event_source: { type: string }
+                  masked: { type: integer, enum: [0, 1] }
+                  event_alarm:
+                    type: object
+                    nullable: true
+                    properties:
+                      event_type: { type: integer }
+                      event_snapshot: { type: string }
+                      event_level: { type: string }
+                      event_time: { type: integer, format: int64 }
+                      content: { type: string }
+                      event_suggest: { type: string }
+                  event_recover:
+                    type: object
+                    nullable: true
+                    properties:
+                      recover_time: { type: integer, format: int64 }
+                      recover_des: { type: string }
+                      recover_by: { type: string }
+                  event_accept:
+                    type: object
+                    nullable: true
+                    properties:
+                      accept_time: {}
+                      accept_des: { type: string }
+                      accept_by: { type: string }
+                  event_confirm:
+                    type: object
+                    nullable: true
+                    properties:
+                      confirm_time: {}
+                      confirm_des: { type: string }
+                      confirm_by: { type: string }
+
+    EmsAck:
+      type: object
+      properties:
+        error_code: { type: integer, example: 0 }
+        error_msg: { type: string, example: ok }
+        data:
+          type: object
+          properties:
+            status: { type: boolean, example: true }

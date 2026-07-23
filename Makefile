@@ -23,7 +23,10 @@ backend-sync:
 		backend/requirements.lock
 
 backend-test: backend-sync
-	$(VENV)/bin/python -m pytest backend/tests -q -W error
+	PYTHONPATH=mock-ems $(VENV)/bin/python -m pytest backend/tests \
+		mock-ems/tests \
+		-q \
+		-W error
 
 frontend-install:
 	npm_config_cache=$(NPM_CONFIG_CACHE) npm ci --prefix frontend \
@@ -37,5 +40,5 @@ test: backend-test
 	$(PYTHON) -m unittest discover -s tests/spec -p 'test_*.py' -v
 
 ci: backend-test frontend-build
-	$(VENV)/bin/ruff check backend scripts tests/spec
+	$(VENV)/bin/ruff check backend mock-ems/mock_ems mock-ems/tests scripts tests/spec
 	$(PYTHON) scripts/verify_spec.py

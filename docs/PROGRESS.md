@@ -4,11 +4,15 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T1_01`
-- 原因：Sprint 0 全部任务与总门禁已通过，等待从干净提交进入 Mock EMS
-- 最近完成：T0-04 CI（commit 为包含本文件的提交）
+- 状态：`READY_FOR_T1_02`
+- 原因：T1-01 已达到任务 DoD，等待从干净提交进入 Mock EMS 北向服务端
+- 最近完成：T1-01 拓扑与数据生成器（commit 为包含本文件的提交）
 - 当前任务：无
 - `IN_PROGRESS`：无
+- T1-01 开始时间：2026-07-24T00:38:00+08:00；基线提交：`7e292f2`
+- T1-01 RED：`PYTHONPATH=mock-ems .venv/bin/python -m pytest mock-ems/tests/test_topology.py -q` → collection 因 `mock_ems` 包不存在按预期失败；CI 纳入 Mock 测试的规格项也先红
+- T1-01 GREEN：目标 pytest 5/5（含默认 128 台 / 868 点、500 台 / 10000 点、500 点中间裁剪、完整 V2.23 高限 / 低限 / DI / 多规则原串、六类模板、AI 正弦+高斯噪声、DI 600–3600s）；`make ci` → Python 12/12 + frontend build + ruff + 24 项规格回归全绿
+- T1-01 容器：`python:3.12-slim` 镜像以 `MOCK_DEVICES=500 MOCK_POINTS=10000` 实际生成 `{"devices":500,"points":10000,"spaces":6}`；独立复审最终无 Critical / Important，唯一剩余性能门禁建议不属于本任务阈值范围
 - T0-04 开始时间：2026-07-24T00:19:36+08:00；基线提交：`d092e49`
 - T0-04 RED：`python3.12 -m unittest tests.spec.test_t0_04_ci -v` → 2 项预期失败（前端 manifest / exact lock 缺失，Makefile 未覆盖后端 pytest 与前端 npm ci）
 - T0-04 评审 RED：补充“每个 Sprint 的 CI 必须构建前端”契约后，目标测试因缺少 `build` script / `frontend-build` target 按预期失败
@@ -50,7 +54,7 @@
 | Sprint | 状态 | 最后任务 | 验证 |
 |---|---|---|---|
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
-| Sprint 1 | NOT_STARTED | — | — |
+| Sprint 1 | IN_PROGRESS | T1-01 | 目标 pytest 5/5；500 台 / 10000 点容器生成；V2.23 raw / AI-DI / 精确裁剪验证通过 |
 | Sprint 2 | NOT_STARTED | — | — |
 | Sprint 3 | NOT_STARTED | — | — |
 | Sprint 4 | NOT_STARTED | — | — |

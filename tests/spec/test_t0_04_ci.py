@@ -58,9 +58,12 @@ class ContinuousIntegrationContractTests(unittest.TestCase):
         self.assertIn("uv pip sync", makefile)
         self.assertIn("backend/requirements.lock", makefile)
         self.assertIn("$(VENV)/bin/python -m pytest backend/tests", makefile)
+        self.assertIn("mock-ems/tests", makefile)
+        self.assertIn("PYTHONPATH=mock-ems", makefile)
         self.assertRegex(makefile, r"npm ci --prefix frontend(?:\s|$)")
         self.assertIn("npm run build --prefix frontend", makefile)
         self.assertRegex(makefile, r"(?m)^ci: backend-test frontend-build$")
+        self.assertIn("mock-ems/mock_ems", makefile)
 
     def test_compose_isolates_container_node_modules_from_the_host(self) -> None:
         compose = (ROOT / "deploy/docker-compose.dev.yml").read_text(

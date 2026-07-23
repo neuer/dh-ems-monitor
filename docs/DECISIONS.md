@@ -13,3 +13,4 @@
 | DEC-007 | 2026-07-23 | `docs/design_handoff_dcim_monitoring/` 作为 UI 唯一事实源并锁定原件 hash；PRD 范围内保真，原型 EMS 写能力只保留设计参考 | 接受已打磨原型，同时遵守 PRD D5 / D14 与一期只读铁律 |
 | DEC-008 | 2026-07-23 | 按用户确认把 mobile 与 bigscreen 纳入一期；EMS 规则写入与控制量写入继续排除 | 扩展展示终端但不改变“一期绝不写 EMS”的安全边界 |
 | DEC-009 | 2026-07-24 | T0-04 保持 DEV-SPEC 锁定的 Vite 5 / ECharts 5，不执行跨主版本 `npm audit fix --force`；Vite 仅用于 dev，prod 不包含；前端实现禁止把不可信内容交给 HTML formatter | 当前精确 lock 的 audit 修复要求 Vite 5→8、ECharts 5→6，擅自升级会违反锁定技术栈；风险必须显式保留并在技术栈解锁后复核 |
+| DEC-010 | 2026-07-24 | Mock 非默认设备规模按 128 台基准权重做平滑轮询；生成 profile 由固定 seed + resource_id 决定，filter 必须覆盖该模板的正常波形 | 保持任意规模分布稳定、测试可重复，并防止自生成正常值被后续采集过滤器误丢弃 |

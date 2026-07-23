@@ -5,8 +5,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+COPY requirements.lock ./requirements.lock
+RUN python -m pip install \
+    --disable-pip-version-check \
+    --no-cache-dir \
+    -r requirements.lock
+
 COPY . .
 
 EXPOSE 9000
 
-CMD ["python", "-m", "http.server", "9000", "--bind", "0.0.0.0"]
+CMD ["python", "-m", "mock_ems"]

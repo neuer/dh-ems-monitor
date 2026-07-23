@@ -4,11 +4,16 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T1_02`
-- 原因：T1-01 已达到任务 DoD，等待从干净提交进入 Mock EMS 北向服务端
-- 最近完成：T1-01 拓扑与数据生成器（commit 为包含本文件的提交）
+- 状态：`READY_FOR_T1_03`
+- 原因：T1-02 开发、复审与运行验收完成，下一项必须为 T1-03
+- 最近完成：T1-02 Mock EMS 北向服务端（commit 为包含本文件的提交）
 - 当前任务：无
 - `IN_PROGRESS`：无
+- T1-02 开始时间：2026-07-24T01:10:00+08:00；基线提交：`3f7878e`
+- T1-02 RED：目标 pytest collection 因 `mock_ems.application` 不存在按预期失败；Docker 契约因缺少 Mock 依赖锁与 `python -m mock_ems` 入口按预期失败；审查回归先复现错误心跳续期、墙上时钟驱动会话超时、非标准错误文案与仅 ASGI 测试等缺口
+- T1-02 GREEN：Mock pytest 16/16（含真实 TCP/Uvicorn 入口、token header、30s 主动清理、错误心跳不续期、同账号互踢、单调会话时钟、真实并发补数、有界过期 token 墓碑与 V2.23 精确错误文案）；`make ci` → Python 23/23 + frontend build + ruff + 24 项规格回归全绿
+- T1-02 容器：锁定镜像 `pip check` 无破损，FastAPI 0.139.2 / Uvicorn 0.51.0；开发 Compose 7 服务持续运行，真实 HTTP 链路登录→6 空间→128 设备→测点→实时值→3 个历史点通过
+- T1-02 复审：两轮独立审查发现并关闭错误文案、错误心跳续期、墙上时钟会话超时、主动 reaper、真实 TCP / 并发覆盖及 reaper 抢先删除导致 106→2 的竞态；终审无 Critical / Important / Minor
 - T1-01 开始时间：2026-07-24T00:38:00+08:00；基线提交：`7e292f2`
 - T1-01 RED：`PYTHONPATH=mock-ems .venv/bin/python -m pytest mock-ems/tests/test_topology.py -q` → collection 因 `mock_ems` 包不存在按预期失败；CI 纳入 Mock 测试的规格项也先红
 - T1-01 GREEN：目标 pytest 5/5（含默认 128 台 / 868 点、500 台 / 10000 点、500 点中间裁剪、完整 V2.23 高限 / 低限 / DI / 多规则原串、六类模板、AI 正弦+高斯噪声、DI 600–3600s）；`make ci` → Python 12/12 + frontend build + ruff + 24 项规格回归全绿
@@ -44,8 +49,9 @@
 
 ## 最近验证（2026-07-24）
 
-- `make ci` → 后端 pytest 7/7、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
+- `make ci` → Python pytest 23/23（backend 7 + mock-ems 16）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
 - `docker compose ... ps` → api / collector / worker / mock-ems / frontend / redis / timescaledb 共 7 服务运行；API、collector、frontend HTTP 200；Redis PONG。
+- Mock EMS 真实容器 HTTP → 登录、空间 / 设备 / 测点配置、实时值与 5min 历史值链路通过；镜像 `pip check` 通过。
 - `timescale/timescaledb:2.17.2-pg16` → 20 张业务表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式运行阶段日志无 ERROR / FATAL / PANIC。
 - Node 20.20.2 / npm 10.8.2 容器内执行 `npm run build` → Vite 5.4.21 production build PASS。
 
@@ -54,7 +60,7 @@
 | Sprint | 状态 | 最后任务 | 验证 |
 |---|---|---|---|
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
-| Sprint 1 | IN_PROGRESS | T1-01 | 目标 pytest 5/5；500 台 / 10000 点容器生成；V2.23 raw / AI-DI / 精确裁剪验证通过 |
+| Sprint 1 | IN_PROGRESS | T1-02 | Mock pytest 16/16；真实 TCP 与容器 HTTP 通过；30s 超时、互踢、补数硬约束及协议错误语义通过 |
 | Sprint 2 | NOT_STARTED | — | — |
 | Sprint 3 | NOT_STARTED | — | — |
 | Sprint 4 | NOT_STARTED | — | — |

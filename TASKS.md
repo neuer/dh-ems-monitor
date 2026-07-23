@@ -24,7 +24,7 @@
 ## Sprint 1 · Mock EMS（PRD §12，1 周）
 
 - [x] T1-01 拓扑与数据生成器（§12.3）：环境变量 `MOCK_DEVICES`（默认 128）与 `MOCK_POINTS`（默认 0=模板自然点数，正数=精确总测点数）；设备类型模板（UPS 24 点 / 精密空调 18 / 配电 32 / 温湿度 2 / 电池 16 / 柴发 12），每类带典型 event_rules 与 filter；空间树 园区→楼→层→房间；AI 正弦+噪声（按类型基线），DI 低频翻转
-- [ ] T1-02 北向服务端：`/north/login|logout|heart`、`get_space_list|get_device_list|get_spot_list`、`online_data_subscribe|online_alarm_subscribe`、`online_data`、`offline_value`、`offline_alarm`；协议保真：version 校验、token 请求头、心跳 30s 过期断连、同账号互踢、offline_value 硬约束（≤100 测点 / ≤1 天 / 单并发 / 最小 5min）、错误码语义（0/1/2/3/100/101/106）
+- [x] T1-02 北向服务端：`/north/login|logout|heart`、`get_space_list|get_device_list|get_spot_list`、`online_data_subscribe|online_alarm_subscribe`、`online_data`、`offline_value`、`offline_alarm`；协议保真：version 校验、token 请求头、心跳 30s 过期断连、同账号互踢、offline_value 硬约束（≤100 测点 / ≤1 天 / 单并发 / 最小 5min）、错误码语义（0/1/2/3/100/101/106）
 - [ ] T1-03 推送客户端：订阅后向登录注册的 ip:port 每 10s 全量分页 POST `online_data_push`；告警由 event_rules 对生成值**真实判定**产生/恢复（msg_type 0/1），POST `online_alarm_push`；校验 V2.23 ACK `{"error_code":0,"error_msg":"ok","data":{"status":true}}` 后再发下一页
 - [ ] T1-04 故障注入控制面 `POST /mock/*`（§12.4 全 11 条：set_value / trigger_alarm / flap / storm / device_offline / disconnect / drop_recovery / token_expire / latency / schema_variant / reset）
 - [ ] T1-05 Mock 自测：pytest 覆盖心跳过期→token 失效、互踢、offline_value 约束拒绝、schema_variant 键名切换

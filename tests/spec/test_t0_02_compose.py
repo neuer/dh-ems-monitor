@@ -24,11 +24,20 @@ class DevelopmentComposeTests(unittest.TestCase):
 
         dockerfile = dockerfile_path.read_text(encoding="utf-8")
         self.assertIn("FROM python:3.12-slim", dockerfile)
+        self.assertIn("COPY requirements.lock", dockerfile)
+        self.assertIn("-r requirements.lock", dockerfile)
         self.assertIn("EXPOSE 9000", dockerfile)
         self.assertIn(
-            'CMD ["python", "-m", "http.server", "9000", "--bind", "0.0.0.0"]',
+            'CMD ["python", "-m", "mock_ems"]',
             dockerfile,
         )
+        declaration = (ROOT / "mock-ems/requirements.txt").read_text(
+            encoding="utf-8"
+        )
+        lock = (ROOT / "mock-ems/requirements.lock").read_text(encoding="utf-8")
+        self.assertIn("fastapi~=0.115", declaration)
+        self.assertIn("fastapi==0.139.2", lock)
+        self.assertIn("uvicorn==0.51.0", lock)
 
     def test_compose_build_contexts_and_dev_addresses_match_the_contract(self) -> None:
         compose = (ROOT / "deploy/docker-compose.dev.yml").read_text(
@@ -38,6 +47,14 @@ class DevelopmentComposeTests(unittest.TestCase):
         self.assertIn("build: ../mock-ems", compose)
         self.assertIn('"${MOCK_EMS_PORT:-29000}:9000"', compose)
         self.assertIn('"${COLLECTOR_RECV_PORT:-28800}:8800"', compose)
+        self.assertIn(
+            "MOCK_EMS_USERNAME: ${MOCK_EMS_USERNAME:-admin}",
+            compose,
+        )
+        self.assertIn(
+            "MOCK_EMS_PASSWORD: ${MOCK_EMS_PASSWORD:-mockpass}",
+            compose,
+        )
 
         expected = (
             "base_url=http://mock-ems:9000, "
@@ -45,6 +62,8 @@ class DevelopmentComposeTests(unittest.TestCase):
         )
         env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
         dev_spec = (ROOT / "docs/DEV-SPEC.md").read_text(encoding="utf-8")
+        self.assertIn("MOCK_EMS_USERNAME=admin", env_example)
+        self.assertIn("MOCK_EMS_PASSWORD=mockpass", env_example)
         self.assertIn(expected, env_example)
         self.assertIn("http://mock-ems:9000", dev_spec)
         self.assertIn("recv_host=collector, recv_port=8800", dev_spec)

@@ -20,3 +20,5 @@
 | DEC-014 | 2026-07-24 | Mock 默认不为 EMS→平台推送添加 token header；接收目标仅允许 `MOCK_PUSH_ALLOWED_HOSTS` 显式主机，失败数据页保留原 period / page_no，未 ACK 告警内存上限默认 10000 条 | PDF 未定义推送 token，PRD 要求接收端兼容缺失并以 M0 实测决定；同时闭合 dev SSRF、重试一致性与持续故障下的内存边界 |
 | DEC-015 | 2026-07-24 | Mock 故障时长使用单调时钟；disconnect 仅拒绝 `/north/*` 并保留 control / health；reset 清空故障与推送状态但保留有效会话；告警注入队列复用推送上限并分批推进 | 让自动化能在故障期间观察和恢复 Mock、跨场景复用登录，同时避免时钟校准和风暴积压造成非确定行为或无界内存 |
 | DEC-016 | 2026-07-24 | collector 以 Redis 中最后一次成功会话 checkpoint 作为补数窗口起点；重订阅后把 backfill 与 config_compare 依次写入同一 Stream，后续消费者按 Stream ID 串行处理 | 覆盖心跳检测延迟与计划停机缺口，并把 PRD 的恢复触发顺序具体化为可持久、可审计且不会被并行消费者打乱的命令序列 |
+| DEC-017 | 2026-07-24 | T2-02 先注册手动配置同步 API 并默认拒绝未认证请求；T3-01 接入真实管理员身份后才开放，届时补齐用户名与客户端 IP 审计 | 避免为了提前满足手动入口而暴露无鉴权管理 API，同时保留 API→Redis Stream→collector 的完整可测链路 |
+| DEC-018 | 2026-07-24 | 设备连续三轮缺席的“数据过期”状态存入 Redis Set `dcm:devices:data-stale`，不改写 EMS 真实 `comm_status`；设备重新出现即移除 | schema 没有独立 stale 列，复用 `comm_status=0` 会混淆 EMS 通信中断与平台推送缺席；Redis 标记可由后续资产 API 合并展示 |

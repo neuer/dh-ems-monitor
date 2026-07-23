@@ -4,11 +4,21 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T2_02`
-- 原因：T2-01 会话管理器、恢复竞态复审与最终容器验收完成，下一项必须为 T2-02
-- 最近完成：T2-01 EMS 会话管理器（commit 为包含本文件的提交）
+- 状态：`READY_FOR_T2_03`
+- 原因：T2-02 配置同步、真实容器验收与终审完成，下一项必须为 T2-03
+- 最近完成：T2-02 EMS 配置同步（commit 为包含本文件的提交）
 - 当前任务：无
 - `IN_PROGRESS`：无
+- T2-02 开始时间：2026-07-24T03:12:01+08:00；基线提交：`21d4aba`
+- T2-02 RED：目标 pytest collection 先因 `app.collector.config_sync` 不存在而失败；仓储、调度 / Stream、手动 API、双请求键、部分响应、任务取消、差异留痕、漂移状态 hydration 均先以定向回归复现
+- T2-02 GREEN：定向终审 pytest 62/62；最终 `make ci` → Python 141/141（backend 72 + mock-ems 69）+ frontend build + ruff + 24 项规格回归全绿
+- T2-02 同步：startup / Asia/Shanghai 每日 02:00 / 管理员手动 API 共用单实例锁；space→device→point 严格按 50 台分批，完整计数与 wrapper 校验后单事务 upsert / soft delete；`event_rules/filter/mapper` 含空串原样入库
+- T2-02 任务与差异：`sync_jobs` 记录 running→success/failed、数量统计与逐资源字段前后值；创建 / 结束 / cursor / XADD / 取消故障统一脱敏并发 L1 自监控，失败 Stream ID 不前移，依赖异常按 1→60s 退避
+- T2-02 顺序与容错：恢复 Stream 遇到尚未实现的 backfill 必须阻断后续 compare，T2-06 只能在同一全局串行消费者中接续；manual 在 collector 启动前以 tail+SETNX 建游标；get_spot_list 对 `resource_ids/resource_id` code 1 自动回退并缓存
+- T2-02 漂移自愈：生产 collector 已实例化全局 10min 未知资源防抖和三周期设备缺席跟踪；compare 写同一 Stream，stale 写 Redis Set 且启动 hydration，设备恢复即清除，不伪造 EMS `comm_status`
+- T2-02 安全：手动 API 在 T3-01 接入真实管理员身份与审计前默认 401 fail-closed；一期源码仍无 EMS 写接口；所有 EMS / DB / Redis 异常不含 token、口令或底层敏感详情
+- T2-02 容器：最新 API / collector 镜像 `pip check` 无破损；Mock 严格 singular spot key 下观察首次回退 + 后续缓存；真实库保持 6 空间 / 128 设备 / 868 点，构造名称漂移后 startup job 精确记录 1 条 before/after 并自动恢复；两个 health 200、7 服务持续运行
+- T2-02 复审：独立审查提出的 Stream 顺序、启动前 manual、双键、任务故障、差异留痕、生产漂移接线及 stale 重启恢复均先以回归复现后关闭；终审 Critical / Important / Minor = 0 / 0 / 0
 - T2-01 开始时间：2026-07-24T02:42:15+08:00；基线提交：`3b66e81`
 - T2-01 RED：目标 pytest collection 先因 collector application/client/session 不存在而失败；全量 CI 又暴露 backend 包路径缺失；独立审查回归继续复现依赖异常静默杀死任务、health 假绿、取消后漏 logout、订阅 2/106 错误退避、checkpoint 过早推进及重启补数窗口遗漏
 - T2-01 GREEN：collector pytest 25/25、backend pytest 33/33；`make ci` → Python 102/102（backend 33 + mock-ems 69）+ frontend build + ruff + 24 项规格回归全绿
@@ -77,7 +87,7 @@
 
 ## 最近验证（2026-07-24）
 
-- `make ci` → Python pytest 102/102（backend 33 + mock-ems 69）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
+- `make ci` → Python pytest 141/141（backend 72 + mock-ems 69）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
 - `docker compose ... ps` → api / collector / worker / mock-ems / frontend / redis / timescaledb 共 7 服务运行；API、collector、frontend HTTP 200；Redis PONG。
 - Mock EMS 真实容器 HTTP → 登录、空间 / 设备 / 测点配置、实时值与 5min 历史值链路通过；镜像 `pip check` 通过。
 - `timescale/timescaledb:2.17.2-pg16` → 20 张业务表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式运行阶段日志无 ERROR / FATAL / PANIC。
@@ -89,7 +99,7 @@
 |---|---|---|---|
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
-| Sprint 2 | IN_PROGRESS | T2-01 | 会话 pytest 25/25；真实 Mock 登录 / 双订阅 / 心跳 / 重登 / logout、checkpoint 恢复与终审通过 |
+| Sprint 2 | IN_PROGRESS | T2-02 | 配置同步终审 62/62；真实 Mock 6 / 128 / 868、双 spot key、差异 / 软删 / Stream 顺序与终审通过 |
 | Sprint 3 | NOT_STARTED | — | — |
 | Sprint 4 | NOT_STARTED | — | — |
 | Sprint 5 | NOT_STARTED | — | — |

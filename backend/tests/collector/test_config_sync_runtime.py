@@ -1,0 +1,619 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+
+from app.collector.config_sync import (
+    ConfigSyncCommandConsumer,
+    ConfigSyncRuntime,
+    ManualConfigSyncDispatcher,
+    SyncJobResult,
+)
+
+
+@dataclass
+class FakeService:
+    calls: list[tuple[str, int | None]] = field(default_factory=list)
+
+    async def sync(
+        self,
+        trigger: str,
+        *,
+        job_id: int | None = None,
+    ) -> SyncJobResult:
+        self.calls.append((trigger, job_id))
+        return SyncJobResult(
+            id=job_id or 1,
+            trigger=trigger,
+            status="success",
+        )
+
+
+@dataclass
+class FakeScheduler:
+    jobs: list[tuple[Any, str, dict[str, Any]]] = field(
+        default_factory=list
+    )
+    started: bool = False
+    stopped: bool = False
+
+    def add_job(
+        self,
+        function: Any,
+        trigger: str,
+        **kwargs: Any,
+    ) -> None:
+        self.jobs.append((function, trigger, kwargs))
+
+    def start(self) -> None:
+        self.started = True
+
+    def shutdown(self, *, wait: bool) -> None:
+        assert wait is False
+        self.stopped = True
+
+
+@pytest.mark.asyncio
+async def test_runtime_registers_single_daily_two_am_job() -> None:
+    service = FakeService()
+    scheduler = FakeScheduler()
+    runtime = ConfigSyncRuntime(
+        service=service,
+        scheduler=scheduler,
+    )
+
+    await runtime.start()
+
+    assert scheduler.started is True
+    assert len(scheduler.jobs) == 1
+    function, trigger, options = scheduler.jobs[0]
+    assert trigger == "cron"
+    assert options == {
+        "hour": 2,
+        "minute": 0,
+        "id": "config-sync-daily",
+        "replace_existing": True,
+        "coalesce": True,
+        "max_instances": 1,
+    }
+    await function()
+    assert service.calls == [("schedule", None)]
+    assert runtime.is_running is True
+
+    await runtime.stop()
+    assert scheduler.stopped is True
+    assert runtime.is_running is False
+
+
+@dataclass
+class FakeConsumer:
+    events: list[str] = field(default_factory=list)
+    is_running: bool = False
+
+    async def start(self) -> None:
+        self.events.append("start")
+        self.is_running = True
+
+    async def stop(self) -> None:
+        self.events.append("stop")
+        self.is_running = False
+
+
+@pytest.mark.asyncio
+async def test_runtime_owns_durable_command_consumer() -> None:
+    consumer = FakeConsumer()
+    scheduler = FakeScheduler()
+    runtime = ConfigSyncRuntime(
+        service=FakeService(),
+        scheduler=scheduler,
+        consumer=consumer,
+    )
+
+    await runtime.start()
+    assert consumer.events == ["start"]
+    assert runtime.is_running is True
+
+    consumer.is_running = False
+    assert runtime.is_running is False
+    consumer.is_running = True
+    await runtime.stop()
+    assert consumer.events == ["start", "stop"]
+
+
+@dataclass
+class FakeRedis:
+    values: dict[str, str] = field(default_factory=dict)
+    entries: list[tuple[str, dict[str, str]]] = field(
+        default_factory=list
+    )
+    history: list[tuple[str, dict[str, str]]] = field(
+        default_factory=list
+    )
+
+    async def get(self, key: str) -> str | None:
+        return self.values.get(key)
+
+    async def set(self, key: str, value: str) -> None:
+        self.values[key] = value
+
+    async def setnx(self, key: str, value: str) -> bool:
+        if key in self.values:
+            return False
+        self.values[key] = value
+        return True
+
+    async def xadd(
+        self,
+        stream: str,
+        fields: dict[str, str],
+    ) -> str:
+        self.entries.append((stream, fields))
+        return "55-0"
+
+    async def xrevrange(
+        self,
+        stream: str,
+        *,
+        max: str,
+        min: str,
+        count: int,
+    ) -> list[tuple[str, dict[str, str]]]:
+        assert stream == "dcm:collector:jobs"
+        assert (max, min, count) == ("+", "-", 1)
+        return self.history[-1:]
+
+
+@pytest.mark.asyncio
+async def test_consumer_maps_persistent_commands_and_reuses_manual_job() -> None:
+    redis = FakeRedis()
+    service = FakeService()
+    consumer = ConfigSyncCommandConsumer(
+        redis=redis,
+        service=service,
+    )
+
+    assert await consumer.process_entry(
+        "1-0",
+        {
+            "type": "config_compare",
+            "trigger": "startup",
+        },
+    )
+    assert await consumer.process_entry(
+        "2-0",
+        {
+            "type": "config_compare",
+            "trigger": "manual",
+            "job_id": "91",
+        },
+    )
+    assert not await consumer.process_entry(
+        "3-0",
+        {"type": "backfill"},
+    )
+
+    assert service.calls == [
+        ("startup", None),
+        ("manual", 91),
+    ]
+    assert redis.values["dcm:collector:config-sync-cursor"] == "2-0"
+
+
+@pytest.mark.asyncio
+async def test_new_consumer_starts_after_historical_stream_tail() -> None:
+    redis = FakeRedis(
+        history=[
+            (
+                "44-0",
+                {"type": "config_compare", "trigger": "startup"},
+            )
+        ]
+    )
+    consumer = ConfigSyncCommandConsumer(
+        redis=redis,
+        service=FakeService(),
+    )
+
+    cursor = await consumer.initial_cursor()
+
+    assert cursor == "44-0"
+    assert redis.values["dcm:collector:config-sync-cursor"] == "44-0"
+
+
+@pytest.mark.asyncio
+async def test_backfill_blocks_later_compare_in_same_stream_batch() -> None:
+    class OrderedRedis(FakeRedis):
+        reads = 0
+
+        async def xread(
+            self,
+            streams: dict[str, str],
+            *,
+            count: int,
+            block: int,
+        ) -> list[tuple[str, list[tuple[str, dict[str, str]]]]]:
+            assert streams == {"dcm:collector:jobs": "0-0"}
+            self.reads += 1
+            if self.reads == 1:
+                return [
+                    (
+                        "dcm:collector:jobs",
+                        [
+                            ("1-0", {"type": "backfill"}),
+                            (
+                                "2-0",
+                                {
+                                    "type": "config_compare",
+                                    "trigger": "reconnect",
+                                },
+                            ),
+                        ],
+                    )
+                ]
+            raise asyncio.CancelledError
+
+    async def no_wait(_delay: float) -> None:
+        return None
+
+    redis = OrderedRedis(
+        values={"dcm:collector:config-sync-cursor": "0-0"}
+    )
+    service = FakeService()
+    consumer = ConfigSyncCommandConsumer(
+        redis=redis,
+        service=service,
+        sleep=no_wait,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await consumer.run()
+
+    assert service.calls == []
+    assert redis.values["dcm:collector:config-sync-cursor"] == "0-0"
+
+
+@pytest.mark.asyncio
+async def test_failed_command_retries_from_persisted_cursor() -> None:
+    class FailingService(FakeService):
+        async def sync(
+            self,
+            trigger: str,
+            *,
+            job_id: int | None = None,
+        ) -> SyncJobResult:
+            raise RuntimeError("database unavailable")
+
+    class RetryRedis(FakeRedis):
+        cursors: list[str]
+
+        def __init__(self) -> None:
+            super().__init__(
+                values={
+                    "dcm:collector:config-sync-cursor": "0-0"
+                }
+            )
+            self.cursors = []
+
+        async def xread(
+            self,
+            streams: dict[str, str],
+            *,
+            count: int,
+            block: int,
+        ) -> list[tuple[str, list[tuple[str, dict[str, str]]]]]:
+            assert (count, block) == (25, 1_000)
+            cursor = streams["dcm:collector:jobs"]
+            self.cursors.append(cursor)
+            if len(self.cursors) == 1:
+                return [
+                    (
+                        "dcm:collector:jobs",
+                        [
+                            (
+                                "1-0",
+                                {
+                                    "type": "config_compare",
+                                    "trigger": "schedule",
+                                },
+                            )
+                        ],
+                    )
+                ]
+            raise asyncio.CancelledError
+
+    async def no_wait(_delay: float) -> None:
+        return None
+
+    redis = RetryRedis()
+    consumer = ConfigSyncCommandConsumer(
+        redis=redis,
+        service=FailingService(),
+        sleep=no_wait,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await consumer.run()
+
+    assert redis.cursors == ["0-0", "0-0"]
+    assert redis.values["dcm:collector:config-sync-cursor"] == "0-0"
+
+
+@pytest.mark.asyncio
+async def test_consumer_dependency_failures_back_off_to_sixty_seconds() -> None:
+    class FailingRedis(FakeRedis):
+        attempts = 0
+
+        async def xread(
+            self,
+            streams: dict[str, str],
+            *,
+            count: int,
+            block: int,
+        ) -> list[object]:
+            self.attempts += 1
+            if self.attempts == 5:
+                raise asyncio.CancelledError
+            raise RuntimeError("redis unavailable")
+
+    delays: list[float] = []
+
+    async def record_delay(delay: float) -> None:
+        delays.append(delay)
+
+    consumer = ConfigSyncCommandConsumer(
+        redis=FailingRedis(
+            values={"dcm:collector:config-sync-cursor": "0-0"}
+        ),
+        service=FakeService(),
+        sleep=record_delay,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await consumer.run()
+
+    assert delays == [1, 2, 4, 8]
+
+
+@dataclass
+class FakeRepository:
+    finished: list[tuple[int, str, str | None]] = field(
+        default_factory=list
+    )
+
+    async def create_job(self, trigger: str) -> int:
+        assert trigger == "manual"
+        return 81
+
+    async def finish_job(
+        self,
+        job_id: int,
+        *,
+        status: str,
+        stats: object,
+        error: str | None,
+    ) -> None:
+        assert stats is None
+        self.finished.append((job_id, status, error))
+
+
+@pytest.mark.asyncio
+async def test_manual_dispatcher_creates_running_job_then_enqueues() -> None:
+    redis = FakeRedis()
+    repository = FakeRepository()
+    dispatcher = ManualConfigSyncDispatcher(
+        repository=repository,
+        redis=redis,
+    )
+
+    result = await dispatcher.dispatch()
+
+    assert result == SyncJobResult(
+        id=81,
+        trigger="manual",
+        status="running",
+    )
+    assert redis.entries == [
+        (
+            "dcm:collector:jobs",
+            {
+                "type": "config_compare",
+                "trigger": "manual",
+                "job_id": "81",
+            },
+        )
+    ]
+    assert repository.finished == []
+
+
+@pytest.mark.asyncio
+async def test_manual_dispatcher_seeds_cursor_before_collector_start() -> None:
+    redis = FakeRedis(
+        history=[("44-0", {"type": "self_monitor"})]
+    )
+    dispatcher = ManualConfigSyncDispatcher(
+        repository=FakeRepository(),
+        redis=redis,
+    )
+
+    await dispatcher.dispatch()
+
+    assert redis.values["dcm:collector:config-sync-cursor"] == "44-0"
+    assert redis.entries[-1][1]["job_id"] == "81"
+
+
+@pytest.mark.asyncio
+async def test_manual_dispatch_failure_closes_job_without_leaking_error() -> None:
+    class FailingRedis(FakeRedis):
+        async def xadd(
+            self,
+            stream: str,
+            fields: dict[str, str],
+        ) -> str:
+            raise RuntimeError("sensitive redis details")
+
+    repository = FakeRepository()
+    emitted: list[tuple[int | None, str, int]] = []
+
+    async def emit(code: int | None, reason: str, level: int) -> None:
+        emitted.append((code, reason, level))
+
+    dispatcher = ManualConfigSyncDispatcher(
+        repository=repository,
+        redis=FailingRedis(),
+        self_monitor=emit,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="configuration sync dispatch failed",
+    ):
+        await dispatcher.dispatch()
+
+    assert repository.finished == [
+        (
+            81,
+            "failed",
+            "RuntimeError: configuration sync dispatch failed",
+        )
+    ]
+    assert emitted == [
+        (
+            None,
+            "RuntimeError: configuration sync dispatch failed",
+            1,
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_manual_cursor_failure_is_safe_and_self_monitored() -> None:
+    class CursorFailureRedis(FakeRedis):
+        async def get(self, key: str) -> str | None:
+            raise OSError("sensitive redis details")
+
+    emitted: list[tuple[int | None, str, int]] = []
+
+    async def emit(code: int | None, reason: str, level: int) -> None:
+        emitted.append((code, reason, level))
+
+    dispatcher = ManualConfigSyncDispatcher(
+        repository=FakeRepository(),
+        redis=CursorFailureRedis(),
+        self_monitor=emit,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="configuration sync dispatch failed",
+    ):
+        await dispatcher.dispatch()
+
+    assert emitted == [
+        (
+            None,
+            "OSError: configuration sync dispatch failed",
+            1,
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_manual_job_create_failure_is_safe_and_self_monitored() -> None:
+    class CreateFailureRepository(FakeRepository):
+        async def create_job(self, trigger: str) -> int:
+            raise OSError("sensitive database details")
+
+    emitted: list[tuple[int | None, str, int]] = []
+
+    async def emit(code: int | None, reason: str, level: int) -> None:
+        emitted.append((code, reason, level))
+
+    dispatcher = ManualConfigSyncDispatcher(
+        repository=CreateFailureRepository(),
+        redis=FakeRedis(),
+        self_monitor=emit,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="configuration sync dispatch failed",
+    ) as captured:
+        await dispatcher.dispatch()
+
+    assert "sensitive" not in str(captured.value)
+    assert emitted == [
+        (
+            None,
+            "OSError: configuration sync dispatch failed",
+            1,
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_manual_job_create_closes_committed_job() -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class BlockingRepository(FakeRepository):
+        async def create_job(self, trigger: str) -> int:
+            entered.set()
+            await release.wait()
+            return 81
+
+    repository = BlockingRepository()
+    redis = FakeRedis()
+    dispatcher = ManualConfigSyncDispatcher(
+        repository=repository,
+        redis=redis,
+    )
+    task = asyncio.create_task(dispatcher.dispatch())
+    await asyncio.wait_for(entered.wait(), timeout=1)
+
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert redis.entries == []
+    assert repository.finished == [
+        (
+            81,
+            "failed",
+            "CancelledError: configuration sync dispatch cancelled",
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_manual_dispatch_finishes_inflight_enqueue() -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class BlockingRedis(FakeRedis):
+        async def xadd(
+            self,
+            stream: str,
+            fields: dict[str, str],
+        ) -> str:
+            entered.set()
+            await release.wait()
+            return "82-0"
+
+    repository = FakeRepository()
+    dispatcher = ManualConfigSyncDispatcher(
+        repository=repository,
+        redis=BlockingRedis(),
+    )
+    task = asyncio.create_task(dispatcher.dispatch())
+    await asyncio.wait_for(entered.wait(), timeout=1)
+
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert repository.finished == []

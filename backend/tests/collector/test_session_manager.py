@@ -163,6 +163,33 @@ async def test_login_stores_token_and_subscribes_before_startup_compare() -> Non
 
 
 @pytest.mark.asyncio
+async def test_config_compare_hook_can_snapshot_new_session() -> None:
+    token_store = FakeTokenStore()
+    events: list[str] = []
+    snapshots: list[object] = []
+
+    async def provide_config() -> EmsConnectionConfig:
+        return connection_config()
+
+    async def compare(_trigger: str) -> None:
+        snapshots.append(manager.session_snapshot())
+
+    manager = EmsSessionManager(
+        config_provider=provide_config,
+        client=FakeEmsClient(events=events),
+        token_store=token_store,
+        hooks=SessionHooks(config_compare=compare),
+    )
+
+    await manager.establish_session(recovering_since=None)
+
+    assert len(snapshots) == 1
+    snapshot = snapshots[0]
+    assert snapshot is not None
+    assert snapshot.token == "token-1"
+
+
+@pytest.mark.asyncio
 async def test_reconnect_orders_subscriptions_backfill_then_compare() -> None:
     events: list[str] = []
     reconnect_time = datetime(2026, 7, 24, 0, 0, tzinfo=UTC)
@@ -679,6 +706,65 @@ async def test_northbound_client_uses_v223_envelope_and_token_header() -> None:
         request.headers["token"] == "opaque-token"
         for request in requests[1:]
     )
+
+
+@pytest.mark.asyncio
+async def test_spot_list_retries_and_caches_singular_request_key() -> None:
+    requests: list[httpx.Request] = []
+    responses = iter(
+        [
+            {
+                "error_code": 1,
+                "error_msg": "params error",
+                "data": {},
+            },
+            {
+                "error_code": 0,
+                "error_msg": "ok",
+                "data": {
+                    "resource_count": 0,
+                    "devices": [],
+                },
+            },
+            {
+                "error_code": 0,
+                "error_msg": "ok",
+                "data": {
+                    "resource_count": 0,
+                    "devices": [],
+                },
+            },
+        ]
+    )
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=next(responses))
+
+    client = EmsNorthboundClient(
+        http_client=httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        )
+    )
+
+    await client.get_spot_list(
+        connection_config(),
+        "opaque",
+        ["device-1"],
+    )
+    await client.get_spot_list(
+        connection_config(),
+        "opaque",
+        ["device-2"],
+    )
+    await client.aclose()
+
+    bodies = [json.loads(request.content)["data"] for request in requests]
+    assert bodies == [
+        {"resource_ids": ["device-1"]},
+        {"resource_id": ["device-1"]},
+        {"resource_id": ["device-2"]},
+    ]
 
 
 @pytest.mark.asyncio

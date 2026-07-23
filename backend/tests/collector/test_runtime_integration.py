@@ -54,6 +54,7 @@ class FakeDatabase:
 class FakeRedis:
     def __init__(self) -> None:
         self.values: dict[str, str] = {}
+        self.sets: dict[str, set[str]] = {}
         self.stream: list[dict[str, str]] = []
         self.closed = False
 
@@ -62,6 +63,12 @@ class FakeRedis:
 
     async def set(self, key: str, value: str) -> None:
         self.values[key] = value
+
+    async def setnx(self, key: str, value: str) -> bool:
+        if key in self.values:
+            return False
+        self.values[key] = value
+        return True
 
     async def delete(self, key: str) -> None:
         self.values.pop(key, None)
@@ -72,6 +79,37 @@ class FakeRedis:
         fields: dict[str, str],
     ) -> None:
         self.stream.append(fields)
+
+    async def xrevrange(
+        self,
+        _stream: str,
+        *,
+        max: str,
+        min: str,
+        count: int,
+    ) -> list[tuple[str, dict[str, str]]]:
+        assert (max, min, count) == ("+", "-", 1)
+        return []
+
+    async def xread(
+        self,
+        _streams: dict[str, str],
+        *,
+        count: int,
+        block: int,
+    ) -> list[object]:
+        assert (count, block) == (25, 1_000)
+        await asyncio.Event().wait()
+        return []
+
+    async def sadd(self, key: str, *values: str) -> None:
+        self.sets.setdefault(key, set()).update(values)
+
+    async def srem(self, key: str, *values: str) -> None:
+        self.sets.setdefault(key, set()).difference_update(values)
+
+    async def smembers(self, key: str) -> set[str]:
+        return set(self.sets.get(key, set()))
 
     async def aclose(self) -> None:
         self.closed = True
@@ -140,6 +178,41 @@ async def test_real_collector_runtime_connects_db_redis_and_mock_ems() -> None:
         assert sessions[0].alarm_subscribed is True
         assert redis.stream == [
             {"type": "config_compare", "trigger": "startup"}
+        ]
+        drift_monitor = (
+            collector_app.state.configuration_drift_monitor
+        )
+        assert await drift_monitor.observe_unknown_resource(
+            "unknown-point"
+        )
+        for _ in range(2):
+            assert (
+                await drift_monitor.observe_device_period(
+                    {"device-1"},
+                    {"device-1", "device-2"},
+                )
+                == set()
+            )
+        assert await drift_monitor.observe_device_period(
+            {"device-1"},
+            {"device-1", "device-2"},
+        ) == {"device-2"}
+        assert redis.sets["dcm:devices:data-stale"] == {
+            "device-2"
+        }
+        await drift_monitor.observe_device_period(
+            {"device-1", "device-2"},
+            {"device-1", "device-2"},
+        )
+        assert redis.sets["dcm:devices:data-stale"] == set()
+        assert [
+            item["trigger"]
+            for item in redis.stream
+            if item["type"] == "config_compare"
+        ] == [
+            "startup",
+            "unknown:unknown-point",
+            "missing_devices",
         ]
 
     assert "dcm:ems:active_token" not in redis.values

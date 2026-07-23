@@ -33,6 +33,7 @@ class EmsNorthboundClient:
             timeout=5,
             trust_env=False,
         )
+        self._spot_request_key = "resource_ids"
 
     async def login(self, config: EmsConnectionConfig) -> str:
         data = await self._post(
@@ -88,6 +89,65 @@ class EmsNorthboundClient:
         token: str,
     ) -> None:
         await self._post(config, "/north/logout", {}, token=token)
+
+    async def get_space_list(
+        self,
+        config: EmsConnectionConfig,
+        token: str,
+    ) -> dict[str, Any]:
+        return await self._post(
+            config,
+            "/north/get_space_list",
+            {},
+            token=token,
+        )
+
+    async def get_device_list(
+        self,
+        config: EmsConnectionConfig,
+        token: str,
+    ) -> dict[str, Any]:
+        return await self._post(
+            config,
+            "/north/get_device_list",
+            {},
+            token=token,
+        )
+
+    async def get_spot_list(
+        self,
+        config: EmsConnectionConfig,
+        token: str,
+        device_ids: list[str],
+    ) -> dict[str, Any]:
+        if not 1 <= len(device_ids) <= 50:
+            raise ValueError(
+                "get_spot_list requires 1 to 50 device ids"
+            )
+        preferred = self._spot_request_key
+        try:
+            return await self._post(
+                config,
+                "/north/get_spot_list",
+                {preferred: device_ids},
+                token=token,
+            )
+        except EmsProtocolError as exc:
+            if exc.code != 1:
+                raise
+        alternate = (
+            "resource_id"
+            if preferred == "resource_ids"
+            else "resource_ids"
+        )
+        result = await self._post(
+            config,
+            "/north/get_spot_list",
+            {alternate: device_ids},
+            token=token,
+        )
+        self._spot_request_key = alternate
+        return result
 
     async def aclose(self) -> None:
         await self._http.aclose()

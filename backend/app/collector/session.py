@@ -45,6 +45,12 @@ class EmsConnectionConfig:
             raise ValueError("empty EMS password")
 
 
+@dataclass(frozen=True, slots=True)
+class EmsSessionSnapshot:
+    config: EmsConnectionConfig
+    token: str
+
+
 class SessionState(str, Enum):
     STOPPED = "stopped"
     CONNECTING = "connecting"
@@ -175,6 +181,18 @@ class EmsSessionManager:
     @property
     def token(self) -> str | None:
         return self._token
+
+    def session_snapshot(self) -> EmsSessionSnapshot | None:
+        config = self._config
+        token = self._token
+        if (
+            self.state
+            not in {SessionState.CONNECTING, SessionState.CONNECTED}
+            or config is None
+            or token is None
+        ):
+            return None
+        return EmsSessionSnapshot(config=config, token=token)
 
     @property
     def is_running(self) -> bool:

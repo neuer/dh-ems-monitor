@@ -10,6 +10,14 @@ from redis.asyncio import Redis
 
 from app.collector.client import EmsNorthboundClient
 from app.collector.config import DatabaseEmsConfigProvider
+from app.collector.config_sync import (
+    ConfigurationDriftMonitor,
+    ConfigSyncCommandConsumer,
+    ConfigSyncRuntime,
+    ConfigSyncService,
+    DatabaseConfigSyncRepository,
+    build_configuration_drift_monitor,
+)
 from app.collector.hooks import RedisSessionHooks
 from app.collector.session import EmsSessionManager
 from app.collector.token_store import RedisTokenStore
@@ -29,6 +37,15 @@ class SessionManagerLifecycle(Protocol):
     async def stop(self) -> None: ...
 
 
+class ConfigSyncLifecycle(Protocol):
+    @property
+    def is_running(self) -> bool: ...
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+
 def create_collector_app(
     settings: Settings | None = None,
     *,
@@ -36,6 +53,10 @@ def create_collector_app(
     database: Database | None = None,
     redis_client: Any | None = None,
     ems_client: EmsNorthboundClient | None = None,
+    config_sync_runtime: ConfigSyncLifecycle | None = None,
+    configuration_drift_monitor: (
+        ConfigurationDriftMonitor | None
+    ) = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     resolved_database = database or Database(resolved_settings)
@@ -45,6 +66,8 @@ def create_collector_app(
         active_manager = manager
         redis = redis_client
         active_ems_client = ems_client
+        active_config_sync_runtime = config_sync_runtime
+        active_drift_monitor = configuration_drift_monitor
         if active_manager is None:
             if redis is None:
                 redis = Redis.from_url(
@@ -54,6 +77,7 @@ def create_collector_app(
                 )
             if active_ems_client is None:
                 active_ems_client = EmsNorthboundClient()
+            session_hooks = RedisSessionHooks(redis)
             active_manager = EmsSessionManager(
                 config_provider=DatabaseEmsConfigProvider(
                     database=resolved_database,
@@ -61,10 +85,46 @@ def create_collector_app(
                 ),
                 client=active_ems_client,
                 token_store=RedisTokenStore(redis),
-                hooks=RedisSessionHooks(redis).as_hooks(),
+                hooks=session_hooks.as_hooks(),
             )
+            sync_repository = DatabaseConfigSyncRepository(
+                resolved_database
+            )
+            sync_service = ConfigSyncService(
+                session_manager=active_manager,
+                client=active_ems_client,
+                repository=sync_repository,
+                self_monitor=session_hooks.self_monitor,
+            )
+            active_config_sync_runtime = ConfigSyncRuntime(
+                service=sync_service,
+                consumer=ConfigSyncCommandConsumer(
+                    redis=redis,
+                    service=sync_service,
+                ),
+            )
+            if active_drift_monitor is None:
+                active_drift_monitor = (
+                    await build_configuration_drift_monitor(
+                        redis=redis,
+                        trigger_compare=(
+                            session_hooks.config_compare
+                        ),
+                    )
+                )
         app.state.session_manager = active_manager
-        await active_manager.start()
+        app.state.config_sync_runtime = active_config_sync_runtime
+        app.state.configuration_drift_monitor = (
+            active_drift_monitor
+        )
+        if active_config_sync_runtime is not None:
+            await active_config_sync_runtime.start()
+        try:
+            await active_manager.start()
+        except Exception:
+            if active_config_sync_runtime is not None:
+                await active_config_sync_runtime.stop()
+            raise
         try:
             yield
         finally:
@@ -72,14 +132,18 @@ def create_collector_app(
                 await active_manager.stop()
             finally:
                 try:
-                    if active_ems_client is not None:
-                        await active_ems_client.aclose()
+                    if active_config_sync_runtime is not None:
+                        await active_config_sync_runtime.stop()
                 finally:
                     try:
-                        if redis is not None:
-                            await redis.aclose()
+                        if active_ems_client is not None:
+                            await active_ems_client.aclose()
                     finally:
-                        await resolved_database.dispose()
+                        try:
+                            if redis is not None:
+                                await redis.aclose()
+                        finally:
+                            await resolved_database.dispose()
 
     app = FastAPI(
         title="动环监控平台采集服务",
@@ -96,9 +160,13 @@ def create_collector_app(
     )
     async def healthz() -> dict[str, str] | JSONResponse:
         active_manager = app.state.session_manager
+        sync_runtime = app.state.config_sync_runtime
         state = active_manager.state
         state_value = getattr(state, "value", str(state))
-        if not active_manager.is_running:
+        if not active_manager.is_running or (
+            sync_runtime is not None
+            and not sync_runtime.is_running
+        ):
             return JSONResponse(
                 status_code=503,
                 content={

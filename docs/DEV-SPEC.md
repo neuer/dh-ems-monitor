@@ -87,6 +87,7 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 - disconnect 有效期内 `/north/*` 返回 HTTP 503 且停止推送，`/mock/*` 与 health 仍可用于观察 / reset；token_expire 立即让全部活动 token 以 error_code=2 失效；latency 对每个 `/north/*` 响应和每次推送请求分别延迟。token 失效 / 重登时，未 ACK 告警脱离旧 Session 并按 guid + msg_type 有界保留，待新告警订阅会话重发；reset 才显式丢弃。
 - drop_recovery 同时吞掉规则判定与 flap 产生的 msg_type=1。schema_variant 显式设置后，推送仅使用所选 page / alarms 键，get_spot_list 仅接受所选请求键；reset 后输出恢复 page_size / alarms，并恢复 T1-02 基线的 resource_id / resource_ids 双键容错。
 - reset 清空所有注入、计划、未 ACK 推送与规则判定状态，但保留仍有效的登录会话，便于 e2e 用同一会话隔离场景；已由 token_expire 失效的会话不会复活。
+- Sprint 1 自测固定运行 `make mock-selftest`：通过应用 lifespan 启动后台推送循环，输出单行 JSON，`ok=true` 才通过；报告必须同时包含心跳 106→2、互踢 code 2、三类 offline_value 拒绝、三类 schema key 变体、3 台设备两页数据、直接告警推送、11 条控制指令，以及 reset 后旧 token 仍失效与两种测点请求键恢复兼容。
 
 ## 8. Mock 数据字典（生成模板，与 `docs/design_handoff_dcim_monitoring/` 同一业务世界）
 

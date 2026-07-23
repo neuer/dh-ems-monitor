@@ -5,7 +5,7 @@ VENV ?= $(CURDIR)/.venv
 UV_CACHE_DIR ?= $(CURDIR)/tmp/uv-cache
 NPM_CONFIG_CACHE ?= $(CURDIR)/tmp/npm-cache
 
-.PHONY: dev backend-sync backend-test frontend-install frontend-build test ci
+.PHONY: dev backend-sync backend-test mock-selftest frontend-install frontend-build test ci
 
 .env: .env.example
 	cp .env.example .env
@@ -27,6 +27,9 @@ backend-test: backend-sync
 		mock-ems/tests \
 		-q \
 		-W error
+
+mock-selftest: backend-sync
+	PYTHONPATH=mock-ems $(VENV)/bin/python -m mock_ems.selftest
 
 frontend-install:
 	npm_config_cache=$(NPM_CONFIG_CACHE) npm ci --prefix frontend \

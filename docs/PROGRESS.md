@@ -4,11 +4,17 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T1_05`
-- 原因：T1-04 开发、并发复审与最终容器验收完成，下一项必须为 T1-05
-- 最近完成：T1-04 Mock EMS 故障注入控制面（commit 为包含本文件的提交）
+- 状态：`READY_FOR_T2_01`
+- 原因：Sprint 1 全部任务与 DoD 已完成，下一项必须为 T2-01
+- 最近完成：T1-05 Mock 自测与 Sprint 1 DoD（commit 为包含本文件的提交）
 - 当前任务：无
 - `IN_PROGRESS`：无
+- T1-05 开始时间：2026-07-24T02:30:11+08:00；基线提交：`3a58875`
+- T1-05 RED：新增自测 pytest 先因 `mock_ems.selftest` 不存在而 collection 失败；Makefile 入口先红；独立审查回归继续证明直接调用 push_once 可绕过应用 lifespan，且 reset 语义缺少旧 token 与双请求键验证
+- T1-05 GREEN：自测 pytest 5/5、Mock pytest 69/69；`make mock-selftest` 输出 `ok=true`，覆盖心跳 106→2、互踢、三类补数拒绝、schema 变体、3 台设备两页数据、直接告警与全部 11 控制
+- T1-05 运行链路：自测通过 FastAPI lifespan 启动真实后台 `_push_loop`，注入可观测 ACK 接收端并等待数据与告警事件；不直接调用 push_once；reset 后验证旧 token code 2，resource_ids / resource_id 均恢复 code 0
+- T1-05 容器：最终 `dcm-mock-ems` 镜像内自测 `ok=true`、`pip check` 无破损；重建 mock-ems 后宿主 `:29000/healthz` 返回 200，开发 Compose 7 服务持续运行
+- T1-05 复审：独立审查提出的后台运行链路与 reset 语义假绿风险均先以测试复现后关闭；终审 Critical / Important / Minor = 0 / 0 / 0
 - T1-04 开始时间：2026-07-24T01:56:56+08:00；基线提交：`c677c75`
 - T1-04 RED：新增控制面 pytest 先因 `create_app(control_clock=...)` 不存在而 19 项失败；容量回归复现超过上限后零进展；复审并发回归继续复现 latency 窗口 token_expire / 同账号重登 / reset 仍发旧批次，以及 data+alarm 同订阅 reset 后 alarm pending KeyError
 - T1-04 GREEN：控制面目标 pytest 35/35、Mock pytest 64/64；`make ci` → Python 71/71（backend 7 + mock-ems 64）+ frontend build + ruff + 24 项规格回归全绿
@@ -63,7 +69,7 @@
 
 ## 最近验证（2026-07-24）
 
-- `make ci` → Python pytest 71/71（backend 7 + mock-ems 64）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
+- `make ci` → Python pytest 76/76（backend 7 + mock-ems 69）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
 - `docker compose ... ps` → api / collector / worker / mock-ems / frontend / redis / timescaledb 共 7 服务运行；API、collector、frontend HTTP 200；Redis PONG。
 - Mock EMS 真实容器 HTTP → 登录、空间 / 设备 / 测点配置、实时值与 5min 历史值链路通过；镜像 `pip check` 通过。
 - `timescale/timescaledb:2.17.2-pg16` → 20 张业务表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式运行阶段日志无 ERROR / FATAL / PANIC。
@@ -74,7 +80,7 @@
 | Sprint | 状态 | 最后任务 | 验证 |
 |---|---|---|---|
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
-| Sprint 1 | IN_PROGRESS | T1-04 | 控制面 pytest 35/35；11 命令真实 HTTP、并发竞态、有界计划、state / reset 与最终容器通过 |
+| Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
 | Sprint 2 | NOT_STARTED | — | — |
 | Sprint 3 | NOT_STARTED | — | — |
 | Sprint 4 | NOT_STARTED | — | — |

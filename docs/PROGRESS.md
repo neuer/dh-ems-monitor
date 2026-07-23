@@ -4,11 +4,14 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_SPRINT_0`
-- 原因：无静态阻塞；启动时仍需 `scripts/preflight.py` 复核动态环境
-- 最近完成：UI handoff 登记，并把 mobile / bigscreen 纳入一期保真与 A14 门禁（以包含本文件的当前 HEAD 为准；原始规格包基线 `38a18f7`）
+- 状态：`READY_FOR_T0_02`
+- 原因：T0-01 已达到任务 DoD，等待从干净提交继续下一个任务
+- 最近完成：T0-01 Monorepo 结构（commit 为包含本文件的提交）
 - 当前任务：无
 - `IN_PROGRESS`：无
+- T0-01 开始时间：2026-07-23T23:43:35+08:00；基线提交：`a7d72eb`
+- T0-01 RED：`python3 -m unittest tests.spec.test_t0_01_scaffold -v` → 3 项预期失败（目录、工具文件、依赖锁均缺失）
+- T0-01 GREEN（Python 3.12.12）：`make test` → 18 项通过；`make ci` → ruff + 18 项规格回归 + OpenAPI / Compose / diff check 通过
 
 ## 规格收口
 
@@ -33,7 +36,7 @@
 
 | Sprint | 状态 | 最后任务 | 验证 |
 |---|---|---|---|
-| Sprint 0 | NOT_STARTED | — | — |
+| Sprint 0 | IN_PROGRESS | T0-01 | `make test` 18/18；`make ci` PASS |
 | Sprint 1 | NOT_STARTED | — | — |
 | Sprint 2 | NOT_STARTED | — | — |
 | Sprint 3 | NOT_STARTED | — | — |

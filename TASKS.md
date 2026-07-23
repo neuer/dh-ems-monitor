@@ -12,7 +12,7 @@
 
 ## Sprint 0 · 脚手架（0.5 周）
 
-- [ ] T0-01 Monorepo 结构：`backend/`（collector+worker+api 同包不同入口）、`frontend/`、`mock-ems/`、`deploy/`、`docs/`、`tests/e2e/`；`.gitignore`、`.editorconfig`、`Makefile`（dev / ci / test）；后端同时提交声明文件与精确版本 `requirements.lock`
+- [x] T0-01 Monorepo 结构：`backend/`（collector+worker+api 同包不同入口）、`frontend/`、`mock-ems/`、`deploy/`、`docs/`、`tests/e2e/`；`.gitignore`、`.editorconfig`、`Makefile`（dev / ci / test）；后端同时提交声明文件与精确版本 `requirements.lock`
 - [ ] T0-02 开发编排：`deploy/docker-compose.dev.yml` 与 `.env.example` **已随包提供**（端口拓扑见 DEV-SPEC §1/§3），本任务为补齐 backend / mock-ems 的 Dockerfile 使编排可起，并校验三方约定值（mock 地址 / recv_host:port）贯通
 - [ ] T0-03 backend 骨架：FastAPI 应用工厂、pydantic-settings 配置、结构化 JSON 日志（loguru 或 std logging+json）、`/healthz`、SQLAlchemy 2.0 async + asyncpg 会话管理
 - [ ] T0-04 CI：`make ci` 跑通；GitHub Actions 或本地脚本均可；前端提交并在 CI 使用 `package-lock.json` + `npm ci`，禁止无人值守流程动态漂移依赖

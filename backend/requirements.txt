@@ -1,0 +1,20 @@
+# Runtime
+fastapi~=0.115
+uvicorn[standard]
+sqlalchemy[asyncio]~=2.0
+asyncpg
+redis~=5.0
+httpx
+pydantic-settings~=2.0
+ldap3
+cryptography
+openpyxl
+loguru
+apscheduler~=3.10
+websockets
+
+# Test and quality gates
+pytest
+pytest-asyncio
+ruff
+

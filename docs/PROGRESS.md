@@ -4,11 +4,20 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T2_05`
-- 原因：T2-04 已完成代码、TDD、独立终审、全仓 CI、迁移与真实 Compose 验收，下一步从 T2-05 开始
-- 最近完成：T2-04 worker 实时数据消费（commit 为包含本文件的提交）
-- 当前任务：T2-05
-- `READY_FOR_T2_05`：T2-05
+- 状态：`READY_FOR_T2_06`
+- 原因：T2-05 已完成代码、TDD、独立终审、全仓 CI、迁移与真实 Compose 生命周期验收，下一步从 T2-06 开始
+- 最近完成：T2-05 worker 告警状态机（commit 为包含本文件的提交）
+- 当前任务：T2-06
+- `READY_FOR_T2_06`：T2-06
+- T2-05 开始时间：2026-07-24T05:34:04+08:00；基线提交：`4cfac39`
+- T2-05 完成时间：2026-07-24T06:01:35+08:00
+- T2-05 RED：先以失败回归覆盖四类报文解析、严格生命周期时钟、乱序骨架、原文流水、事务 outbox、Redis 原子提交、持久游标、坏项隔离、租约与双 consumer 失败传播；独立审查继续复现 ACK 前后校验分裂造成缺 level 报文“成功 ACK 后丢原文”，以及 `masked=[]` 触发 TypeError 后无限重试卡住告警 Stream
+- T2-05 GREEN：collector / worker 共用同一 payload parser，入口在 ACK 前完整校验且 worker 防御复核；定向 worker + ingress pytest 108/108；最终 `make ci` → Python 250/250（backend + mock-ems）+ frontend production build + ruff + 24 项规格回归、Compose config 与 diff check 全绿
+- T2-05 状态机：guid 单行 upsert，产生 / 恢复 / EMS 受理 / EMS 确认按 event / recover / accept / confirm 各自严格时间前进；恢复先到写 `occurred=false` 且 `recover_source=ems`，unknown accept / confirm 仅首写，产生补齐不回退已到生命周期；旧报文保留原文但不发事件
+- T2-05 恢复与事件：业务写、`alarm_msg_log` 原文及按 Stream ID 的精确 `alarm_ingest_outbox` 同事务；Redis Lua 在独立租约内发布 alarm / update、写轻量内部事件、推进游标并 XDEL，响应丢失后按持久游标清 outbox；骨架完全不发布 WS / 内部事件
+- T2-05 真实验收：恢复→unknown 受理/确认→产生→旧恢复→新受理/确认乱序序列得到 1 条 alarm + 2 条 update，旧恢复零事件；原始 `resource_ids` 别名逐字留存，重复产生仅 1 条流水；outbox 同 ID 精确重放且 ACK 后归零；无效 level / `masked=[]` 均返回 code 1 且 Stream / 流水不增长
+- T2-05 容器：迁移 `002_alarm_ingest_outbox.sql` 重复应用安全；最终 worker / collector 镜像与容器 SHA 分别 `41069295fcb2...` / `6013afa7c4cc...`，两镜像 `pip check` 无破损；alarm Stream / outbox / 测试 guid 残留均为 0，7 服务持续运行
+- T2-05 复审：独立终审 Critical / Important / Minor = 0 / 0 / 0；真实 TimescaleDB 回滚事务再次验证乱序、unknown 首写、发生补齐和旧发生拒绝，回滚后残留 0；一期源码仍未实现或调用 EMS 写接口
 - T2-04 开始时间：2026-07-24T04:43:47+08:00；基线提交：`f0b4827`
 - T2-04 完成时间：2026-07-24T05:32:05+08:00
 - T2-04 RED：先以失败回归覆盖报文解析、批量落库、有限值 / filter、状态乱序、Redis 原子提交、WS 契约、持久游标、坏项隔离与依赖退避；终审继续复现 DB→Redis 状态事件丢失窗、phantom point、4 MiB 批量驻留、入口积压、混合新旧点泄漏、缓存软删除增长、未来时间毒化、双 worker、同批重复与 Redis cjson 空数组破约
@@ -106,10 +115,10 @@
 
 ## 最近验证（2026-07-24）
 
-- `make ci` → Python pytest 218/218（backend + mock-ems）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
+- `make ci` → Python pytest 250/250（backend + mock-ems）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
 - `docker compose ... ps` → api / collector / worker / mock-ems / frontend / redis / timescaledb 共 7 服务运行；API、collector、frontend HTTP 200；Redis PONG。
 - Mock EMS 真实容器 HTTP → 登录、空间 / 设备 / 测点配置、实时值与 5min 历史值链路通过；镜像 `pip check` 通过。
-- `timescale/timescaledb:2.17.2-pg16` → 21 张业务表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式运行阶段日志无 ERROR / FATAL / PANIC。
+- `timescale/timescaledb:2.17.2-pg16` → 22 张业务表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式运行阶段日志无 ERROR / FATAL / PANIC。
 - Node 20.20.2 / npm 10.8.2 容器内执行 `npm run build` → Vite 5.4.21 production build PASS。
 
 ## Sprint 断点
@@ -118,7 +127,7 @@
 |---|---|---|---|
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
-| Sprint 2 | IN_PROGRESS | T2-04 | 实时 worker / ingress 76/76；DB outbox、单实例租约、容量 / 时间边界、Redis 7 WS 契约与终审通过 |
+| Sprint 2 | IN_PROGRESS | T2-05 | 告警 worker / ingress 108/108；乱序生命周期、原文流水、DB outbox、单实例租约、ACK 前统一校验、Redis 7 事件契约与终审通过 |
 | Sprint 3 | NOT_STARTED | — | — |
 | Sprint 4 | NOT_STARTED | — | — |
 | Sprint 5 | NOT_STARTED | — | — |

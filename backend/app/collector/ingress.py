@@ -16,6 +16,8 @@ from urllib.parse import quote, urlsplit
 
 from sqlalchemy import text
 
+from app.schemas.ems_alarm import parse_alarm_payload
+
 LOGGER = logging.getLogger(__name__)
 MAX_FUTURE_SKEW_S = 300
 
@@ -411,6 +413,7 @@ class EmsPushIngress:
         items = _normalize_alarm_push(
             payload,
             expected_version=policy.expected_version,
+            now=self._wall_clock(),
         )
         queue_items = tuple(
             (
@@ -803,6 +806,7 @@ def _normalize_alarm_push(
     payload: object,
     *,
     expected_version: str,
+    now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     if not isinstance(payload, Mapping):
         raise ValueError("invalid EMS alarm push")
@@ -857,6 +861,7 @@ def _normalize_alarm_push(
             name=lifecycle[1],
             allow_unknown=msg_type in {2, 3},
         )
+        current = now or datetime.now(UTC)
         normalized_item = {
             **dict(item),
             "guid": guid,
@@ -866,8 +871,13 @@ def _normalize_alarm_push(
                 **dict(section),
                 lifecycle[1]: timestamp,
             },
+            "_raw_payload": dict(item),
         }
         normalized_item.pop("resource_ids", None)
+        parse_alarm_payload(
+            normalized_item,
+            now=current,
+        )
         normalized.append(normalized_item)
     return normalized
 

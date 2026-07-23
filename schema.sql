@@ -180,6 +180,17 @@ SELECT create_hypertable('alarm_msg_log', 'received_at', chunk_time_interval => 
 CREATE INDEX idx_aml_guid ON alarm_msg_log(guid, received_at DESC);
 SELECT add_retention_policy('alarm_msg_log', INTERVAL '90 days');
 
+-- 告警业务事务已提交、Redis 生命周期事件尚未原子提交时的重放结果。
+CREATE TABLE alarm_ingest_outbox (
+  source_id   text PRIMARY KEY,
+  source_ms   bigint NOT NULL,
+  source_seq  bigint NOT NULL,
+  result      jsonb NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_alarm_ingest_outbox_cursor
+  ON alarm_ingest_outbox(source_ms, source_seq);
+
 -- =====================================================================
 -- 4. 通知与降噪配置
 -- =====================================================================

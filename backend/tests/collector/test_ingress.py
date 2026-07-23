@@ -537,6 +537,110 @@ async def test_alarm_push_normalizes_aliases_before_enqueue() -> None:
     queued = json.loads(fields["payload"])
     assert queued["resource_id"] == "point-1"
     assert queued["guid"] == "alarm-1"
+    assert queued["_raw_payload"]["resource_ids"] == ["point-1"]
+    assert "resource_id" not in queued["_raw_payload"]
+
+
+@pytest.mark.asyncio
+async def test_future_alarm_lifecycle_is_rejected_before_enqueue() -> None:
+    redis = FakeRedis()
+    ingress = EmsPushIngress(
+        redis=redis,
+        policy_provider=policy,
+        wall_clock=lambda: datetime.fromtimestamp(100, UTC),
+    )
+
+    with pytest.raises(ValueError, match="future"):
+        await ingress.receive_alarm(
+            {
+                "version": "20170714124155",
+                "data": {
+                    "alarms": [
+                        {
+                            "guid": "future-alarm",
+                            "resource_id": "point-1",
+                            "msg_type": 1,
+                            "event_recover": {
+                                "recover_time": 401,
+                            },
+                        }
+                    ]
+                },
+            },
+            peer_ip="172.20.0.3",
+            token=None,
+        )
+
+    assert redis.entries == []
+
+
+@pytest.mark.asyncio
+async def test_alarm_rejected_by_worker_contract_is_not_acked_or_enqueued() -> None:
+    redis = FakeRedis()
+    ingress = EmsPushIngress(
+        redis=redis,
+        policy_provider=policy,
+        wall_clock=lambda: datetime.fromtimestamp(100, UTC),
+    )
+
+    with pytest.raises(ValueError, match="event_level"):
+        await ingress.receive_alarm(
+            {
+                "version": "20170714124155",
+                "data": {
+                    "alarms": [
+                        {
+                            "guid": "invalid-occurrence",
+                            "resource_id": "point-1",
+                            "msg_type": 0,
+                            "event_alarm": {
+                                "event_time": 100,
+                                "content": "缺少告警等级",
+                            },
+                        }
+                    ]
+                },
+            },
+            peer_ip="172.20.0.3",
+            token=None,
+        )
+
+    assert redis.entries == []
+
+
+@pytest.mark.asyncio
+async def test_unhashable_alarm_field_cannot_block_worker_after_ack() -> None:
+    redis = FakeRedis()
+    ingress = EmsPushIngress(
+        redis=redis,
+        policy_provider=policy,
+        wall_clock=lambda: datetime.fromtimestamp(100, UTC),
+    )
+
+    with pytest.raises(ValueError, match="masked"):
+        await ingress.receive_alarm(
+            {
+                "version": "20170714124155",
+                "data": {
+                    "alarms": [
+                        {
+                            "guid": "invalid-masked",
+                            "resource_id": "point-1",
+                            "msg_type": 0,
+                            "masked": [],
+                            "event_alarm": {
+                                "event_time": 100,
+                                "event_level": "1",
+                            },
+                        }
+                    ]
+                },
+            },
+            peer_ip="172.20.0.3",
+            token=None,
+        )
+
+    assert redis.entries == []
 
 
 @pytest.mark.asyncio
@@ -1491,10 +1595,11 @@ async def test_data_period_page_and_alarm_lifecycle_are_idempotent() -> None:
                 {
                     "guid": "alarm-3",
                     "resource_id": "point-1",
-                    "msg_type": 0,
-                    "event_alarm": {
-                        "event_time": 1_721_865_600,
-                    },
+                        "msg_type": 0,
+                        "event_alarm": {
+                            "event_time": 1_721_865_600,
+                            "event_level": "1",
+                        },
                 }
             ]
         },
@@ -1671,10 +1776,11 @@ async def test_alarm_batch_uses_one_atomic_redis_round_trip() -> None:
                     {
                         "guid": f"alarm-{index}",
                         "resource_id": "point-1",
-                        "msg_type": 0,
-                        "event_alarm": {
-                            "event_time": 1_721_865_600 + index,
-                        },
+                            "msg_type": 0,
+                            "event_alarm": {
+                                "event_time": 1_721_865_600 + index,
+                                "event_level": "1",
+                            },
                     }
                     for index in range(2)
                 ]
@@ -1701,6 +1807,7 @@ async def test_duplicate_alarm_items_in_one_batch_enqueue_once() -> None:
         "msg_type": 0,
         "event_alarm": {
             "event_time": 1_721_865_600,
+            "event_level": "1",
         },
     }
 
@@ -1754,10 +1861,11 @@ async def test_alarm_known_resource_refresh_cannot_delay_ack() -> None:
                         {
                             "guid": "alarm-fast",
                             "resource_id": "point-1",
-                            "msg_type": 0,
-                            "event_alarm": {
-                                "event_time": 1_721_865_600,
-                            },
+                                "msg_type": 0,
+                                "event_alarm": {
+                                    "event_time": 1_721_865_600,
+                                    "event_level": "1",
+                                },
                         }
                     ]
                 },

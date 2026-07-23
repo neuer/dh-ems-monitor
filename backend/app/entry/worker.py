@@ -10,6 +10,10 @@ from redis.asyncio import Redis
 from app.core.config import Settings, get_settings
 from app.core.database import Database
 from app.core.logging import configure_logging
+from app.worker.alarm_consumer import (
+    AlarmStreamConsumer,
+    DatabaseAlarmRepository,
+)
 from app.worker.data_consumer import (
     DataStreamConsumer,
     DatabaseRealtimeRepository,
@@ -22,6 +26,67 @@ class ConsumerLifecycle(Protocol):
     async def stop(self) -> None: ...
 
     async def wait(self) -> None: ...
+
+
+class WorkerConsumerGroup:
+    def __init__(
+        self,
+        consumers: tuple[ConsumerLifecycle, ...],
+    ) -> None:
+        if not consumers:
+            raise ValueError("worker consumer group cannot be empty")
+        self._consumers = consumers
+        self._started: list[ConsumerLifecycle] = []
+
+    async def start(self) -> None:
+        if self._started:
+            raise RuntimeError("worker consumer group is already running")
+        try:
+            for consumer in self._consumers:
+                await consumer.start()
+                self._started.append(consumer)
+        except BaseException:
+            await self.stop()
+            raise
+
+    async def stop(self) -> None:
+        started = tuple(reversed(self._started))
+        self._started.clear()
+        for consumer in started:
+            try:
+                await consumer.stop()
+            except Exception as exc:
+                logger.warning(
+                    "worker consumer stop failed: {}",
+                    type(exc).__name__,
+                )
+
+    async def wait(self) -> None:
+        if len(self._started) != len(self._consumers):
+            raise RuntimeError("worker consumer group is not running")
+        tasks = {
+            asyncio.create_task(
+                consumer.wait(),
+                name=f"worker-group-wait-{index}",
+            )
+            for index, consumer in enumerate(self._consumers)
+        }
+        try:
+            done, pending = await asyncio.wait(
+                tasks,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            for task in done:
+                await task
+            raise RuntimeError("worker consumer stopped unexpectedly")
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def wait_for_worker_exit(
@@ -87,12 +152,24 @@ async def run_worker(
             encoding="utf-8",
             decode_responses=True,
         )
-    active_consumer = consumer or DataStreamConsumer(
-        redis=redis,
-        repository=DatabaseRealtimeRepository(
-            database=active_database,
-        ),
-    )
+    active_consumer = consumer
+    if active_consumer is None:
+        active_consumer = WorkerConsumerGroup(
+            (
+                DataStreamConsumer(
+                    redis=redis,
+                    repository=DatabaseRealtimeRepository(
+                        database=active_database,
+                    ),
+                ),
+                AlarmStreamConsumer(
+                    redis=redis,
+                    repository=DatabaseAlarmRepository(
+                        database=active_database,
+                    ),
+                ),
+            )
+        )
     active_shutdown = shutdown_event or asyncio.Event()
     loop = asyncio.get_running_loop()
     registered_signals = install_shutdown_handlers(

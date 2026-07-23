@@ -15,8 +15,9 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 
+from mock_ems.control import FaultState, SchemaVariant
 from mock_ems.protocol import PROTOCOL_VERSION, ProtocolError, response
 from mock_ems.push import Delivery, PushCoordinator
 from mock_ems.sessions import Session, SessionStore
@@ -143,11 +144,17 @@ class MockEmsService:
         topology: Topology,
         telemetry_clock: Callable[[], float],
         session_clock: Callable[[], float],
+        control_clock: Callable[[], float],
         token_factory: Callable[[], str] | None,
     ) -> None:
         self.config = config
         self.topology = topology
         self.telemetry_clock = telemetry_clock
+        self.control = FaultState(
+            topology=topology,
+            clock=control_clock,
+            max_queued_alarms=config.push_max_pending_alarms,
+        )
         self.sessions = SessionStore(
             clock=session_clock,
             token_factory=token_factory,
@@ -159,6 +166,7 @@ class MockEmsService:
             version=config.version,
             page_devices=config.push_page_devices,
             max_pending_alarms=config.push_max_pending_alarms,
+            faults=self.control,
         )
         self.offline_value_lock = asyncio.Lock()
         self.offline_value_delay_s = 0.0
@@ -275,12 +283,14 @@ class MockEmsService:
         data: dict[str, Any],
         _session: Session,
     ) -> dict[str, Any]:
-        if set(data) == {"resource_ids"}:
-            device_ids = _string_list(data["resource_ids"])
-        elif set(data) == {"resource_id"}:
-            device_ids = _string_list(data["resource_id"])
-        else:
+        request_key = self.control.schema_variant.spot_req_key
+        accepted_keys = {request_key}
+        if not self.control.schema_variant_strict:
+            accepted_keys = {"resource_ids", "resource_id"}
+        if len(data) != 1 or next(iter(data)) not in accepted_keys:
             raise ProtocolError(1)
+        active_key = next(iter(data))
+        device_ids = _string_list(data[active_key])
         self._require_known(device_ids, self._devices)
         devices = [
             {
@@ -336,7 +346,12 @@ class MockEmsService:
         timestamp = int(self.telemetry_clock())
         return {
             "points": [
-                _realtime_payload(point, timestamp) for point in points
+                _realtime_payload(
+                    point,
+                    timestamp,
+                    self.control.value_for(point, timestamp),
+                )
+                for point in points
             ]
         }
 
@@ -374,7 +389,10 @@ class MockEmsService:
                     "data_list": [
                         {
                             "value": _value_string(
-                                self._points[point_id].value_at(timestamp)
+                                self.control.value_for(
+                                    self._points[point_id],
+                                    timestamp,
+                                )
                             ),
                             "time": str(timestamp),
                         }
@@ -432,6 +450,7 @@ def create_app(
     topology: Topology | None = None,
     telemetry_clock: Callable[[], float] = time.time,
     session_clock: Callable[[], float] = time.monotonic,
+    control_clock: Callable[[], float] = time.monotonic,
     token_factory: Callable[[], str] | None = None,
     push_delivery: Delivery | None = None,
 ) -> FastAPI:
@@ -442,6 +461,7 @@ def create_app(
         topology=active_topology,
         telemetry_clock=telemetry_clock,
         session_clock=session_clock,
+        control_clock=control_clock,
         token_factory=token_factory,
     )
 
@@ -541,6 +561,54 @@ def create_app(
     async def offline_alarm(request: Request) -> dict[str, Any]:
         return await _dispatch(request, service, service.offline_alarm)
 
+    @app.get("/mock/state")
+    async def mock_state() -> dict[str, object]:
+        return service.control.state()
+
+    @app.post("/mock/set_value")
+    async def mock_set_value(request: Request) -> dict[str, bool]:
+        return await _control_dispatch(request, service, "set_value")
+
+    @app.post("/mock/trigger_alarm")
+    async def mock_trigger_alarm(request: Request) -> dict[str, bool]:
+        return await _control_dispatch(request, service, "trigger_alarm")
+
+    @app.post("/mock/flap")
+    async def mock_flap(request: Request) -> dict[str, bool]:
+        return await _control_dispatch(request, service, "flap")
+
+    @app.post("/mock/storm")
+    async def mock_storm(request: Request) -> dict[str, bool]:
+        return await _control_dispatch(request, service, "storm")
+
+    @app.post("/mock/device_offline")
+    async def mock_device_offline(request: Request) -> dict[str, bool]:
+        return await _control_dispatch(request, service, "device_offline")
+
+    @app.post("/mock/disconnect")
+    async def mock_disconnect(request: Request) -> dict[str, bool]:
+        return await _control_dispatch(request, service, "disconnect")
+
+    @app.post("/mock/drop_recovery")
+    async def mock_drop_recovery(request: Request) -> dict[str, bool]:
+        return await _control_dispatch(request, service, "drop_recovery")
+
+    @app.post("/mock/token_expire")
+    async def mock_token_expire(request: Request) -> dict[str, bool]:
+        return await _control_dispatch(request, service, "token_expire")
+
+    @app.post("/mock/latency")
+    async def mock_latency(request: Request) -> dict[str, bool]:
+        return await _control_dispatch(request, service, "latency")
+
+    @app.post("/mock/schema_variant")
+    async def mock_schema_variant(request: Request) -> dict[str, bool]:
+        return await _control_dispatch(request, service, "schema_variant")
+
+    @app.post("/mock/reset")
+    async def mock_reset(request: Request) -> dict[str, bool]:
+        return await _control_dispatch(request, service, "reset")
+
     return app
 
 
@@ -555,6 +623,18 @@ async def _dispatch(
     auth: bool = True,
     heartbeat: bool = False,
 ) -> dict[str, Any]:
+    if service.control.disconnected:
+        raise HTTPException(
+            status_code=503,
+            detail="Mock EMS is disconnected",
+        )
+    if service.control.latency_ms:
+        await asyncio.sleep(service.control.latency_ms / 1_000)
+    if service.control.disconnected:
+        raise HTTPException(
+            status_code=503,
+            detail="Mock EMS is disconnected",
+        )
     try:
         data = await service.parse_envelope(request)
         if auth:
@@ -572,6 +652,188 @@ async def _dispatch(
     except Exception:
         LOGGER.exception("unhandled Mock EMS request")
         return response(5)
+
+
+async def _control_dispatch(
+    request: Request,
+    service: MockEmsService,
+    command: str,
+) -> dict[str, bool]:
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise _invalid_control() from exc
+    if not isinstance(body, dict):
+        raise _invalid_control()
+
+    try:
+        if command == "set_value":
+            _require_control_fields(body, {"point_id", "value"})
+            service.control.set_value(
+                _control_string(body["point_id"]),
+                _control_number(body["value"]),
+                event_time=int(service.telemetry_clock()),
+            )
+        elif command == "trigger_alarm":
+            if set(body) not in (
+                {"point_id", "level"},
+                {"point_id", "level", "content"},
+            ):
+                raise ValueError
+            content = body.get("content", "Mock 手工告警")
+            if not isinstance(content, str) or len(content) > 500:
+                raise ValueError
+            service.control.trigger_alarm(
+                point_id=_control_string(body["point_id"]),
+                level=_control_integer(body["level"], minimum=1, maximum=5),
+                content=content,
+                event_time=int(service.telemetry_clock()),
+            )
+        elif command == "flap":
+            _require_control_fields(
+                body,
+                {"point_id", "times_per_min", "duration_s"},
+            )
+            service.control.flap(
+                point_id=_control_string(body["point_id"]),
+                times_per_min=_control_integer(
+                    body["times_per_min"],
+                    minimum=1,
+                    maximum=6_000,
+                ),
+                duration_s=_control_integer(
+                    body["duration_s"],
+                    minimum=1,
+                    maximum=86_400,
+                ),
+                event_time=int(service.telemetry_clock()),
+            )
+        elif command == "storm":
+            _require_control_fields(body, {"per_min", "duration_s"})
+            service.control.storm(
+                per_min=_control_integer(
+                    body["per_min"],
+                    minimum=1,
+                    maximum=6_000,
+                ),
+                duration_s=_control_integer(
+                    body["duration_s"],
+                    minimum=1,
+                    maximum=86_400,
+                ),
+                event_time=int(service.telemetry_clock()),
+            )
+        elif command == "device_offline":
+            _require_control_fields(body, {"device_id", "duration_s"})
+            service.control.device_offline(
+                _control_string(body["device_id"]),
+                _control_integer(
+                    body["duration_s"],
+                    minimum=1,
+                    maximum=86_400,
+                ),
+            )
+        elif command == "disconnect":
+            _require_control_fields(body, {"duration_s"})
+            service.control.disconnect(
+                _control_integer(
+                    body["duration_s"],
+                    minimum=1,
+                    maximum=86_400,
+                )
+            )
+        elif command == "drop_recovery":
+            _require_control_fields(body, {"enabled"})
+            enabled = body["enabled"]
+            if not isinstance(enabled, bool):
+                raise ValueError
+            service.control.drop_recovery = enabled
+        elif command == "token_expire":
+            _require_control_fields(body, set())
+            service.sessions.invalidate_all()
+        elif command == "latency":
+            _require_control_fields(body, {"ms"})
+            service.control.latency_ms = _control_integer(
+                body["ms"],
+                minimum=0,
+                maximum=60_000,
+            )
+        elif command == "schema_variant":
+            _require_control_fields(
+                body,
+                {"page_key", "alarms_key", "spot_req_key"},
+            )
+            page_key = body["page_key"]
+            alarms_key = body["alarms_key"]
+            spot_req_key = body["spot_req_key"]
+            if (
+                page_key not in {"page_size", "page_num"}
+                or alarms_key not in {"alarms", "alarm"}
+                or spot_req_key not in {"resource_ids", "resource_id"}
+            ):
+                raise ValueError
+            service.control.set_schema_variant(
+                SchemaVariant(
+                    page_key=page_key,
+                    alarms_key=alarms_key,
+                    spot_req_key=spot_req_key,
+                )
+            )
+        elif command == "reset":
+            _require_control_fields(body, set())
+            service.control.reset()
+            service.push.reset()
+        else:
+            raise ValueError
+    except (KeyError, TypeError, ValueError) as exc:
+        raise _invalid_control() from exc
+    return {"ok": True}
+
+
+def _invalid_control() -> HTTPException:
+    return HTTPException(
+        status_code=422,
+        detail="invalid Mock EMS control command",
+    )
+
+
+def _require_control_fields(
+    body: Mapping[str, Any],
+    fields: set[str],
+) -> None:
+    if set(body) != fields:
+        raise ValueError
+
+
+def _control_string(value: Any) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError
+    return value
+
+
+def _control_integer(
+    value: Any,
+    *,
+    minimum: int,
+    maximum: int,
+) -> int:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not minimum <= value <= maximum
+    ):
+        raise ValueError
+    return value
+
+
+def _control_number(value: Any) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+    ):
+        raise ValueError
+    return float(value)
 
 
 def _require_fields(data: Mapping[str, Any], fields: set[str]) -> None:
@@ -676,10 +938,14 @@ def _point_payload(point: Point) -> dict[str, Any]:
     }
 
 
-def _realtime_payload(point: Point, timestamp: int) -> dict[str, Any]:
+def _realtime_payload(
+    point: Point,
+    timestamp: int,
+    value: float,
+) -> dict[str, Any]:
     return {
         "resource_id": point.resource_id,
-        "real_value": _value_string(point.value_at(timestamp)),
+        "real_value": _value_string(value),
         "save_time": timestamp,
     }
 

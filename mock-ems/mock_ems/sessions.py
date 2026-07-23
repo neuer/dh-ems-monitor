@@ -104,6 +104,12 @@ class SessionStore:
     def logout(self, session: Session) -> None:
         self._remove(session)
 
+    def invalidate_all(self) -> None:
+        """Invalidate active tokens as authentication failures (code 2)."""
+
+        self._sessions.clear()
+        self._active_by_username.clear()
+
     def active(self) -> tuple[Session, ...]:
         self.expire_stale()
         return tuple(self._sessions.values())

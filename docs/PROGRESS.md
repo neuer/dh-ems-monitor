@@ -4,11 +4,18 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T1_04`
-- 原因：T1-03 开发、复审与容器推送验收完成，下一项必须为 T1-04
-- 最近完成：T1-03 Mock EMS 推送客户端（commit 为包含本文件的提交）
+- 状态：`READY_FOR_T1_05`
+- 原因：T1-04 开发、并发复审与最终容器验收完成，下一项必须为 T1-05
+- 最近完成：T1-04 Mock EMS 故障注入控制面（commit 为包含本文件的提交）
 - 当前任务：无
 - `IN_PROGRESS`：无
+- T1-04 开始时间：2026-07-24T01:56:56+08:00；基线提交：`c677c75`
+- T1-04 RED：新增控制面 pytest 先因 `create_app(control_clock=...)` 不存在而 19 项失败；容量回归复现超过上限后零进展；复审并发回归继续复现 latency 窗口 token_expire / 同账号重登 / reset 仍发旧批次，以及 data+alarm 同订阅 reset 后 alarm pending KeyError
+- T1-04 GREEN：控制面目标 pytest 35/35、Mock pytest 64/64；`make ci` → Python 71/71（backend 7 + mock-ems 64）+ frontend build + ruff + 24 项规格回归全绿
+- T1-04 行为：11 条 `/mock/*` 命令和 `/mock/state` 全部实装；持续时间走单调时钟，set_value / device_offline / 规则与直接告警 / flap / storm / drop_recovery 均作用于真实推送；disconnect 停止北向与推送、token_expire 返回 code 2、latency 覆盖响应与每次推送、三类 schema key 可切换
+- T1-04 容量与竞态：注入事件及活动计划受 `MOCK_PUSH_MAX_PENDING_ALARMS` 上限并分批前进；push generation 与 Session 对象身份在 await 后复核，token 复用 / reset 不会向旧回调发送页或告警，也不会误删新会话 pending；token 失效 / 重登期间未 ACK 告警进入独立有界队列，待新订阅重发
+- T1-04 容器：最终镜像 `pip check` 无破损；真实 HTTP 验证 11 命令均 `{ok:true}`、token 失效 code 2、断线期 north HTTP 503、state 可观察且 reset 后逐字段恢复初始；开发 Compose 7 服务持续运行
+- T1-04 复审：独立审查发现的计划无界与 latency/reset/session 竞态均先复现后关闭；终审 Critical / Important / Minor = 0 / 0 / 0
 - T1-03 开始时间：2026-07-24T01:25:50+08:00；基线提交：`eba29ec`
 - T1-03 RED：目标 pytest collection 因 `mock_ems.push` 不存在按预期失败；应用生命周期推送配置、HTTP 客户端依赖与 Compose 运行值契约分别先红；复审回归继续复现总页数、失败页重试、告警独立投递、会话淘汰、严格 ACK、token 重用、pending 容量与双 transition 零进展等缺口
 - T1-03 GREEN：Push 目标 pytest 13/13、Mock pytest 29/29；`make ci` → Python 36/36（backend 7 + mock-ems 29）+ frontend build + ruff + 24 项规格回归全绿
@@ -56,7 +63,7 @@
 
 ## 最近验证（2026-07-24）
 
-- `make ci` → Python pytest 36/36（backend 7 + mock-ems 29）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
+- `make ci` → Python pytest 71/71（backend 7 + mock-ems 64）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
 - `docker compose ... ps` → api / collector / worker / mock-ems / frontend / redis / timescaledb 共 7 服务运行；API、collector、frontend HTTP 200；Redis PONG。
 - Mock EMS 真实容器 HTTP → 登录、空间 / 设备 / 测点配置、实时值与 5min 历史值链路通过；镜像 `pip check` 通过。
 - `timescale/timescaledb:2.17.2-pg16` → 20 张业务表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式运行阶段日志无 ERROR / FATAL / PANIC。
@@ -67,7 +74,7 @@
 | Sprint | 状态 | 最后任务 | 验证 |
 |---|---|---|---|
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
-| Sprint 1 | IN_PROGRESS | T1-03 | Push pytest 13/13；真实容器三页 ACK 推送；规则产生 / 恢复、失败重试、会话与容量边界通过 |
+| Sprint 1 | IN_PROGRESS | T1-04 | 控制面 pytest 35/35；11 命令真实 HTTP、并发竞态、有界计划、state / reset 与最终容器通过 |
 | Sprint 2 | NOT_STARTED | — | — |
 | Sprint 3 | NOT_STARTED | — | — |
 | Sprint 4 | NOT_STARTED | — | — |

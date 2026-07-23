@@ -67,11 +67,11 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 
 | cmd | body |
 |---|---|
-| set_value | `{"point_id":"0_227_1_1_0","value":238.6}` |
+| set_value | `{"point_id":"0_0001_1_1_0","value":238.6}` |
 | trigger_alarm | `{"point_id":"...","level":1,"content":"可选"}` |
 | flap | `{"point_id":"...","times_per_min":10,"duration_s":60}` |
 | storm | `{"per_min":60,"duration_s":180}` |
-| device_offline | `{"device_id":"0_240","duration_s":300}` |
+| device_offline | `{"device_id":"0_0001","duration_s":300}` |
 | disconnect | `{"duration_s":120}` |
 | drop_recovery | `{"enabled":true}` |
 | token_expire | `{}` |
@@ -80,6 +80,13 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 | reset | `{}` |
 
 另提供 `GET /mock/state` 返回当前注入状态（供 e2e 断言与排障）。
+
+- 控制请求必须是表中精确 JSON 字段；未知资源、额外字段、类型错误与越界值均返回 HTTP 422 且不改变状态。level 为 1–5；速率为 1–6000 次/分钟；duration_s 为 1–86400；latency.ms 为 0–60000；set_value 只接受有限数。
+- duration 使用单调时钟：`GET /mock/state` 返回向上取整的剩余秒数。set_value 从注入时的遥测 Unix 秒起持续覆盖当前值与后续历史，直到 reset；device_offline 在有效期内推送 `status=0, points=null`。
+- trigger_alarm 立即排队一次产生报文；flap 的 `times_per_min` 表示完整产生/恢复周期数，按半周期交替；storm 按速率生成不同 guid 的 2 级产生报文。注入队列与 `MOCK_PUSH_MAX_PENDING_ALARMS` 同上限，过量计划保留游标分批推进，不允许无界积压。
+- disconnect 有效期内 `/north/*` 返回 HTTP 503 且停止推送，`/mock/*` 与 health 仍可用于观察 / reset；token_expire 立即让全部活动 token 以 error_code=2 失效；latency 对每个 `/north/*` 响应和每次推送请求分别延迟。token 失效 / 重登时，未 ACK 告警脱离旧 Session 并按 guid + msg_type 有界保留，待新告警订阅会话重发；reset 才显式丢弃。
+- drop_recovery 同时吞掉规则判定与 flap 产生的 msg_type=1。schema_variant 显式设置后，推送仅使用所选 page / alarms 键，get_spot_list 仅接受所选请求键；reset 后输出恢复 page_size / alarms，并恢复 T1-02 基线的 resource_id / resource_ids 双键容错。
+- reset 清空所有注入、计划、未 ACK 推送与规则判定状态，但保留仍有效的登录会话，便于 e2e 用同一会话隔离场景；已由 token_expire 失效的会话不会复活。
 
 ## 8. Mock 数据字典（生成模板，与 `docs/design_handoff_dcim_monitoring/` 同一业务世界）
 

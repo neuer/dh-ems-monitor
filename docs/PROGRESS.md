@@ -4,11 +4,14 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T0_02`
-- 原因：T0-01 已达到任务 DoD，等待从干净提交继续下一个任务
-- 最近完成：T0-01 Monorepo 结构（commit 为包含本文件的提交）
+- 状态：`READY_FOR_T0_03`
+- 原因：T0-02 已达到任务 DoD，等待从干净提交继续下一个任务
+- 最近完成：T0-02 开发编排（commit 为包含本文件的提交）
 - 当前任务：无
 - `IN_PROGRESS`：无
+- T0-02 开始时间：2026-07-23T23:52:11+08:00；基线提交：`cd7db5d`
+- T0-02 RED：`python3.12 -m unittest tests.spec.test_t0_02_compose -v` → 2 项预期失败（backend / mock-ems Dockerfile 缺失）；编排地址契约项已通过
+- T0-02 GREEN：目标测试 3/3；backend / collector / worker / mock-ems 四镜像构建通过，Dockerfile `--check` 无告警；后端镜像 Python 3.12.13 可导入锁定依赖；`make test` 21/21、`make ci` PASS
 - T0-01 开始时间：2026-07-23T23:43:35+08:00；基线提交：`a7d72eb`
 - T0-01 RED：`python3 -m unittest tests.spec.test_t0_01_scaffold -v` → 3 项预期失败（目录、工具文件、依赖锁均缺失）
 - T0-01 GREEN（Python 3.12.12）：`make test` → 18 项通过；`make ci` → ruff + 18 项规格回归 + OpenAPI / Compose / diff check 通过
@@ -36,7 +39,7 @@
 
 | Sprint | 状态 | 最后任务 | 验证 |
 |---|---|---|---|
-| Sprint 0 | IN_PROGRESS | T0-01 | `make test` 18/18；`make ci` PASS |
+| Sprint 0 | IN_PROGRESS | T0-02 | `make test` 21/21；`make ci` PASS；四镜像构建通过 |
 | Sprint 1 | NOT_STARTED | — | — |
 | Sprint 2 | NOT_STARTED | — | — |
 | Sprint 3 | NOT_STARTED | — | — |

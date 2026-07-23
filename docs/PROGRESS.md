@@ -4,11 +4,19 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T2_01`
-- 原因：Sprint 1 全部任务与 DoD 已完成，下一项必须为 T2-01
-- 最近完成：T1-05 Mock 自测与 Sprint 1 DoD（commit 为包含本文件的提交）
+- 状态：`READY_FOR_T2_02`
+- 原因：T2-01 会话管理器、恢复竞态复审与最终容器验收完成，下一项必须为 T2-02
+- 最近完成：T2-01 EMS 会话管理器（commit 为包含本文件的提交）
 - 当前任务：无
 - `IN_PROGRESS`：无
+- T2-01 开始时间：2026-07-24T02:42:15+08:00；基线提交：`3b66e81`
+- T2-01 RED：目标 pytest collection 先因 collector application/client/session 不存在而失败；全量 CI 又暴露 backend 包路径缺失；独立审查回归继续复现依赖异常静默杀死任务、health 假绿、取消后漏 logout、订阅 2/106 错误退避、checkpoint 过早推进及重启补数窗口遗漏
+- T2-01 GREEN：collector pytest 25/25、backend pytest 33/33；`make ci` → Python 102/102（backend 33 + mock-ems 69）+ frontend build + ruff + 24 项规格回归全绿
+- T2-01 会话：V2.23 登录上报 collector:8800；active token 内存 + Redis 双存；15s 心跳、首失败锁定最后健康 checkpoint、连续 2 次断线；网络/依赖失败按 1→60s 退避，2/106 零等待重登，3/100 停止并入 1 级自监控命令
+- T2-01 恢复：登录 / 持久 token 恢复均严格执行数据订阅→告警订阅→backfill→config_compare；同一 Redis Stream 按 ID 串行；只有整条恢复链成功才推进 UTC checkpoint，进程重启和检测延迟均不漏补数窗口
+- T2-01 可靠性：DB / Redis / hook 短暂异常不会静默结束后台任务；任务退出或 fatal 时 health 503；取消订阅阶段仍用内存 token 优雅 logout；HTTP/Redis/DB 关闭分层执行；凭据以 Fernet 密文落库且异常/日志不含明文或 token
+- T2-01 容器：最终 API / collector 镜像 `pip check` 无破损；真实 Mock 链路观察登录、双订阅、15s 心跳、token_expire 后立即重登、计划重启 logout、checkpoint 补数与配置比对顺序；两个 health 200，开发 Compose 7 服务持续运行
+- T2-01 复审：独立审查提出的 1 Critical、6 Important、3 Minor 均先以回归复现后关闭；终审 Critical / Important / Minor = 0 / 0 / 0
 - T1-05 开始时间：2026-07-24T02:30:11+08:00；基线提交：`3a58875`
 - T1-05 RED：新增自测 pytest 先因 `mock_ems.selftest` 不存在而 collection 失败；Makefile 入口先红；独立审查回归继续证明直接调用 push_once 可绕过应用 lifespan，且 reset 语义缺少旧 token 与双请求键验证
 - T1-05 GREEN：自测 pytest 5/5、Mock pytest 69/69；`make mock-selftest` 输出 `ok=true`，覆盖心跳 106→2、互踢、三类补数拒绝、schema 变体、3 台设备两页数据、直接告警与全部 11 控制
@@ -69,7 +77,7 @@
 
 ## 最近验证（2026-07-24）
 
-- `make ci` → Python pytest 76/76（backend 7 + mock-ems 69）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
+- `make ci` → Python pytest 102/102（backend 33 + mock-ems 69）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
 - `docker compose ... ps` → api / collector / worker / mock-ems / frontend / redis / timescaledb 共 7 服务运行；API、collector、frontend HTTP 200；Redis PONG。
 - Mock EMS 真实容器 HTTP → 登录、空间 / 设备 / 测点配置、实时值与 5min 历史值链路通过；镜像 `pip check` 通过。
 - `timescale/timescaledb:2.17.2-pg16` → 20 张业务表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式运行阶段日志无 ERROR / FATAL / PANIC。
@@ -81,7 +89,7 @@
 |---|---|---|---|
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
-| Sprint 2 | NOT_STARTED | — | — |
+| Sprint 2 | IN_PROGRESS | T2-01 | 会话 pytest 25/25；真实 Mock 登录 / 双订阅 / 心跳 / 重登 / logout、checkpoint 恢复与终审通过 |
 | Sprint 3 | NOT_STARTED | — | — |
 | Sprint 4 | NOT_STARTED | — | — |
 | Sprint 5 | NOT_STARTED | — | — |

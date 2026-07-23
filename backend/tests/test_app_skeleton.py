@@ -87,6 +87,45 @@ async def test_application_factory_exposes_public_health_probe() -> None:
 
 
 @pytest.mark.asyncio
+async def test_application_lifespan_runs_runtime_bootstrap() -> None:
+    application = importlib.import_module("app.api.application")
+    config = importlib.import_module("app.core.config")
+    settings = config.Settings(
+        database_url="postgresql+asyncpg://tester:testpass@database:5432/testdb",
+        redis_url="redis://cache:6379/3",
+        secret_key="test-fernet-key",
+        jwt_secret="test-jwt-secret",
+        _env_file=None,
+    )
+    events: list[str] = []
+
+    class FakeDatabase:
+        async def dispose(self) -> None:
+            events.append("dispose")
+
+    database = FakeDatabase()
+
+    async def bootstrap(
+        received_database: object,
+        received_settings: object,
+    ) -> None:
+        assert received_database is database
+        assert received_settings is settings
+        events.append("bootstrap")
+
+    app = application.create_app(
+        settings=settings,
+        database=database,
+        bootstrap=bootstrap,
+    )
+
+    async with app.router.lifespan_context(app):
+        assert events == ["bootstrap"]
+
+    assert events == ["bootstrap", "dispose"]
+
+
+@pytest.mark.asyncio
 async def test_database_uses_asyncpg_and_async_sessionmaker() -> None:
     config = importlib.import_module("app.core.config")
     database_module = importlib.import_module("app.core.database")

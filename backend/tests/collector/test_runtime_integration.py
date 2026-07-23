@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+from httpx import ASGITransport, AsyncClient
+from pydantic import SecretStr
+
+from app.collector.application import create_collector_app
+from app.collector.client import EmsNorthboundClient
+from app.core.config import Settings
+from app.core.credentials import CredentialCipher
+from mock_ems.application import ServerConfig, create_app as create_mock_app
+from mock_ems.topology import MockConfig, build_topology
+
+
+class FakeResult:
+    def __init__(self, value: dict[str, Any]) -> None:
+        self._value = value
+
+    def scalar_one_or_none(self) -> dict[str, Any]:
+        return self._value
+
+
+class FakeSession:
+    def __init__(self, value: dict[str, Any]) -> None:
+        self._value = value
+
+    async def execute(
+        self,
+        _statement: object,
+        _parameters: object = None,
+    ) -> FakeResult:
+        return FakeResult(self._value)
+
+
+class FakeDatabase:
+    def __init__(self, value: dict[str, Any]) -> None:
+        self._value = value
+        self.disposed = False
+
+    @asynccontextmanager
+    async def session(self):
+        yield FakeSession(self._value)
+
+    async def dispose(self) -> None:
+        self.disposed = True
+
+
+class FakeRedis:
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+        self.stream: list[dict[str, str]] = []
+        self.closed = False
+
+    async def get(self, key: str) -> str | None:
+        return self.values.get(key)
+
+    async def set(self, key: str, value: str) -> None:
+        self.values[key] = value
+
+    async def delete(self, key: str) -> None:
+        self.values.pop(key, None)
+
+    async def xadd(
+        self,
+        _stream: str,
+        fields: dict[str, str],
+    ) -> None:
+        self.stream.append(fields)
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_real_collector_runtime_connects_db_redis_and_mock_ems() -> None:
+    secret_key = Fernet.generate_key().decode("ascii")
+    cipher = CredentialCipher(SecretStr(secret_key))
+    database = FakeDatabase(
+        {
+            "base_url": "http://mock-ems:9000",
+            "username": "admin",
+            "password_enc": cipher.encrypt(SecretStr("mockpass")),
+            "version": "20170714124155",
+            "recv_host": "collector",
+            "recv_port": 8800,
+        }
+    )
+    redis = FakeRedis()
+    settings = Settings(
+        env="test",
+        database_url=(
+            "postgresql+asyncpg://tester:testpass@database:5432/testdb"
+        ),
+        redis_url="redis://cache:6379/3",
+        secret_key=secret_key,
+        jwt_secret="test-jwt-secret",
+        _env_file=None,
+    )
+    mock_app = create_mock_app(
+        config=ServerConfig(
+            push_interval_s=3_600,
+            push_allowed_hosts=frozenset({"collector"}),
+        ),
+        topology=build_topology(MockConfig(device_count=3), seed=19),
+    )
+    ems_client = EmsNorthboundClient(
+        http_client=httpx.AsyncClient(
+            transport=ASGITransport(app=mock_app)
+        )
+    )
+    collector_app = create_collector_app(
+        settings=settings,
+        database=database,
+        redis_client=redis,
+        ems_client=ems_client,
+    )
+
+    async with collector_app.router.lifespan_context(collector_app):
+        for _ in range(100):
+            if "dcm:ems:active_token" in redis.values:
+                break
+            await asyncio.sleep(0)
+        async with AsyncClient(
+            transport=ASGITransport(app=collector_app),
+            base_url="http://collector",
+        ) as client:
+            response = await client.get("/healthz")
+
+        assert response.status_code == 200
+        assert "dcm:ems:active_token" in redis.values
+        sessions = mock_app.state.mock_ems.sessions.active()
+        assert len(sessions) == 1
+        assert sessions[0].data_subscribed is True
+        assert sessions[0].alarm_subscribed is True
+        assert redis.stream == [
+            {"type": "config_compare", "trigger": "startup"}
+        ]
+
+    assert "dcm:ems:active_token" not in redis.values
+    assert mock_app.state.mock_ems.sessions.active() == ()
+    assert redis.closed is True
+    assert database.disposed is True

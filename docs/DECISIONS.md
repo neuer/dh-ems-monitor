@@ -19,3 +19,4 @@
 | DEC-013 | 2026-07-24 | Mock 实时推送的 `page_size` / 后续变体 `page_num` 统一表示总页数；每页设备数由 `devices` 数组长度得出 | 仓内 V2.23 PDF 表格写“当前页设备数量”，但示例使用另一键名；锁定契约 `openapi.yaml` 明确定义为总页数，按契约执行并保留 M0 差异回填入口 |
 | DEC-014 | 2026-07-24 | Mock 默认不为 EMS→平台推送添加 token header；接收目标仅允许 `MOCK_PUSH_ALLOWED_HOSTS` 显式主机，失败数据页保留原 period / page_no，未 ACK 告警内存上限默认 10000 条 | PDF 未定义推送 token，PRD 要求接收端兼容缺失并以 M0 实测决定；同时闭合 dev SSRF、重试一致性与持续故障下的内存边界 |
 | DEC-015 | 2026-07-24 | Mock 故障时长使用单调时钟；disconnect 仅拒绝 `/north/*` 并保留 control / health；reset 清空故障与推送状态但保留有效会话；告警注入队列复用推送上限并分批推进 | 让自动化能在故障期间观察和恢复 Mock、跨场景复用登录，同时避免时钟校准和风暴积压造成非确定行为或无界内存 |
+| DEC-016 | 2026-07-24 | collector 以 Redis 中最后一次成功会话 checkpoint 作为补数窗口起点；重订阅后把 backfill 与 config_compare 依次写入同一 Stream，后续消费者按 Stream ID 串行处理 | 覆盖心跳检测延迟与计划停机缺口，并把 PRD 的恢复触发顺序具体化为可持久、可审计且不会被并行消费者打乱的命令序列 |

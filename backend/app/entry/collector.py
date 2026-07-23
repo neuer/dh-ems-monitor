@@ -3,12 +3,12 @@ from __future__ import annotations
 import uvicorn
 from fastapi import FastAPI
 
-from app.api.application import create_app
+from app.collector.application import create_collector_app as build_app
 from app.core.logging import configure_logging
 
 
 def create_collector_app() -> FastAPI:
-    return create_app(service_name="collector")
+    return build_app()
 
 
 def main() -> None:

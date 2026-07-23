@@ -34,6 +34,8 @@ backend 同一镜像三入口：`python -m app.entry.api` / `app.entry.collector
 - 宿主端口与规模参数必须由 Compose 插值读取：`COMPOSE_PROJECT_NAME`、`DB_PORT`、`REDIS_PORT`、`MOCK_EMS_PORT`、`API_PORT`、`COLLECTOR_RECV_PORT`、`FRONTEND_PORT`、`MOCK_DEVICES`、`MOCK_POINTS`。预检发现端口占用时只改当前仓库 `.env`，不得停止或重配其他项目。
 - Mock EMS dev 北向账号固定为 `admin / mockpass`，由 `MOCK_EMS_USERNAME` / `MOCK_EMS_PASSWORD` 可覆盖；默认版本 `20170714124155`、心跳超时 30s。实时数据默认每 10s 推送一轮、每页最多 50 台设备，由 `MOCK_PUSH_INTERVAL_S` / `MOCK_PUSH_PAGE_DEVICES` 可覆盖；每页收到精确 V2.23 成功 ACK 后才继续，失败页保留原 period / page_no 待下轮重试。登录注册的推送接收主机必须命中 `MOCK_PUSH_ALLOWED_HOSTS`（默认仅 `collector`），禁止把 dev Mock 当作任意 HTTP 转发器。未 ACK 告警按会话保存在内存，`MOCK_PUSH_MAX_PENDING_ALARMS` 默认限制 10000 条且启动时强制不小于当前拓扑启用规则总数；容量不足时停止提交新的规则状态并按尝试次数记录溢出，待旧消息 ACK 后重新判定，禁止无界增长或形成永不入队的超大单批。以上仅用于离线 Mock，不得复用于真实 EMS。
 - **首启种子行为**：api 启动时若 `app_settings.ems.base_url` 为占位值（含 `EMS_IP`），且 `ENV=dev`，则覆写为 §1 的 dev 三方约定值。生产环境绝不自动覆写。
+- **会话运行态**：collector 的 active token 写 Redis `dcm:ems:active_token` 并仅在内存保留同一份；每次成功建链 / 心跳把 UTC 时间写 `dcm:ems:last_healthy_at`。token 清除时保留该 checkpoint，使计划停机、进程重启或检测延迟后的补数窗口从最后一次确认健康时刻开始，不漏掉检测期。
+- **恢复触发顺序**：重登 / 重启后先完成数据订阅与告警订阅，再把 backfill、config_compare 依次 XADD 到同一 `dcm:collector:jobs` Stream；后续任务消费者必须按 Stream ID 全局串行处理，禁止把两类恢复任务并行分发。fatal 或后台会话任务退出时 collector `/healthz` 返回 503；DB / Redis 短暂失败进入 1→60s 退避，不能静默结束任务。
 - SECRET_KEY 的 dev 默认值是合法 Fernet key，仅限开发；`docs/OPS.md` 必须写明生产生成方式。
 
 ## 4. 依赖钉死（主版本，禁止替换）

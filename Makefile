@@ -23,7 +23,7 @@ backend-sync:
 		backend/requirements.lock
 
 backend-test: backend-sync
-	PYTHONPATH=mock-ems $(VENV)/bin/python -m pytest backend/tests \
+	PYTHONPATH=mock-ems:backend $(VENV)/bin/python -m pytest backend/tests \
 		mock-ems/tests \
 		-q \
 		-W error

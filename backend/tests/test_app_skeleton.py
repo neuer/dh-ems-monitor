@@ -1,0 +1,171 @@
+from __future__ import annotations
+
+import importlib
+import io
+import json
+import logging
+import signal
+from pathlib import Path
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from pydantic import PostgresDsn, RedisDsn, SecretStr, ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+APP_ROOT = Path(__file__).resolve().parents[1] / "app"
+
+
+def test_settings_read_environment_and_mask_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = importlib.import_module("app.core.config")
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql+asyncpg://tester:testpass@database:5432/testdb",
+    )
+    monkeypatch.setenv("REDIS_URL", "redis://:redis-password@cache:6379/3")
+    monkeypatch.setenv("SECRET_KEY", "test-fernet-key")
+    monkeypatch.setenv("JWT_SECRET", "test-jwt-secret")
+
+    settings = config.Settings(_env_file=None)
+
+    assert isinstance(settings.database_url, SecretStr)
+    database_dsn = PostgresDsn(settings.database_url.get_secret_value())
+    assert database_dsn.hosts()[0]["host"] == "database"
+    assert database_dsn.scheme == "postgresql+asyncpg"
+    assert isinstance(settings.redis_url, SecretStr)
+    redis_dsn = RedisDsn(settings.redis_url.get_secret_value())
+    assert redis_dsn.host == "cache"
+    assert redis_dsn.path == "/3"
+    assert settings.secret_key.get_secret_value() == "test-fernet-key"
+    assert "testpass" not in repr(settings)
+    assert "testpass" not in settings.model_dump_json()
+    assert "redis-password" not in repr(settings)
+    assert "redis-password" not in settings.model_dump_json()
+    assert "test-fernet-key" not in repr(settings)
+    assert "test-jwt-secret" not in repr(settings)
+
+    with pytest.raises(ValidationError) as captured:
+        config.Settings(
+            database_url=(
+                "postgresql+asyncpg://tester:"
+                "invalid-db-password@database:notaport/testdb"
+            ),
+            redis_url="redis://cache:6379/3",
+            secret_key="test-fernet-key",
+            jwt_secret="test-jwt-secret",
+            _env_file=None,
+        )
+    error_text = str(captured.value)
+    assert "input_value" not in error_text
+    assert "invalid-db-password" not in error_text
+
+
+@pytest.mark.asyncio
+async def test_application_factory_exposes_public_health_probe() -> None:
+    application = importlib.import_module("app.api.application")
+    config = importlib.import_module("app.core.config")
+    settings = config.Settings(
+        database_url="postgresql+asyncpg://tester:testpass@database:5432/testdb",
+        redis_url="redis://cache:6379/3",
+        secret_key="test-fernet-key",
+        jwt_secret="test-jwt-secret",
+        _env_file=None,
+    )
+
+    app = application.create_app(settings=settings)
+    transport = ASGITransport(app=app)
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(
+            transport=transport,
+            base_url="http://test",
+        ) as client:
+            response = await client.get("/healthz")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "service": "api"}
+    assert app.state.settings is settings
+
+
+@pytest.mark.asyncio
+async def test_database_uses_asyncpg_and_async_sessionmaker() -> None:
+    config = importlib.import_module("app.core.config")
+    database_module = importlib.import_module("app.core.database")
+    settings = config.Settings(
+        database_url="postgresql+asyncpg://tester:testpass@database:5432/testdb",
+        redis_url="redis://cache:6379/3",
+        secret_key="test-fernet-key",
+        jwt_secret="test-jwt-secret",
+        _env_file=None,
+    )
+
+    database = database_module.Database(settings)
+
+    assert database.engine.dialect.driver == "asyncpg"
+    assert database.session_factory.class_ is AsyncSession
+    await database.dispose()
+
+
+def test_logging_emits_json_with_service_context() -> None:
+    logging_module = importlib.import_module("app.core.logging")
+    sink = io.StringIO()
+
+    app_logger = logging_module.configure_logging("test-service", sink=sink)
+    app_logger.bind(request_id="req-1").info("ready")
+
+    payload = json.loads(sink.getvalue())
+    assert payload["record"]["message"] == "ready"
+    assert payload["record"]["extra"] == {
+        "service": "test-service",
+        "request_id": "req-1",
+    }
+
+    logging.getLogger("uvicorn.error").info("uvicorn-ready")
+    intercepted = json.loads(sink.getvalue().splitlines()[-1])
+    assert intercepted["record"]["message"] == "uvicorn-ready"
+    assert intercepted["record"]["file"]["name"] == "test_app_skeleton.py"
+
+
+def test_worker_registers_sigterm_for_graceful_shutdown() -> None:
+    worker = importlib.import_module("app.entry.worker")
+    callbacks: dict[signal.Signals, object] = {}
+
+    class FakeLoop:
+        def add_signal_handler(
+            self,
+            sig: signal.Signals,
+            callback: object,
+        ) -> None:
+            callbacks[sig] = callback
+
+    shutdown_event = importlib.import_module("asyncio").Event()
+    registered = worker.install_shutdown_handlers(FakeLoop(), shutdown_event)
+
+    assert set(registered) == {signal.SIGINT, signal.SIGTERM}
+    callback = callbacks[signal.SIGTERM]
+    assert callable(callback)
+    callback()
+    assert shutdown_event.is_set()
+
+
+def test_all_three_process_entry_modules_are_importable() -> None:
+    for module_name in (
+        "app.entry.api",
+        "app.entry.collector",
+        "app.entry.worker",
+    ):
+        module = importlib.import_module(module_name)
+        assert callable(module.main)
+
+
+def test_skeleton_does_not_create_schema_or_write_to_ems() -> None:
+    source = "\n".join(
+        path.read_text(encoding="utf-8") for path in APP_ROOT.rglob("*.py")
+    )
+    forbidden_ems_writes = (
+        "set_" + "event_rules",
+        "/north/" + "setting",
+    )
+
+    assert "create_all" not in source
+    for forbidden in forbidden_ems_writes:
+        assert forbidden not in source

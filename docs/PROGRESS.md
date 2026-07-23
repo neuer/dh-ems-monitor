@@ -1,14 +1,19 @@
 # PROGRESS · 无人值守开发断点
 
-最后更新：2026-07-23
+最后更新：2026-07-24
 
 ## 当前状态
 
-- 状态：`READY_FOR_T0_03`
-- 原因：T0-02 已达到任务 DoD，等待从干净提交继续下一个任务
-- 最近完成：T0-02 开发编排（commit 为包含本文件的提交）
+- 状态：`READY_FOR_T0_04`
+- 原因：T0-03 已达到任务 DoD，等待从干净提交继续下一个任务
+- 最近完成：T0-03 backend 骨架（commit 为包含本文件的提交）
 - 当前任务：无
 - `IN_PROGRESS`：无
+- T0-03 开始时间：2026-07-23T23:58:53+08:00；基线提交：`af7cd75`
+- T0-03 RED：锁定依赖镜像内运行 `pytest tests/test_app_skeleton.py -q` → 5 项预期失败（配置、应用工厂、数据库、日志、三入口模块均缺失），只读边界检查 1 项通过
+- T0-03 GREEN：锁定依赖镜像内 `pytest -W error` → 7/7；`ruff check backend`、`verify_spec.py`、diff check 通过；当前源码 API / collector `/healthz` 均 200，async session 实连 20 表；结构化 JSON 日志保留真实调用位置；worker `docker stop -t 3` 后 exit=0、`worker stopped`
+- T0-03 DB：schema 初始化得到 20 表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式启动后的 Timescale 日志无 ERROR / FATAL / PANIC
+- Sprint 0 外部拉取：`redis:7-alpine` 仍未缓存，Docker Hub 在两轮目标执行中均出现 EOF / TLS handshake timeout；T0-04 的全编排 DoD 必须在网络恢复后定向 pull 并复核，禁止换标签绕过
 - T0-02 开始时间：2026-07-23T23:52:11+08:00；基线提交：`cd7db5d`
 - T0-02 RED：`python3.12 -m unittest tests.spec.test_t0_02_compose -v` → 2 项预期失败（backend / mock-ems Dockerfile 缺失）；编排地址契约项已通过
 - T0-02 GREEN：目标测试 3/3；backend / collector / worker / mock-ems 四镜像构建通过，Dockerfile `--check` 无告警；后端镜像 Python 3.12.13 可导入锁定依赖；`make test` 21/21、`make ci` PASS
@@ -39,7 +44,7 @@
 
 | Sprint | 状态 | 最后任务 | 验证 |
 |---|---|---|---|
-| Sprint 0 | IN_PROGRESS | T0-02 | `make test` 21/21；`make ci` PASS；四镜像构建通过 |
+| Sprint 0 | IN_PROGRESS | T0-03 | backend pytest 7/7；`make test` 21/21；schema / healthz / 进程入口定向验证通过 |
 | Sprint 1 | NOT_STARTED | — | — |
 | Sprint 2 | NOT_STARTED | — | — |
 | Sprint 3 | NOT_STARTED | — | — |

@@ -10,6 +10,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 
+from app.collector.backfill import (
+    BackfillService,
+    DatabaseBackfillRepository,
+)
 from app.collector.client import EmsNorthboundClient
 from app.collector.config import DatabaseEmsConfigProvider
 from app.collector.config_sync import (
@@ -114,11 +118,20 @@ def create_collector_app(
                     repository=sync_repository,
                     self_monitor=session_hooks.self_monitor,
                 )
+                backfill_service = BackfillService(
+                    session_manager=active_manager,
+                    client=active_ems_client,
+                    repository=DatabaseBackfillRepository(
+                        resolved_database
+                    ),
+                    redis=redis,
+                )
                 active_config_sync_runtime = ConfigSyncRuntime(
                     service=sync_service,
                     consumer=ConfigSyncCommandConsumer(
                         redis=redis,
                         service=sync_service,
+                        backfill_service=backfill_service,
                     ),
                 )
                 if active_drift_monitor is None:

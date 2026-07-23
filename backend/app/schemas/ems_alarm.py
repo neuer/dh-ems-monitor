@@ -24,6 +24,7 @@ class AlarmMessage:
     description: str | None
     actor: str | None
     raw_payload: Mapping[str, Any]
+    ingest_source: str = "realtime"
 
 
 def parse_alarm_payload(
@@ -36,6 +37,9 @@ def parse_alarm_payload(
     raw_payload = payload.get("_raw_payload", payload)
     if not isinstance(raw_payload, Mapping):
         raise ValueError("invalid alarm raw payload")
+    ingest_source = payload.get("_ingest_source", "realtime")
+    if ingest_source not in {"realtime", "backfill", "init"}:
+        raise ValueError("invalid alarm ingest source")
 
     guid = _nonempty_string(payload.get("guid"), "guid")
     resource_id = _nonempty_string(
@@ -130,6 +134,7 @@ def parse_alarm_payload(
         description=description,
         actor=actor,
         raw_payload=dict(raw_payload),
+        ingest_source=ingest_source,
     )
 
 

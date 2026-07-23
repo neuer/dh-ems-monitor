@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
+from datetime import datetime
 import logging
 from time import monotonic
 from typing import Any, Protocol
@@ -765,12 +767,14 @@ class ConfigSyncCommandConsumer:
         *,
         redis: Any,
         service: SyncService,
+        backfill_service: Any | None = None,
         stream: str = "dcm:collector:jobs",
         cursor_key: str = "dcm:collector:config-sync-cursor",
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._redis = redis
         self._service = service
+        self._backfill_service = backfill_service
         self._stream = stream
         self._cursor_key = cursor_key
         self._sleep = sleep
@@ -863,6 +867,41 @@ class ConfigSyncCommandConsumer:
         if entry_type == "self_monitor":
             await self._redis.set(self._cursor_key, message_id)
             return True
+        if entry_type == "backfill":
+            if self._backfill_service is None:
+                return False
+            raw_job_ids = values.get("job_ids")
+            if raw_job_ids is not None:
+                job_ids = _positive_integer_list(
+                    raw_job_ids,
+                    "backfill job_ids",
+                )
+                point_ids = _string_list(
+                    values.get("point_ids", "[]"),
+                    "backfill point_ids",
+                )
+                await self._backfill_service.run_jobs(
+                    job_ids,
+                    point_ids=point_ids,
+                )
+            else:
+                window_start = _aware_datetime(
+                    values.get("window_start"),
+                    "backfill window_start",
+                )
+                window_end = _aware_datetime(
+                    values.get("window_end"),
+                    "backfill window_end",
+                )
+                if window_end <= window_start:
+                    raise ValueError("invalid backfill window")
+                await self._backfill_service.run_reconnect(
+                    window_start=window_start,
+                    window_end=window_end,
+                    request_key=f"collector-stream:{message_id}",
+                )
+            await self._redis.set(self._cursor_key, message_id)
+            return True
         if entry_type != "config_compare":
             return False
         raw_trigger = values.get("trigger", "schedule")
@@ -880,6 +919,49 @@ class ConfigSyncCommandConsumer:
         await self._service.sync(trigger, job_id=job_id)
         await self._redis.set(self._cursor_key, message_id)
         return True
+
+
+def _positive_integer_list(raw: str, name: str) -> list[int]:
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"invalid {name}") from exc
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(
+            isinstance(item, bool)
+            or not isinstance(item, int)
+            or item < 1
+            for item in value
+        )
+    ):
+        raise ValueError(f"invalid {name}")
+    return value
+
+
+def _string_list(raw: str, name: str) -> list[str]:
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"invalid {name}") from exc
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item for item in value
+    ):
+        raise ValueError(f"invalid {name}")
+    return value
+
+
+def _aware_datetime(raw: str | None, name: str) -> datetime:
+    if raw is None:
+        raise ValueError(f"invalid {name}")
+    try:
+        value = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValueError(f"invalid {name}") from exc
+    if value.tzinfo is None:
+        raise ValueError(f"invalid {name}")
+    return value
 
 
 class ManualConfigSyncDispatcher:

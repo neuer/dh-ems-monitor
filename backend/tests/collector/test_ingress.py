@@ -609,6 +609,42 @@ async def test_alarm_rejected_by_worker_contract_is_not_acked_or_enqueued() -> N
 
 
 @pytest.mark.asyncio
+async def test_ems_cannot_spoof_internal_initialization_source() -> None:
+    redis = FakeRedis()
+    ingress = EmsPushIngress(
+        redis=redis,
+        policy_provider=policy,
+        wall_clock=lambda: datetime.fromtimestamp(100, UTC),
+    )
+
+    await ingress.receive_alarm(
+        {
+            "version": "20170714124155",
+            "data": {
+                "alarms": [
+                    {
+                        "guid": "source-spoof",
+                        "resource_id": "point-1",
+                        "msg_type": 0,
+                        "_ingest_source": "init",
+                        "event_alarm": {
+                            "event_time": 100,
+                            "event_level": "1",
+                        },
+                    }
+                ]
+            },
+        },
+        peer_ip="172.20.0.3",
+        token=None,
+    )
+
+    queued = json.loads(redis.entries[0][1]["payload"])
+    assert queued["_ingest_source"] == "realtime"
+    assert queued["_raw_payload"]["_ingest_source"] == "init"
+
+
+@pytest.mark.asyncio
 async def test_unhashable_alarm_field_cannot_block_worker_after_ack() -> None:
     redis = FakeRedis()
     ingress = EmsPushIngress(

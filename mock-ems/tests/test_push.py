@@ -9,6 +9,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from mock_ems.application import ServerConfig, create_app
+from mock_ems.control import FaultState
 from mock_ems.protocol import PROTOCOL_VERSION
 from mock_ems.push import (
     ACK,
@@ -343,6 +344,70 @@ async def test_alarm_push_comes_from_real_rule_transition_and_recovers() -> None
     assert recovery["guid"] == occurrence["guid"]
     assert recovery["event_recover"]["recover_time"] == 30
     assert recovery["event_recover"]["recover_des"] == "测试越限恢复"
+    assert [
+        item["msg_type"] for item in coordinator.alarm_history
+    ] == [0, 1]
+
+    coordinator.reset()
+
+    assert coordinator.alarm_history == ()
+
+
+@pytest.mark.asyncio
+async def test_alarm_history_continues_without_any_active_session() -> None:
+    coordinator = PushCoordinator(
+        topology=_crossing_topology(),
+        sessions=_session_store(),
+        version=PROTOCOL_VERSION,
+        page_devices=50,
+    )
+
+    async def should_not_deliver(
+        _url: str,
+        _payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        raise AssertionError("history generation must not deliver")
+
+    await coordinator.push_once(should_not_deliver, timestamp=10)
+    await coordinator.push_once(should_not_deliver, timestamp=30)
+
+    assert [
+        (
+            item["msg_type"],
+            item["event_alarm"]["event_time"],
+            item["event_recover"]["recover_time"],
+        )
+        for item in coordinator.alarm_history
+    ] == [(0, 10, 0), (1, 10, 30)]
+
+
+@pytest.mark.asyncio
+async def test_alarm_history_continues_while_ems_is_disconnected() -> None:
+    topology = _crossing_topology()
+    sessions = _session_store()
+    _login(sessions, data=False, alarm=True)
+    faults = FaultState(topology=topology, clock=lambda: 0)
+    faults.disconnect(60)
+    coordinator = PushCoordinator(
+        topology=topology,
+        sessions=sessions,
+        version=PROTOCOL_VERSION,
+        page_devices=50,
+        faults=faults,
+    )
+
+    async def should_not_deliver(
+        _url: str,
+        _payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        raise AssertionError("disconnected EMS must not deliver")
+
+    await coordinator.push_once(should_not_deliver, timestamp=10)
+    await coordinator.push_once(should_not_deliver, timestamp=30)
+
+    assert [
+        item["msg_type"] for item in coordinator.alarm_history
+    ] == [0, 1]
 
 
 @pytest.mark.asyncio

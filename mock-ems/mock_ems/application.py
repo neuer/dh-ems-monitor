@@ -426,14 +426,50 @@ class MockEmsService:
             raise ProtocolError(102)
         resource_ids = _string_list(data["resource_ids"])
         self._require_known(resource_ids, self._resources)
-        _integer_list(data["event_level"], allowed={1, 2, 3, 4, 5})
-        _integer_list(data["event_type"])
-        _integer_list(data["is_recover"], allowed={0, 1})
-        _integer_list(data["confirm_type"], allowed={1, 2, 3})
-        _integer_list(data["is_accept"], allowed={0, 1, 2})
-        _integer_list(data["masked"], allowed={0, 1})
-        _integer_list(data["cep_processed"], allowed={0, 1})
-        return {"total": 0, "alarms": []}
+        levels = _integer_list(
+            data["event_level"],
+            allowed={1, 2, 3, 4, 5},
+        )
+        event_types = _integer_list(data["event_type"])
+        recover_states = _integer_list(
+            data["is_recover"],
+            allowed={0, 1},
+        )
+        confirm_types = _integer_list(
+            data["confirm_type"],
+            allowed={1, 2, 3},
+        )
+        accept_states = _integer_list(
+            data["is_accept"],
+            allowed={0, 1, 2},
+        )
+        masked_states = _integer_list(
+            data["masked"],
+            allowed={0, 1},
+        )
+        cep_states = _integer_list(
+            data["cep_processed"],
+            allowed={0, 1},
+        )
+        alarms = [
+            item
+            for item in self.push.alarm_history
+            if _alarm_matches(
+                item,
+                begin=begin,
+                end=end,
+                resource_ids=set(resource_ids),
+                levels=set(levels),
+                event_types=set(event_types),
+                recover_states=set(recover_states),
+                confirm_types=set(confirm_types),
+                accept_states=set(accept_states),
+                masked_states=set(masked_states),
+                cep_states=set(cep_states),
+            )
+        ]
+        alarms.sort(key=_alarm_lifecycle_time)
+        return {"total": len(alarms), "alarms": alarms}
 
     @staticmethod
     def _require_known(
@@ -862,6 +898,62 @@ async def _push_loop(
         except Exception:
             LOGGER.exception("Mock EMS push cycle failed")
         await asyncio.sleep(service.config.push_interval_s)
+
+
+def _alarm_matches(
+    item: Mapping[str, Any],
+    *,
+    begin: int,
+    end: int,
+    resource_ids: set[str],
+    levels: set[int],
+    event_types: set[int],
+    recover_states: set[int],
+    confirm_types: set[int],
+    accept_states: set[int],
+    masked_states: set[int],
+    cep_states: set[int],
+) -> bool:
+    try:
+        lifecycle_time = _alarm_lifecycle_time(item)
+        alarm = item["event_alarm"]
+        level = int(alarm["event_level"])
+        event_type = int(alarm["event_type"])
+        recover_state = 1 if item["msg_type"] == 1 else 0
+        accept = item.get("event_accept") or {}
+        accept_state = 1 if int(accept.get("accept_time", 0)) > 0 else 0
+        confirm = item.get("event_confirm") or {}
+        confirm_type = 1 if int(confirm.get("confirm_time", 0)) > 0 else 0
+        masked = int(item.get("masked", 0))
+        cep_processed = int(item.get("cep_processed", 0))
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (
+        begin <= lifecycle_time <= end
+        and item.get("resource_id") in resource_ids
+        and (not levels or level in levels)
+        and (not event_types or event_type in event_types)
+        and (not recover_states or recover_state in recover_states)
+        and (not confirm_types or confirm_type in confirm_types)
+        and (not accept_states or accept_state in accept_states)
+        and (not masked_states or masked in masked_states)
+        and (not cep_states or cep_processed in cep_states)
+    )
+
+
+def _alarm_lifecycle_time(item: Mapping[str, Any]) -> int:
+    msg_type = item.get("msg_type")
+    section_name, time_name = {
+        0: ("event_alarm", "event_time"),
+        1: ("event_recover", "recover_time"),
+        2: ("event_accept", "accept_time"),
+        3: ("event_confirm", "confirm_time"),
+    }[msg_type]
+    section = item[section_name]
+    value = section[time_name]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("invalid alarm history time")
+    return value
 
 
 def _integer(value: Any) -> int:

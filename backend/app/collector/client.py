@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -149,6 +150,83 @@ class EmsNorthboundClient:
         self._spot_request_key = alternate
         return result
 
+    async def offline_value(
+        self,
+        config: EmsConnectionConfig,
+        token: str,
+        *,
+        window_start: datetime,
+        window_end: datetime,
+        point_ids: list[str],
+    ) -> list[dict[str, Any]]:
+        if (
+            not 1 <= len(point_ids) <= 100
+            or window_start.tzinfo is None
+            or window_end.tzinfo is None
+            or window_end < window_start
+            or window_end - window_start > timedelta(days=1)
+        ):
+            raise ValueError("offline_value request exceeds EMS limits")
+        data = await self._post(
+            config,
+            "/north/offline_value",
+            {
+                "start": int(window_start.timestamp()),
+                "end": int(window_end.timestamp()),
+                "resource_ids": point_ids,
+                "interval": "five",
+            },
+            token=token,
+            allow_list=True,
+        )
+        if not isinstance(data, list) or any(
+            not isinstance(item, dict) for item in data
+        ):
+            raise EmsTransportError(
+                "EMS offline_value response is malformed"
+            )
+        return data
+
+    async def offline_alarm(
+        self,
+        config: EmsConnectionConfig,
+        token: str,
+        *,
+        window_start: datetime,
+        window_end: datetime,
+        resource_ids: list[str],
+    ) -> dict[str, Any]:
+        if (
+            not resource_ids
+            or window_start.tzinfo is None
+            or window_end.tzinfo is None
+            or window_end < window_start
+            or window_end - window_start > timedelta(days=1)
+        ):
+            raise ValueError("invalid offline_alarm request")
+        data = await self._post(
+            config,
+            "/north/offline_alarm",
+            {
+                "begin_time": int(window_start.timestamp()),
+                "end_time": int(window_end.timestamp()),
+                "resource_ids": resource_ids,
+                "event_level": [1, 2, 3, 4, 5],
+                "event_type": [],
+                "is_recover": [0, 1],
+                "confirm_type": [],
+                "is_accept": [],
+                "masked": [],
+                "cep_processed": [],
+            },
+            token=token,
+        )
+        if not isinstance(data, dict):
+            raise EmsTransportError(
+                "EMS offline_alarm response is malformed"
+            )
+        return data
+
     async def aclose(self) -> None:
         await self._http.aclose()
 
@@ -159,7 +237,8 @@ class EmsNorthboundClient:
         data: dict[str, Any],
         *,
         token: str | None,
-    ) -> dict[str, Any]:
+        allow_list: bool = False,
+    ) -> dict[str, Any] | list[Any]:
         headers = {} if token is None else {"token": token}
         try:
             response = await self._http.post(
@@ -182,7 +261,10 @@ class EmsNorthboundClient:
             isinstance(code, bool)
             or not isinstance(code, int)
             or not isinstance(message, str)
-            or not isinstance(response_data, dict)
+            or (
+                not isinstance(response_data, dict)
+                and not (allow_list and isinstance(response_data, list))
+            )
         ):
             raise EmsTransportError("EMS response envelope is malformed")
         if code != 0:

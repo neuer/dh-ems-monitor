@@ -10,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 
 from mock_ems.application import ServerConfig, create_app
 from mock_ems.protocol import ERROR_MESSAGES, PROTOCOL_VERSION, ProtocolError
+from mock_ems.push import ACK
 from mock_ems.sessions import MAX_EXPIRED_TOMBSTONES, SessionStore
 from mock_ems.topology import MockConfig, build_topology
 
@@ -553,6 +554,7 @@ async def test_offline_value_enforces_limits_serialization_and_interval(
 @pytest.mark.asyncio
 async def test_offline_alarm_and_read_only_route_surface(
     client: AsyncClient,
+    clock: FakeClock,
 ) -> None:
     token = await login(client)
     app = client.app
@@ -580,6 +582,60 @@ async def test_offline_alarm_and_read_only_route_surface(
         "error_msg": "ok",
         "data": {"total": 0, "alarms": []},
     }
+
+    subscribed = await protocol_post(
+        client,
+        "/north/online_alarm_subscribe",
+        {"subscribe": True},
+        token,
+    )
+    assert subscribed["error_code"] == 0
+    injected = await client.post(
+        "/mock/trigger_alarm",
+        json={
+            "point_id": point_id,
+            "level": 2,
+            "content": "历史可查告警",
+        },
+    )
+    assert injected.json() == {"ok": True}
+
+    async def accept(
+        _url: str,
+        _payload: dict[str, object],
+    ) -> dict[str, object]:
+        return ACK
+
+    await app.state.mock_ems.push.push_once(
+        accept,
+        timestamp=int(clock()),
+    )
+    history_request = {
+        **request,
+        "begin_time": int(clock()) - 1,
+        "end_time": int(clock()) + 1,
+        "event_level": [2],
+    }
+    history = await protocol_post(
+        client,
+        "/north/offline_alarm",
+        history_request,
+        token,
+    )
+    assert history["error_code"] == 0
+    assert history["data"]["total"] == 1
+    assert history["data"]["alarms"][0]["msg_type"] == 0
+    assert history["data"]["alarms"][0]["event_alarm"]["content"] == (
+        "历史可查告警"
+    )
+
+    recovered_only = await protocol_post(
+        client,
+        "/north/offline_alarm",
+        {**history_request, "is_recover": [1]},
+        token,
+    )
+    assert recovered_only["data"] == {"total": 0, "alarms": []}
 
     unknown = await protocol_post(
         client,

@@ -4,11 +4,19 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T2_06`
-- 原因：T2-05 已完成代码、TDD、独立终审、全仓 CI、迁移与真实 Compose 生命周期验收，下一步从 T2-06 开始
-- 最近完成：T2-05 worker 告警状态机（commit 为包含本文件的提交）
-- 当前任务：T2-06
-- `READY_FOR_T2_06`：T2-06
+- 状态：`READY_FOR_T2_07`
+- 原因：T2-06 已完成代码、TDD、独立终审、全仓 CI 与真实断线回灌验收，下一步从 T2-07 开始
+- 最近完成：T2-06 断线补偿与上线初始化（commit 为包含本文件的提交）
+- 当前任务：T2-07
+- `READY_FOR_T2_07`：T2-07
+- T2-06 开始时间：2026-07-24T06:02:52+08:00；基线提交：`997fbd8`
+- T2-06 完成时间：2026-07-24T06:50:58+08:00
+- T2-06 RED：先以失败回归覆盖计划切片 / 告警优先、持久队列与 request_key 幂等、全局串行、≤100 点 / ≤1 天 / ≥2s、断点续跑、API 权限与审计、初始化互斥和事件抑制；复审继续复现无会话 / disconnect 期间 Mock 不生成历史、微秒窗口拒绝 EMS 整秒、部分响应漏检、失败请求未节流、内部 source 可伪造与非法值未过滤
+- T2-06 GREEN：最终 Python pytest 293/293、Ruff 与 24 项规格回归全绿；backfill / config_compare 共用单 cursor，跨日全部 alarm 后全部 data，批次数据与进度同事务，重启按 batches_done 续跑，reconnect 按原 Stream ID 唯一复用；初始化 API 默认 30 / 7 天且 queued / running 全局互斥
+- T2-06 数据与告警：数据固定 five 粒度、请求尝试间隔 ≥2s，active point 与 filter / finite 校验后写 source=backfill / init，异常累计 invalid_backfill_values；告警查询 active space / device / point，逐条复用既有 alarm Stream / worker 并等待持久游标，init 原文照存但不发布 WS / 内部生命周期事件
+- T2-06 真实恢复：持久 Stream 重放得到 7 组 alarm→data 共 14 个成功作业，数据 7×9 批、请求间隔约 2.02s、868 点写入 4340 条 source=backfill；45s disconnect 中探针未在线入库，Mock 在断线期形成历史，恢复后 alarm 作业 1/1 先补齐且原始流水 1 条，data 作业 9/9 后 config cursor 追到尾端
+- T2-06 初始化与安全：真实手动告警回灌以 guid 合并业务行并追加原文；真实 init_alarm 1/1 且活动初始化冲突返回 409；入口强制覆盖 EMS 伪造的 `_ingest_source`，错误与 API 响应统一脱敏，一期仍无 EMS 写接口
+- T2-06 清理与复审：所有探针业务行 / 原文 / 审计 / 作业 / Stream 命令 / 幂等标记已精确删除，Mock reset 后失败及运行中 backfill 均为 0、7 服务持续运行；独立终审 Critical / Important / Minor = 0 / 0 / 0
 - T2-05 开始时间：2026-07-24T05:34:04+08:00；基线提交：`4cfac39`
 - T2-05 完成时间：2026-07-24T06:01:35+08:00
 - T2-05 RED：先以失败回归覆盖四类报文解析、严格生命周期时钟、乱序骨架、原文流水、事务 outbox、Redis 原子提交、持久游标、坏项隔离、租约与双 consumer 失败传播；独立审查继续复现 ACK 前后校验分裂造成缺 level 报文“成功 ACK 后丢原文”，以及 `masked=[]` 触发 TypeError 后无限重试卡住告警 Stream

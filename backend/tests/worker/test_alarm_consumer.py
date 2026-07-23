@@ -416,6 +416,34 @@ async def test_old_or_duplicate_lifecycle_is_logged_without_realtime_event() -> 
 
 
 @pytest.mark.asyncio
+async def test_initialization_alarm_is_stored_without_realtime_event() -> None:
+    original = _occurrence_payload(guid="history-only")
+    payload = {
+        **original,
+        "_raw_payload": original,
+        "_ingest_source": "init",
+    }
+    row = _alarm_row(occurred=True)
+    row["guid"] = "history-only"
+    database = FakeDatabase(alarm_row=row)
+    repository = DatabaseAlarmRepository(database=database)
+    message = parse_alarm_entry(
+        _entry(payload),
+        now=datetime.fromtimestamp(200, UTC),
+    )
+
+    result = await repository.apply("14-1", message)
+
+    assert result.events == ()
+    raw_parameters = next(
+        parameters
+        for sql, parameters in database.session_value.commands
+        if "INSERT INTO alarm_msg_log" in sql
+    )
+    assert json.loads(raw_parameters["payload"]) == original
+
+
+@pytest.mark.asyncio
 async def test_unknown_accept_time_uses_first_write_sentinel() -> None:
     payload = _lifecycle_payload(2, None)
     payload["event_accept"].pop("accept_des")

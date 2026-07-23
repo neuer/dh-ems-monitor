@@ -872,6 +872,7 @@ def _normalize_alarm_push(
                 lifecycle[1]: timestamp,
             },
             "_raw_payload": dict(item),
+            "_ingest_source": "realtime",
         }
         normalized_item.pop("resource_ids", None)
         parse_alarm_payload(

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import math
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -90,6 +92,9 @@ class PushCoordinator:
         self._pending_data_by_token: dict[str, PendingData] = {}
         self._pending_by_token: dict[str, PendingAlarms] = {}
         self._undelivered_alarms: list[dict[str, Any]] = []
+        self._alarm_history: deque[dict[str, Any]] = deque(
+            maxlen=max_pending_alarms,
+        )
         self._alarm_overflow_count = 0
         self._generation = 0
         self._devices = {
@@ -110,12 +115,17 @@ class PushCoordinator:
     def alarm_overflow_count(self) -> int:
         return self._alarm_overflow_count
 
+    @property
+    def alarm_history(self) -> tuple[dict[str, Any], ...]:
+        return tuple(copy.deepcopy(item) for item in self._alarm_history)
+
     def reset(self) -> None:
         self._generation += 1
         self._active_alarms.clear()
         self._pending_data_by_token.clear()
         self._pending_by_token.clear()
         self._undelivered_alarms.clear()
+        self._alarm_history.clear()
         self._alarm_overflow_count = 0
 
     async def push_once(
@@ -124,8 +134,6 @@ class PushCoordinator:
         *,
         timestamp: int,
     ) -> None:
-        if self.faults is not None and self.faults.disconnected:
-            return
         generation = self._generation
         period = int(timestamp)
         sessions = self.sessions.active()
@@ -137,8 +145,6 @@ class PushCoordinator:
             if active_by_token.get(token) is not pending.owner:
                 self._retain_undelivered_alarms(pending.items)
                 self._pending_by_token.pop(token, None)
-        if not sessions:
-            return
 
         values = {
             point.resource_id: (
@@ -151,6 +157,14 @@ class PushCoordinator:
         alarm_sessions = [
             session for session in sessions if session.alarm_subscribed
         ]
+        disconnected = (
+            self.faults is not None and self.faults.disconnected
+        )
+        if disconnected or not alarm_sessions:
+            self._record_alarm_history_without_delivery(values, period)
+        if disconnected or not sessions:
+            return
+
         first_delivery_error: Exception | None = None
         if alarm_sessions:
             rule_transitions, next_active = self._evaluate_rules(
@@ -205,6 +219,9 @@ class PushCoordinator:
                         for item in accepted_injected
                     ),
                 ]
+                self._alarm_history.extend(
+                    copy.deepcopy(item) for item in transitions
+                )
                 self._active_alarms = next_active
                 for batch in pending_batches:
                     batch.items.extend(transitions)
@@ -306,6 +323,34 @@ class PushCoordinator:
                 pending.items.clear()
         if first_delivery_error is not None:
             raise first_delivery_error
+
+    def _record_alarm_history_without_delivery(
+        self,
+        values: Mapping[str, float],
+        period: int,
+    ) -> None:
+        rule_transitions, next_active = self._evaluate_rules(values, period)
+        injected: tuple[InjectedTransition, ...] = ()
+        if self.faults is not None:
+            if self.faults.drop_recovery:
+                rule_transitions = [
+                    item
+                    for item in rule_transitions
+                    if item["msg_type"] != 1
+                ]
+            injected = self.faults.collect_transitions(
+                event_time=period,
+            )
+        transitions = [
+            *rule_transitions,
+            *(self._injected_payload(item) for item in injected),
+        ]
+        self._alarm_history.extend(
+            copy.deepcopy(item) for item in transitions
+        )
+        self._active_alarms = next_active
+        if self.faults is not None:
+            self.faults.consume_transitions(len(injected))
 
     async def _push_data(
         self,

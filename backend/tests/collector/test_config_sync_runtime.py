@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -302,6 +303,119 @@ async def test_backfill_blocks_later_compare_in_same_stream_batch() -> None:
 
     assert service.calls == []
     assert redis.values["dcm:collector:config-sync-cursor"] == "0-0"
+
+
+@pytest.mark.asyncio
+async def test_backfill_is_executed_before_later_compare_on_same_cursor() -> None:
+    events: list[str] = []
+
+    class FakeBackfillService:
+        async def run_jobs(
+            self,
+            job_ids: list[int],
+            *,
+            point_ids: list[str],
+        ) -> None:
+            assert job_ids == [10, 11]
+            assert point_ids == ["point-1"]
+            events.append("backfill")
+
+        async def run_reconnect(
+            self,
+            *,
+            window_start: datetime,
+            window_end: datetime,
+            request_key: str,
+        ) -> None:
+            raise AssertionError(
+                (window_start, window_end, request_key)
+            )
+
+    class OrderedService(FakeService):
+        async def sync(
+            self,
+            trigger: str,
+            *,
+            job_id: int | None = None,
+        ) -> SyncJobResult:
+            events.append("compare")
+            return await super().sync(trigger, job_id=job_id)
+
+    redis = FakeRedis()
+    service = OrderedService()
+    consumer = ConfigSyncCommandConsumer(
+        redis=redis,
+        service=service,
+        backfill_service=FakeBackfillService(),
+    )
+
+    assert await consumer.process_entry(
+        "1-0",
+        {
+            "type": "backfill",
+            "job_ids": "[10,11]",
+            "point_ids": '["point-1"]',
+        },
+    )
+    assert await consumer.process_entry(
+        "2-0",
+        {
+            "type": "config_compare",
+            "trigger": "reconnect",
+        },
+    )
+
+    assert events == ["backfill", "compare"]
+    assert redis.values["dcm:collector:config-sync-cursor"] == "2-0"
+
+
+@pytest.mark.asyncio
+async def test_reconnect_command_creates_and_runs_backfill_plan() -> None:
+    calls: list[tuple[datetime, datetime]] = []
+
+    class FakeBackfillService:
+        async def run_jobs(
+            self,
+            job_ids: list[int],
+            *,
+            point_ids: list[str],
+        ) -> None:
+            raise AssertionError((job_ids, point_ids))
+
+        async def run_reconnect(
+            self,
+            *,
+            window_start: datetime,
+            window_end: datetime,
+            request_key: str,
+        ) -> None:
+            assert request_key == "collector-stream:9-0"
+            calls.append((window_start, window_end))
+
+    redis = FakeRedis()
+    consumer = ConfigSyncCommandConsumer(
+        redis=redis,
+        service=FakeService(),
+        backfill_service=FakeBackfillService(),
+    )
+
+    assert await consumer.process_entry(
+        "9-0",
+        {
+            "type": "backfill",
+            "trigger": "reconnect",
+            "window_start": "2026-07-20T00:00:00+00:00",
+            "window_end": "2026-07-20T01:00:00+00:00",
+        },
+    )
+
+    assert calls == [
+        (
+            datetime(2026, 7, 20, tzinfo=UTC),
+            datetime(2026, 7, 20, 1, tzinfo=UTC),
+        )
+    ]
+    assert redis.values["dcm:collector:config-sync-cursor"] == "9-0"
 
 
 @pytest.mark.asyncio

@@ -187,6 +187,10 @@ async def test_real_collector_runtime_connects_db_redis_and_mock_ems() -> None:
         assert redis.stream == [
             {"type": "config_compare", "trigger": "startup"}
         ]
+        command_consumer = (
+            collector_app.state.config_sync_runtime._consumer
+        )
+        assert command_consumer._backfill_service is not None
         drift_monitor = (
             collector_app.state.configuration_drift_monitor
         )

@@ -326,7 +326,11 @@ class DatabaseAlarmRepository:
                 },
             )
             row = alarm_result.mappings().one_or_none()
-            event = None if row is None else _event_for(message=message, row=row)
+            event = (
+                None
+                if row is None or message.ingest_source == "init"
+                else _event_for(message=message, row=row)
+            )
             result = AlarmWriteResult(events=() if event is None else (event,))
             await session.execute(
                 text(

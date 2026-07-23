@@ -314,10 +314,14 @@ CREATE TABLE backfill_jobs (
   batches_total integer,
   batches_done  integer NOT NULL DEFAULT 0,
   trigger       text NOT NULL,                   -- reconnect|manual|deploy
+  request_key   text,                            -- reconnect Stream idempotency key
   error         text,
   created_at    timestamptz NOT NULL DEFAULT now(),
   ended_at      timestamptz
 );
+CREATE UNIQUE INDEX ux_backfill_request_slice
+  ON backfill_jobs(request_key, kind, window_start, window_end)
+  WHERE request_key IS NOT NULL;
 
 CREATE TABLE export_jobs (
   id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

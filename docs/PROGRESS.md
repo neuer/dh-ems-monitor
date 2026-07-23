@@ -4,11 +4,21 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T2_04`
-- 原因：T2-03 已完成代码、TDD、独立终审、全仓 CI 与真实 Compose 验收，下一步从 T2-04 开始
-- 最近完成：T2-03 推送接收端点与幂等（commit 为包含本文件的提交）
-- 当前任务：T2-04
-- `READY_FOR_T2_04`：T2-04
+- 状态：`READY_FOR_T2_05`
+- 原因：T2-04 已完成代码、TDD、独立终审、全仓 CI、迁移与真实 Compose 验收，下一步从 T2-05 开始
+- 最近完成：T2-04 worker 实时数据消费（commit 为包含本文件的提交）
+- 当前任务：T2-05
+- `READY_FOR_T2_05`：T2-05
+- T2-04 开始时间：2026-07-24T04:43:47+08:00；基线提交：`f0b4827`
+- T2-04 完成时间：2026-07-24T05:32:05+08:00
+- T2-04 RED：先以失败回归覆盖报文解析、批量落库、有限值 / filter、状态乱序、Redis 原子提交、WS 契约、持久游标、坏项隔离与依赖退避；终审继续复现 DB→Redis 状态事件丢失窗、phantom point、4 MiB 批量驻留、入口积压、混合新旧点泄漏、缓存软删除增长、未来时间毒化、双 worker、同批重复与 Redis cjson 空数组破约
+- T2-04 GREEN：worker + ingress 定向 pytest 76/76；最终 `make ci` → Python 218/218（backend + mock-ems）+ frontend production build + ruff + 24 项规格回归、Compose config 与 diff check 全绿
+- T2-04 落库与恢复：active 且 parent 命中的有限测点批量 `ON CONFLICT DO NOTHING`；设备状态只按未乱序 period 前进并留历史；业务写与精确 Redis 结果同事务进入 `realtime_ingest_outbox`，Redis 成功后按 Stream `ms/seq` 数值游标清理；真实 DB 验证 outbox 保留→同 ID 精确重放→ACK 后归零
+- T2-04 Redis / WS：COUNT 1 顺序消费；Lua 在租约内原子刷新 cache、状态内部事件、metrics、cursor 与 XDEL；Redis 7 实测空点 / 全旧点均为 `points:[]`，同设备一旧一新只发布新点；internal / dead-letter 近似上限 10000 / 1000，未知、错绑、NaN / Inf / 空串 / 越界值不入 DB / cache
+- T2-04 容量与防毒化：入口先做同批 + 持久 dedup，再按新增数检查 data 32 / alarm 1024 硬高水位；真实 Lua 验证满载重复 ACK、同批重复只入 1 条、满载新增不写 dedup；period / save_time 未来偏差限 300s；每 5min HSCAN 500 项 / 批清除软删除缓存 field
+- T2-04 单实例：worker 使用 30s TTL / 10s 续租，提交 Lua 再验租约；第二真实容器在 1s 内 fail-fast 退出 1，主 worker 持续运行并续租；续租失败由 supervisor 传到进程退出，避免假活与重复发布
+- T2-04 容器：迁移 `001_realtime_ingest_outbox.sql` 已应用；最终 worker / collector 镜像与容器 SHA 分别 `3c458668bd0c...` / `614137b1f302...`，`pip check` 无破损；Stream backlog / outbox 均为 0、实时 cache 868 点，7 服务持续运行
+- T2-04 复审：独立终审 Critical / Important / Minor = 0 / 0 / 0；一期源码仍未实现或调用 EMS 写接口
 - T2-03 开始时间：2026-07-24T03:56:21+08:00；基线提交：`b8dee1d`
 - T2-03 完成时间：2026-07-24T04:42:01+08:00
 - T2-03 RED：入口模块缺失、路由缺失、来源 / token / 代理链、字段别名、生命周期时间、Lua 丢消息顺序、非对象 JSON、Redis 故障、超时、漂移任务无界、请求体先解析与超大 chunk 均先以定向回归复现
@@ -96,10 +106,10 @@
 
 ## 最近验证（2026-07-24）
 
-- `make ci` → Python pytest 187/187（backend + mock-ems）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
+- `make ci` → Python pytest 218/218（backend + mock-ems）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
 - `docker compose ... ps` → api / collector / worker / mock-ems / frontend / redis / timescaledb 共 7 服务运行；API、collector、frontend HTTP 200；Redis PONG。
 - Mock EMS 真实容器 HTTP → 登录、空间 / 设备 / 测点配置、实时值与 5min 历史值链路通过；镜像 `pip check` 通过。
-- `timescale/timescaledb:2.17.2-pg16` → 20 张业务表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式运行阶段日志无 ERROR / FATAL / PANIC。
+- `timescale/timescaledb:2.17.2-pg16` → 21 张业务表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式运行阶段日志无 ERROR / FATAL / PANIC。
 - Node 20.20.2 / npm 10.8.2 容器内执行 `npm run build` → Vite 5.4.21 production build PASS。
 
 ## Sprint 断点
@@ -108,7 +118,7 @@
 |---|---|---|---|
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
-| Sprint 2 | IN_PROGRESS | T2-03 | 推送入口 45/45；IP / token 前置鉴权、双 Stream 幂等、4 MiB / 有界漂移观测、真实数据与告警及终审通过 |
+| Sprint 2 | IN_PROGRESS | T2-04 | 实时 worker / ingress 76/76；DB outbox、单实例租约、容量 / 时间边界、Redis 7 WS 契约与终审通过 |
 | Sprint 3 | NOT_STARTED | — | — |
 | Sprint 4 | NOT_STARTED | — | — |
 | Sprint 5 | NOT_STARTED | — | — |

@@ -74,6 +74,7 @@ services:
     restart: unless-stopped
 
   worker:
+    # 持久 cursor 为单 consumer 契约：全局只允许 1 个副本，禁止 scale。
     build: ../backend
     command: ["python", "-m", "app.entry.worker"]
     env_file: [ ../.env ]

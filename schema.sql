@@ -103,6 +103,18 @@ SELECT create_hypertable('device_status_log', 'time', chunk_time_interval => INT
 CREATE INDEX idx_dsl_dev ON device_status_log(device_id, time DESC);
 SELECT add_retention_policy('device_status_log', INTERVAL '365 days');
 
+-- DB 已提交、Redis 尚未原子提交时的短生命周期重放结果。
+-- source_ms/source_seq 用数值比较清理，禁止按 Redis ID 文本排序。
+CREATE TABLE realtime_ingest_outbox (
+  source_id   text PRIMARY KEY,
+  source_ms   bigint NOT NULL,
+  source_seq  bigint NOT NULL,
+  result      jsonb NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_realtime_ingest_outbox_cursor
+  ON realtime_ingest_outbox(source_ms, source_seq);
+
 -- =====================================================================
 -- 3. 告警（本地生命周期为准，EMS 侧状态仅参考，PRD §4.5）
 -- =====================================================================

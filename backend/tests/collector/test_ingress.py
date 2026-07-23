@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from httpx import ASGITransport, AsyncClient
 import app.collector.application as collector_application
 from app.collector.application import create_collector_app
 from app.collector.ingress import (
+    ACK,
     _ENQUEUE_BATCH,
     DatabaseKnownResourceProvider,
     DatabaseIngressPolicyProvider,
@@ -49,7 +51,7 @@ class FakeRedis:
             if dedup_key in self.dedup:
                 continue
             self.dedup.add(dedup_key)
-            offset = 2 + (index - 1) * 2
+            offset = 3 + (index - 1) * 2
             fields = {
                 "kind": kind,
                 "idempotency_key": arguments[offset],
@@ -82,9 +84,7 @@ class FakePolicySession:
     ) -> FakePolicyResult | FakeKnownResult:
         if "UPDATE app_settings" in str(statement):
             assert parameters is not None
-            self.database.value["allowed_sources"] = json.loads(
-                parameters["sources"]
-            )
+            self.database.value["allowed_sources"] = json.loads(parameters["sources"])
             return FakePolicyResult(self.database.value)
         if "UNION ALL" in str(statement):
             self.database.known_reads += 1
@@ -432,11 +432,7 @@ async def test_oversized_push_is_rejected_before_ingress() -> None:
         manager=object(),
         ingress=ingress,  # type: ignore[arg-type]
     )
-    body = (
-        b'{"value":"'
-        + b"x" * (4 * 1024 * 1024)
-        + b'"}'
-    )
+    body = b'{"value":"' + b"x" * (4 * 1024 * 1024) + b'"}'
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://collector",
@@ -985,9 +981,7 @@ async def test_full_period_observes_device_presence_once() -> None:
 
     async def known_resources() -> KnownResources:
         return KnownResources(
-            devices=frozenset(
-                {"device-1", "device-2", "device-3"}
-            ),
+            devices=frozenset({"device-1", "device-2", "device-3"}),
             points=frozenset(),
             spaces=frozenset(),
         )
@@ -1199,6 +1193,120 @@ async def test_queue_failure_returns_retryable_protocol_error() -> None:
         "error_msg": "queue unavailable",
         "data": {"status": False},
     }
+
+
+@pytest.mark.asyncio
+async def test_saturated_data_stream_returns_retryable_error_without_ack() -> None:
+    class SaturatedRedis(FakeRedis):
+        async def eval(
+            self,
+            _script: str,
+            _numkeys: int,
+            *_values: str,
+        ) -> list[int]:
+            return [-1]
+
+    redis = SaturatedRedis()
+    app = _collector_app(redis, _loopback_policy)
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://collector",
+    ) as client:
+        response = await client.post(
+            "/north/online_data_push",
+            json={
+                "version": "20170714124155",
+                "data": {
+                    "period": 1_721_865_600,
+                    "page_no": 1,
+                    "page_size": 1,
+                    "devices": [],
+                },
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "error_code": 1,
+        "error_msg": "queue saturated",
+        "data": {"status": False},
+    }
+    assert redis.entries == []
+
+
+def test_ingress_lua_deduplicates_before_capacity_without_writing() -> None:
+    assert _ENQUEUE_BATCH.index("'EXISTS'") < (_ENQUEUE_BATCH.index("'XLEN'"))
+    assert _ENQUEUE_BATCH.index("'XLEN'") < (_ENQUEUE_BATCH.index("'XADD'"))
+    assert "seen_keys[dedup_key]" in _ENQUEUE_BATCH
+
+
+@pytest.mark.asyncio
+async def test_saturated_stream_still_acknowledges_an_existing_page() -> None:
+    class FullStreamRedis(FakeRedis):
+        async def eval(
+            self,
+            _script: str,
+            numkeys: int,
+            *values: str,
+        ) -> list[int]:
+            keys = values[:numkeys]
+            arguments = values[numkeys:]
+            candidates = [key for key in keys[1:] if key not in self.dedup]
+            assert int(arguments[2]) == 32
+            if 32 + len(candidates) > int(arguments[2]):
+                return [-1]
+            return []
+
+    redis = FullStreamRedis()
+    redis.dedup.add("dcm:ingress:data:dedup:1721865600:1")
+    ingress = EmsPushIngress(
+        redis=redis,
+        policy_provider=policy,
+    )
+
+    result = await ingress.receive_data(
+        {
+            "version": "20170714124155",
+            "data": {
+                "period": 1_721_865_600,
+                "page_no": 1,
+                "page_size": 1,
+                "devices": [],
+            },
+        },
+        peer_ip="172.20.0.3",
+        token=None,
+    )
+
+    assert result == ACK
+    assert redis.entries == []
+
+
+@pytest.mark.asyncio
+async def test_future_data_period_is_rejected_before_enqueue() -> None:
+    redis = FakeRedis()
+    ingress = EmsPushIngress(
+        redis=redis,
+        policy_provider=policy,
+        wall_clock=lambda: datetime.fromtimestamp(100, UTC),
+    )
+
+    with pytest.raises(ValueError, match="future"):
+        await ingress.receive_data(
+            {
+                "version": "20170714124155",
+                "data": {
+                    "period": 401,
+                    "page_no": 1,
+                    "page_size": 1,
+                    "devices": [],
+                },
+            },
+            peer_ip="172.20.0.3",
+            token=None,
+        )
+
+    assert redis.entries == []
 
 
 @pytest.mark.asyncio
@@ -1418,8 +1526,7 @@ async def test_data_period_page_and_alarm_lifecycle_are_idempotent() -> None:
     )
 
     assert [
-        (stream, fields["idempotency_key"])
-        for stream, fields in redis.entries
+        (stream, fields["idempotency_key"]) for stream, fields in redis.entries
     ] == [
         ("dcm:ingress:data", "1721865600:1"),
         (
@@ -1436,9 +1543,7 @@ async def test_data_period_page_and_alarm_lifecycle_are_idempotent() -> None:
 def test_enqueue_script_writes_stream_before_dedup_marker() -> None:
     assert "'SETNX'" not in _ENQUEUE_BATCH
     assert "'EXISTS'" in _ENQUEUE_BATCH
-    assert _ENQUEUE_BATCH.index("'XADD'") < _ENQUEUE_BATCH.index(
-        "'SET'"
-    )
+    assert _ENQUEUE_BATCH.index("'XADD'") < _ENQUEUE_BATCH.index("'SET'")
 
 
 @pytest.mark.asyncio
@@ -1545,9 +1650,7 @@ async def test_alarm_string_lifecycle_time_is_canonicalized() -> None:
     )
 
     _, fields = redis.entries[0]
-    assert fields["idempotency_key"] == (
-        "alarm%3Aaccepted:2:1721865602"
-    )
+    assert fields["idempotency_key"] == ("alarm%3Aaccepted:2:1721865602")
     queued = json.loads(fields["payload"])
     assert queued["event_accept"]["accept_time"] == 1_721_865_602
 
@@ -1583,6 +1686,35 @@ async def test_alarm_batch_uses_one_atomic_redis_round_trip() -> None:
 
     assert redis.eval_calls == 1
     assert len(redis.entries) == 2
+
+
+@pytest.mark.asyncio
+async def test_duplicate_alarm_items_in_one_batch_enqueue_once() -> None:
+    redis = FakeRedis()
+    ingress = EmsPushIngress(
+        redis=redis,
+        policy_provider=policy,
+    )
+    alarm = {
+        "guid": "alarm-duplicate",
+        "resource_id": "point-1",
+        "msg_type": 0,
+        "event_alarm": {
+            "event_time": 1_721_865_600,
+        },
+    }
+
+    await ingress.receive_alarm(
+        {
+            "version": "20170714124155",
+            "data": {"alarms": [alarm, dict(alarm)]},
+        },
+        peer_ip="172.20.0.3",
+        token=None,
+    )
+
+    assert redis.eval_calls == 1
+    assert len(redis.entries) == 1
 
 
 @pytest.mark.asyncio
@@ -1809,9 +1941,7 @@ def _collector_app(
 def _settings() -> Settings:
     return Settings(
         env="test",
-        database_url=(
-            "postgresql+asyncpg://tester:testpass@database:5432/testdb"
-        ),
+        database_url=("postgresql+asyncpg://tester:testpass@database:5432/testdb"),
         redis_url="redis://cache:6379/3",
         secret_key=Fernet.generate_key().decode("ascii"),
         jwt_secret="test-jwt-secret",

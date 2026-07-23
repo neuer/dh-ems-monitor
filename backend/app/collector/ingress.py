@@ -8,6 +8,7 @@ import logging
 import socket
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from ipaddress import ip_address, ip_network
 from time import monotonic
 from typing import Any
@@ -16,6 +17,7 @@ from urllib.parse import quote, urlsplit
 from sqlalchemy import text
 
 LOGGER = logging.getLogger(__name__)
+MAX_FUTURE_SKEW_S = 300
 
 
 ACK: dict[str, Any] = {
@@ -25,10 +27,25 @@ ACK: dict[str, Any] = {
 }
 
 _ENQUEUE_BATCH = """
-local added = {}
+local candidates = {}
+local seen_keys = {}
 for key_index = 2, #KEYS do
-  if redis.call('EXISTS', KEYS[key_index]) == 0 then
-    local argument_index = 3 + ((key_index - 2) * 2)
+  local dedup_key = KEYS[key_index]
+  if not seen_keys[dedup_key] then
+    seen_keys[dedup_key] = true
+    if redis.call('EXISTS', dedup_key) == 0 then
+      table.insert(candidates, key_index)
+    end
+  end
+end
+local pending = redis.call('XLEN', KEYS[1])
+local max_pending = tonumber(ARGV[3])
+if pending + #candidates > max_pending then
+  return {-1}
+end
+local added = {}
+for _, key_index in ipairs(candidates) do
+  local argument_index = 4 + ((key_index - 2) * 2)
     redis.call(
       'XADD',
       KEYS[1],
@@ -48,7 +65,6 @@ for key_index = 2, #KEYS do
       tonumber(ARGV[2])
     )
     table.insert(added, key_index - 1)
-  end
 end
 return added
 """
@@ -179,26 +195,17 @@ class DatabaseIngressPolicyProvider:
     async def _load(self) -> IngressPolicy:
         async with self._database.session() as session:
             result = await session.execute(
-                text(
-                    "SELECT value FROM app_settings "
-                    "WHERE key = 'ems'"
-                )
+                text("SELECT value FROM app_settings WHERE key = 'ems'")
             )
             stored = result.scalar_one_or_none()
             if self._env == "dev" and isinstance(stored, Mapping):
                 base_url = stored.get("base_url")
                 hostname = (
-                    urlsplit(base_url).hostname
-                    if isinstance(base_url, str)
-                    else None
+                    urlsplit(base_url).hostname if isinstance(base_url, str) else None
                 )
                 if not hostname:
-                    raise ValueError(
-                        "EMS ingress base_url is invalid"
-                    )
-                resolved_sources = list(
-                    await self._resolver(hostname)
-                )
+                    raise ValueError("EMS ingress base_url is invalid")
+                resolved_sources = list(await self._resolver(hostname))
                 stored_sources = stored.get(
                     "allowed_sources",
                     (),
@@ -220,11 +227,7 @@ class DatabaseIngressPolicyProvider:
                             "), updated_at = now() "
                             "WHERE key = 'ems'"
                         ),
-                        {
-                            "sources": json.dumps(
-                                resolved_sources
-                            )
-                        },
+                        {"sources": json.dumps(resolved_sources)},
                     )
                     await session.commit()
         policy = _parse_policy(stored)
@@ -265,18 +268,12 @@ class DatabaseKnownResourceProvider:
     async def __call__(self) -> KnownResources:
         now = self._clock()
         cached = self._cached
-        if (
-            cached is not None
-            and now - self._cached_at < self._cache_ttl_s
-        ):
+        if cached is not None and now - self._cached_at < self._cache_ttl_s:
             return cached
         async with self._lock:
             now = self._clock()
             cached = self._cached
-            if (
-                cached is not None
-                and now - self._cached_at < self._cache_ttl_s
-            ):
+            if cached is not None and now - self._cached_at < self._cache_ttl_s:
                 return cached
             async with self._database.session() as session:
                 result = await session.execute(
@@ -298,13 +295,8 @@ class DatabaseKnownResourceProvider:
                 "point": set(),
             }
             for resource_id, resource_kind in rows:
-                if (
-                    not isinstance(resource_id, str)
-                    or resource_kind not in groups
-                ):
-                    raise ValueError(
-                        "invalid known resource row"
-                    )
+                if not isinstance(resource_id, str) or resource_kind not in groups:
+                    raise ValueError("invalid known resource row")
                 groups[resource_kind].add(resource_id)
             resources = KnownResources(
                 spaces=frozenset(groups["space"]),
@@ -326,6 +318,7 @@ class EmsPushIngress:
         known_resources: KnownResourceProvider | None = None,
         max_pending_periods: int = 4,
         max_drift_queue: int = 32,
+        wall_clock: Callable[[], datetime] = (lambda: datetime.now(UTC)),
     ) -> None:
         if max_pending_periods <= 0:
             raise ValueError("max_pending_periods must be positive")
@@ -341,8 +334,9 @@ class EmsPushIngress:
         ] = {}
         self._period_lock = asyncio.Lock()
         self._max_pending_periods = max_pending_periods
-        self._drift_queue: asyncio.Queue[_DriftObservation] = (
-            asyncio.Queue(maxsize=max_drift_queue)
+        self._wall_clock = wall_clock
+        self._drift_queue: asyncio.Queue[_DriftObservation] = asyncio.Queue(
+            maxsize=max_drift_queue
         )
         self._drift_worker: asyncio.Task[None] | None = None
 
@@ -369,6 +363,7 @@ class EmsPushIngress:
         normalized = _normalize_data_push(
             payload,
             expected_version=policy.expected_version,
+            now=self._wall_clock(),
         )
         data = normalized["data"]
         idempotency_key = f"{data['period']}:{data['page_no']}"
@@ -376,10 +371,10 @@ class EmsPushIngress:
             stream="dcm:ingress:data",
             kind="data",
             ttl_s=172_800,
+            max_pending_items=32,
             items=(
                 (
-                    "dcm:ingress:data:dedup:"
-                    f"{idempotency_key}",
+                    f"dcm:ingress:data:dedup:{idempotency_key}",
                     idempotency_key,
                     json.dumps(
                         normalized,
@@ -394,9 +389,7 @@ class EmsPushIngress:
             and self._drift_monitor is not None
             and self._known_resources is not None
         ):
-            self._schedule_drift(
-                _data_drift_observation(normalized)
-            )
+            self._schedule_drift(_data_drift_observation(normalized))
         return ACK
 
     async def receive_alarm(
@@ -421,8 +414,7 @@ class EmsPushIngress:
         )
         queue_items = tuple(
             (
-                "dcm:ingress:alarm:dedup:"
-                f"{_alarm_idempotency_key(item)}",
+                f"dcm:ingress:alarm:dedup:{_alarm_idempotency_key(item)}",
                 _alarm_idempotency_key(item),
                 json.dumps(
                     item,
@@ -436,6 +428,7 @@ class EmsPushIngress:
             stream="dcm:ingress:alarm",
             kind="alarm",
             ttl_s=7_776_000,
+            max_pending_items=1_024,
             items=queue_items,
         )
         if (
@@ -446,8 +439,7 @@ class EmsPushIngress:
             self._schedule_drift(
                 _AlarmDriftObservation(
                     resource_ids=tuple(
-                        items[item_index - 1]["resource_id"]
-                        for item_index in added
+                        items[item_index - 1]["resource_id"] for item_index in added
                     )
                 )
             )
@@ -493,15 +485,9 @@ class EmsPushIngress:
         if self._drift_queue.full():
             self._drift_queue.get_nowait()
             self._drift_queue.task_done()
-            LOGGER.warning(
-                "EMS ingress drift queue full; "
-                "discarded oldest observation"
-            )
+            LOGGER.warning("EMS ingress drift queue full; discarded oldest observation")
         self._drift_queue.put_nowait(observation)
-        if (
-            self._drift_worker is None
-            or self._drift_worker.done()
-        ):
+        if self._drift_worker is None or self._drift_worker.done():
             self._drift_worker = asyncio.create_task(
                 self._run_drift_worker(),
                 name="ems-ingress-drift",
@@ -532,6 +518,7 @@ class EmsPushIngress:
         stream: str,
         kind: str,
         ttl_s: int,
+        max_pending_items: int,
         items: tuple[tuple[str, str, str], ...],
     ) -> tuple[int, ...]:
         if not items:
@@ -540,6 +527,7 @@ class EmsPushIngress:
         arguments = [
             kind,
             str(ttl_s),
+            str(max_pending_items),
             *(
                 value
                 for _, idempotency_key, payload in items
@@ -553,7 +541,6 @@ class EmsPushIngress:
                 *keys,
                 *arguments,
             )
-            return tuple(int(value) for value in result)
         except Exception as exc:
             LOGGER.warning(
                 "EMS ingress queue unavailable: %s",
@@ -563,14 +550,16 @@ class EmsPushIngress:
                 1,
                 "queue unavailable",
             ) from exc
+        added = tuple(int(value) for value in result)
+        if -1 in added:
+            raise IngressRejection(1, "queue saturated")
+        return added
 
     async def _require_token(self, token: str | None) -> None:
         if token is None:
             return
         try:
-            active = await self._redis.get(
-                "dcm:ems:active_token"
-            )
+            active = await self._redis.get("dcm:ems:active_token")
             if isinstance(active, bytes):
                 active = active.decode("utf-8")
         except Exception as exc:
@@ -582,10 +571,7 @@ class EmsPushIngress:
                 1,
                 "receiver unavailable",
             ) from exc
-        if (
-            not isinstance(active, str)
-            or not hmac.compare_digest(active, token)
-        ):
+        if not isinstance(active, str) or not hmac.compare_digest(active, token):
             raise IngressRejection(2, "token invalid")
 
     async def _observe_data_resources(
@@ -598,14 +584,10 @@ class EmsPushIngress:
         known = await provider()
         for device_id in observation.devices:
             if device_id not in known.devices:
-                await self._drift_monitor.observe_unknown_resource(
-                    device_id
-                )
+                await self._drift_monitor.observe_unknown_resource(device_id)
         for point_id in observation.points:
             if point_id not in known.points:
-                await self._drift_monitor.observe_unknown_resource(
-                    point_id
-                )
+                await self._drift_monitor.observe_unknown_resource(point_id)
         completed = await self._add_period_page(
             period=observation.period,
             page_no=observation.page_no,
@@ -628,9 +610,7 @@ class EmsPushIngress:
         known = await provider()
         for resource_id in observation.resource_ids:
             if resource_id not in known.all:
-                await self._drift_monitor.observe_unknown_resource(
-                    resource_id
-                )
+                await self._drift_monitor.observe_unknown_resource(resource_id)
 
     async def _add_period_page(
         self,
@@ -643,10 +623,7 @@ class EmsPushIngress:
         async with self._period_lock:
             pending = self._period_pages.get(period)
             if pending is None:
-                if (
-                    len(self._period_pages)
-                    >= self._max_pending_periods
-                ):
+                if len(self._period_pages) >= self._max_pending_periods:
                     oldest = min(self._period_pages)
                     if period < oldest:
                         return None
@@ -668,6 +645,7 @@ def _normalize_data_push(
     payload: object,
     *,
     expected_version: str,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     if not isinstance(payload, Mapping):
         raise ValueError("invalid EMS data push")
@@ -677,6 +655,9 @@ def _normalize_data_push(
     if not isinstance(data, Mapping):
         raise ValueError("invalid EMS data push")
     period = _positive_integer(data.get("period"), "period")
+    current = now or datetime.now(UTC)
+    if period > int(current.timestamp()) + MAX_FUTURE_SKEW_S:
+        raise ValueError("future EMS period")
     page_no = _positive_integer(data.get("page_no"), "page_no")
     if (
         "page_size" in data
@@ -693,9 +674,13 @@ def _normalize_data_push(
         isinstance(device, Mapping) for device in devices
     ):
         raise ValueError("invalid EMS devices")
-    normalized_devices = [
-        _normalize_device(device) for device in devices
-    ]
+    normalized_devices = [_normalize_device(device) for device in devices]
+    if any(
+        point["save_time"] > period + MAX_FUTURE_SKEW_S
+        for device in normalized_devices
+        for point in (device["points"] or ())
+    ):
+        raise ValueError("future EMS point save_time")
     normalized = dict(payload)
     normalized["data"] = {
         **dict(data),
@@ -717,9 +702,7 @@ def _data_drift_observation(
         period=data["period"],
         page_no=data["page_no"],
         page_size=data["page_size"],
-        devices=frozenset(
-            device["resource_id"] for device in devices
-        ),
+        devices=frozenset(device["resource_id"] for device in devices),
         points=frozenset(
             point["resource_id"]
             for device in devices
@@ -758,9 +741,7 @@ async def _resolve_host_addresses(host: str) -> tuple[str, ...]:
         None,
         type=socket.SOCK_STREAM,
     )
-    return tuple(
-        sorted({str(record[4][0]) for record in records})
-    )
+    return tuple(sorted({str(record[4][0]) for record in records}))
 
 
 def _network_values(
@@ -780,11 +761,7 @@ def _network_values(
 def _normalize_device(device: Mapping[str, Any]) -> dict[str, Any]:
     resource_id = _resource_id(device)
     status = device.get("status")
-    if (
-        isinstance(status, bool)
-        or not isinstance(status, int)
-        or status not in {0, 1}
-    ):
+    if isinstance(status, bool) or not isinstance(status, int) or status not in {0, 1}:
         raise ValueError("invalid EMS device status")
     points = device.get("points")
     if points is not None and (
@@ -797,9 +774,7 @@ def _normalize_device(device: Mapping[str, Any]) -> dict[str, Any]:
         "resource_id": resource_id,
         "status": status,
         "points": (
-            None
-            if points is None
-            else [_normalize_point(point) for point in points]
+            None if points is None else [_normalize_point(point) for point in points]
         ),
     }
     normalized.pop("resource_ids", None)
@@ -812,11 +787,7 @@ def _normalize_point(point: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(real_value, str):
         raise ValueError("invalid EMS point real_value")
     save_time = point.get("save_time")
-    if (
-        isinstance(save_time, bool)
-        or not isinstance(save_time, int)
-        or save_time < 0
-    ):
+    if isinstance(save_time, bool) or not isinstance(save_time, int) or save_time < 0:
         raise ValueError("invalid EMS point save_time")
     normalized = {
         **dict(point),
@@ -875,18 +846,12 @@ def _normalize_alarm_push(
                 section,
                 Mapping,
             ):
-                raise ValueError(
-                    f"invalid EMS alarm {section_name}"
-                )
+                raise ValueError(f"invalid EMS alarm {section_name}")
         section = item.get(lifecycle[0])
         if not isinstance(section, Mapping):
-            raise ValueError(
-                f"invalid EMS alarm {lifecycle[0]}"
-            )
+            raise ValueError(f"invalid EMS alarm {lifecycle[0]}")
         if lifecycle[1] not in section:
-            raise ValueError(
-                f"invalid EMS alarm {lifecycle[1]}"
-            )
+            raise ValueError(f"invalid EMS alarm {lifecycle[1]}")
         timestamp = _alarm_lifecycle_time(
             section[lifecycle[1]],
             name=lifecycle[1],
@@ -909,11 +874,7 @@ def _normalize_alarm_push(
 
 def _resource_id(item: Mapping[str, Any]) -> str:
     value = item.get("resource_id", item.get("resource_ids"))
-    if (
-        isinstance(value, list)
-        and len(value) == 1
-        and isinstance(value[0], str)
-    ):
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], str):
         value = value[0]
     if not isinstance(value, str) or not value:
         raise ValueError("invalid EMS resource_id")
@@ -937,10 +898,7 @@ def _alarm_idempotency_key(item: Mapping[str, Any]) -> str:
             separators=(",", ":"),
             sort_keys=True,
         )
-        timestamp_key = (
-            "unknown-"
-            f"{hashlib.sha256(canonical.encode()).hexdigest()}"
-        )
+        timestamp_key = f"unknown-{hashlib.sha256(canonical.encode()).hexdigest()}"
     else:
         timestamp_key = str(timestamp)
     guid = quote(item["guid"], safe="")
@@ -956,17 +914,10 @@ def _alarm_lifecycle_time(
     if allow_unknown and (
         value is None
         or value == ""
-        or (
-            not isinstance(value, bool)
-            and value in (0, "0")
-        )
+        or (not isinstance(value, bool) and value in (0, "0"))
     ):
         return None
-    if (
-        allow_unknown
-        and isinstance(value, str)
-        and value.isdecimal()
-    ):
+    if allow_unknown and isinstance(value, str) and value.isdecimal():
         value = int(value)
     return _positive_integer(value, name)
 
@@ -989,9 +940,7 @@ def _source_ip(
     ):
         return str(peer)
     forwarded = [
-        ip_address(value.strip())
-        for value in forwarded_for.split(",")
-        if value.strip()
+        ip_address(value.strip()) for value in forwarded_for.split(",") if value.strip()
     ]
     if not forwarded:
         raise ValueError("invalid forwarded source")
@@ -1013,7 +962,4 @@ def _require_allowed_source(
 
 
 def _in_networks(address: Any, networks: tuple[str, ...]) -> bool:
-    return any(
-        address in ip_network(value, strict=False)
-        for value in networks
-    )
+    return any(address in ip_network(value, strict=False) for value in networks)

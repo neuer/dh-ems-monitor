@@ -36,6 +36,8 @@ backend 同一镜像三入口：`python -m app.entry.api` / `app.entry.collector
 - **首启种子行为**：api 启动时若 `app_settings.ems.base_url` 为占位值（含 `EMS_IP`），且 `ENV=dev`，则覆写为 §1 的 dev 三方约定值。生产环境绝不自动覆写。
 - **会话运行态**：collector 的 active token 写 Redis `dcm:ems:active_token` 并仅在内存保留同一份；每次成功建链 / 心跳把 UTC 时间写 `dcm:ems:last_healthy_at`。token 清除时保留该 checkpoint，使计划停机、进程重启或检测延迟后的补数窗口从最后一次确认健康时刻开始，不漏掉检测期。
 - **恢复触发顺序**：重登 / 重启后先完成数据订阅与告警订阅，再把 backfill、config_compare 依次 XADD 到同一 `dcm:collector:jobs` Stream；后续任务消费者必须按 Stream ID 全局串行处理，禁止把两类恢复任务并行分发。fatal 或后台会话任务退出时 collector `/healthz` 返回 503；DB / Redis 短暂失败进入 1→60s 退避，不能静默结束任务。
+- **实时数据 worker**：从 `dcm:ingress:data` 以持久游标 `dcm:worker:data-cursor` 顺序消费；该游标是单 consumer 契约，worker 全局只允许 1 个副本、禁止 scale，并以 `dcm:worker:data-lease`（TTL 30s、每 10s 续租）运行时强制互斥，第二副本启动立即失败，续租失败令 consumer 与进程退出以交给 Compose 重启。新部署从 `0-0` 追赶，单次 XREAD 固定 1 项、阻塞 1s（单页请求体上限 4 MiB），依赖失败按 1→60s 退避。每页在同一 DB 事务批量 `point_values ON CONFLICT DO NOTHING`、更新未乱序的设备状态、记录状态变化，并以 Redis Stream ID 为键把本次精确结果写 `realtime_ingest_outbox`；随后一个带租约校验的 Redis Lua 原子刷新缓存 / 发布增量 / 写内部事件 / 计数 / 推进游标 / XDEL 原 Stream 项，成功后按数值游标删除该项及更早 outbox。DB 已提交而 Redis 未提交时重放 outbox，不重复写状态历史；Redis 已提交但删除 outbox 失败时，下一次成功 ACK、异常恢复轮或启动按游标的 `ms/seq` 数值列清理，禁止按 ID 字符串比较。
+- **实时数据 Redis 键**：`dcm:realtime:points` Hash 的 field 为 point_id、value 为 `{"value":"EMS原字符串","save_time":Unix秒,"source":"realtime"}`，仅允许同时间或更新时间覆盖；只接受 DB 中 active 且 parent_id 命中报文设备的测点，有限值且命中 filter min/max 才进入 DB / cache，未知、错绑、NaN / Inf / 空串 / 越界值丢弃并累计 `dcm:worker:metrics.invalid_realtime_values`。worker 启动后每 5min 以 HSCAN 500 项 / 批对 active point 集，HDEL 已软删除的历史 field；混合新旧页的 WS points 只包含本次实际刷新成功的点，状态变化仍可携带空 points。设备状态变化写 `dcm:internal:events`（近似上限 10000 项），WS 增量统一 PUBLISH 到 `dcm:ws:events` 且消息体严格使用 §9 的 `ch/type/data`；结构损坏的队列项只记录 error type 到 `dcm:worker:data-dead-letter`（近似上限 1000 项）后推进游标，绝不记录大 payload。period 及 save_time 允许的未来时钟偏差固定为 300s，且 save_time 不得超过 period + 300s，超限报文不得污染 last_seen / cache。
 - SECRET_KEY 的 dev 默认值是合法 Fernet key，仅限开发；`docs/OPS.md` 必须写明生产生成方式。
 
 ## 4. 依赖钉死（主版本，禁止替换）
@@ -149,7 +151,7 @@ vite proxy：`/api` 与 `/api/v1/ws`(ws:true) → `http://api:8000`。UI 唯一�
 - 只信任显式配置的反向代理，未启用可信代理时使用 socket peer IP；启用时只接受最后一跳可信代理写入的转发头，禁止直接信任任意 `X-Forwarded-For`。
 - token 头存在时使用常量时间比较；来源或 token 校验失败不得入 Redis Stream，并按 V2.23 错误 envelope 返回，日志不记录 token。
 - socket peer / 可信代理链与可选 token 必须在读取请求体前完成校验。单次数据页或告警批请求体上限固定为 4 MiB；先校验 `Content-Length`，无该头时按 ASGI chunk 累加前检查，超限以 V2.23 失败 envelope 拒绝且不调用入队。
-- 实时数据与告警分别写入 `dcm:ingress:data` / `dcm:ingress:alarm`。Lua 内按 `EXISTS → XADD → SET EX` 排序，Redis 异常时宁可重试后重复、不得先留下幂等键而丢消息；数据 `(period,page_no)` 幂等键保留 2 天，告警生命周期键保留 90 天。
+- 实时数据与告警分别写入 `dcm:ingress:data` / `dcm:ingress:alarm`。Lua 先用 EXISTS 筛出尚未去重的 candidates，再以 `XLEN + candidates` 检查硬高水位（data 32 项、alarm 1024 项），最后按 `XADD → SET EX` 写新增项；达到容量时不写 Stream、不写幂等键并返回可重试失败 envelope，EMS 保留同一页 / 生命周期重试，绝不先成功 ACK；已经入队的重复项即使 Stream 已满也返回成功 ACK，避免无限重试。Redis 异常时宁可重试后重复、不得先留下幂等键而丢消息；数据 `(period,page_no)` 幂等键保留 2 天，告警生命周期键保留 90 天。入口同时执行 300s 未来时钟偏差与 `save_time <= period + 300s` 校验，异常报文不入队。
 - 配置漂移检查只运行一个后台 worker，ACK 路径只投递轻量资源 ID 观测；待处理队列固定 32 条，满载时丢弃最旧观测并保留最新观测、记录 warning，避免慢 DB / Redis 导致任务与完整推送报文无界驻留。分页完整性同时最多跟踪 4 个未完成 period；新 period 到来时淘汰最旧 period，迟到的更旧 period 不重新占位。上述漂移观测不影响已经成功入 Stream 的原始推送。
 
 ### 12.2 Webhook SSRF

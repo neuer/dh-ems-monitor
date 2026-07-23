@@ -15,11 +15,12 @@
 | `docs/DEV-SPEC.md` | **运行时具体化规格**：自主运行边界、端口拓扑、依赖钉死、dev 模拟（MOCK_AD / NOTIFY_MODE=fake）、Mock 数据字典、控制面与 WS 报文契约 |
 | `docs/AUTOPILOT.md` | 目标模式的顺序、恢复、停止条件和完成声明 |
 | `docs/READINESS.md` / `docs/PROGRESS.md` | 开工机器门禁与中断恢复断点 |
+| `docs/UI_BASELINE.md` | UI 原型保真锁、原件 hash 与一期范围映射 |
 | `deploy/docker-compose.dev.yml` | 开发编排成品（与 DEV-SPEC §1 一致，补 Dockerfile 即可起） |
 | `.env.example` | 全量环境变量成品，`cp .env.example .env` 即可运行 dev |
 | `docs/PRD.md` | 需求规格 v1.4 —— **唯一事实源**（含决策记录 D1–D20、Mock EMS 规范 §12） |
 | `docs/共济基础设施监控数据接入标准V2.23.pdf` | EMS 协议事实源原件，只读保留 |
-| `docs/ui-prototype.html` | 高保真 UI 原型；当前待补，缺失时完整目标模式保持 NO-GO |
+| `docs/design_handoff_dcim_monitoring/` | 高保真 UI handoff：主原型、交互说明、数据说明与只读运行时；原件不得擅自修改 |
 | `docs/archive/` | PRD 历史版本 v1.0–v1.3（仅存档，勿作为开发依据） |
 
 ## 开工门禁
@@ -35,8 +36,8 @@ python3 scripts/verify_spec.py
 
 ## 当前准备状态
 
-- V2.23 协议、PRD v1.4、OpenAPI、schema、任务边界和无人值守控制面已对齐并可自动回归。
-- `docs/ui-prototype.html` 尚未提供，当前完整 Sprint 0–6 目标仍为 `NO-GO`；详见 `docs/READINESS.md`。
+- V2.23 协议、PRD v1.4、OpenAPI、schema、UI handoff、任务边界和无人值守控制面已对齐并可自动回归。
+- `docs/design_handoff_dcim_monitoring/` 已作为 UI 唯一事实源；一期页面保真、mobile / bigscreen / EMS 写能力不越过 PRD 的映射见 `docs/UI_BASELINE.md`。
 - 本机 Docker、端口、Git 工作树和磁盘空间均由预检实时判断；预检不会清理或停止其他项目。
 
 ## 尚待回填

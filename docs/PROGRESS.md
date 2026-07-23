@@ -4,9 +4,9 @@
 
 ## 当前状态
 
-- 状态：`BLOCKED_BEFORE_SPRINT_0`
-- 原因：`BLOCKED_UI_PROTOTYPE`；本机动态资源需由 `scripts/preflight.py` 复核
-- 最近完成：规格收口（以包含本文件的当前 HEAD 为准；原始规格包基线 `38a18f7`）
+- 状态：`READY_FOR_SPRINT_0`
+- 原因：无静态阻塞；启动时仍需 `scripts/preflight.py` 复核动态环境
+- 最近完成：UI handoff 登记与一期保真映射（以包含本文件的当前 HEAD 为准；原始规格包基线 `38a18f7`）
 - 当前任务：无
 - `IN_PROGRESS`：无
 
@@ -20,14 +20,14 @@
 | A13 开发 / 发布边界 | READY | PRD、DEV-SPEC、TASKS |
 | 端口与规模可覆盖 | READY | Compose + `.env.example` |
 | 无人值守控制面 | READY | AUTOPILOT、READINESS、preflight |
-| UI 视觉事实源 | BLOCKED | 等待 `docs/ui-prototype.html` |
+| UI 视觉事实源 | READY | `docs/design_handoff_dcim_monitoring/` + `docs/UI_BASELINE.md`，原件 hash 锁定 |
 
 ## 最近验证（2026-07-23）
 
-- `python3 scripts/verify_spec.py` → `SPEC_VERIFY=PASS`（10 项规格回归、OpenAPI 引用、Compose config、diff check）。
+- `python3 scripts/verify_spec.py` → `SPEC_VERIFY=PASS`（13 项规格 / UI 基线回归、OpenAPI 引用、Compose config、diff check）。
 - `ruff check scripts tests/spec` → PASS。
 - `timescale/timescaledb:2.17.2-pg16` 隔离 tmpfs 初始化 → 20 张业务表创建成功；乱序告警骨架插入与活动索引谓词验证通过。
-- `python3 scripts/preflight.py` → 仅 UI 缺失与提交前工作树非 clean 为 BLOCKED；其余工具、Docker、磁盘和端口检查通过。
+- UI handoff 浏览器核对 → 9 个桌面视图均可达；移动总览 / 告警、1920×1080 大屏和关键筛选分页状态完成视觉抽查；一期冲突已映射到 `docs/UI_BASELINE.md`。
 
 ## Sprint 断点
 

@@ -6,7 +6,7 @@
 
 - 唯一产品事实源：`docs/PRD.md`（v1.4 已确认开发基线），条款冲突时以 PRD 为准
 - EMS 协议事实源：`docs/共济基础设施监控数据接入标准V2.23.pdf`（原件只读保存）；协议字段、错误码与 ACK 以该 PDF 为准，产品侧容错与限制以 PRD 为准
-- 视觉与信息架构基准：`docs/ui-prototype.html`（含设计 tokens 与实现要点页）；文件缺失时按 `docs/READINESS.md` 停在 T3-04 前，不自行臆造视觉规范
+- UI 唯一事实源：`docs/design_handoff_dcim_monitoring/`；先完整阅读目录内 `README.md`、`SPEC_DATA_AND_API.md` 与主 HTML，再按 `docs/UI_BASELINE.md` 做一期范围映射。原型经过打磨，禁止擅自重设计、简化或改动原件
 - 契约：`openapi.yaml`（平台 API + EMS 推送接收）、`schema.sql`（数据库结构，初始化挂载，**不用 ORM create_all**）
 - 任务顺序：`TASKS.md`，逐项执行、逐项 commit
 - **运行时具体值**（自主边界、端口拓扑、依赖钉死、dev 模拟、Mock 数据字典、报文形状）：`docs/DEV-SPEC.md`，与本文件同级约束
@@ -33,7 +33,7 @@ backend/tests/
 frontend/src/{views,components,stores,api,styles}/
 mock-ems/
 deploy/{docker-compose.dev.yml,docker-compose.prod.yml,migrations/,nginx/}
-docs/{PRD.md,DEV-SPEC.md,ui-prototype.html,DECISIONS.md,OPS.md}
+docs/{PRD.md,DEV-SPEC.md,UI_BASELINE.md,design_handoff_dcim_monitoring/,DECISIONS.md,OPS.md}
 tests/e2e/
 ```
 
@@ -49,6 +49,8 @@ tests/e2e/
 8. **凭据加密**：EMS 口令、短信密钥、webhook secret 用 SECRET_KEY（Fernet）加密落库；任何日志与 API 响应不得出现明文。
 9. **审计**：确认 / 关闭 / 静默增删改 / 配置变更 / 手动同步 / 导出 / 登录，全部写 `audit_logs`（含前后值）。
 10. **通知模板纯文本**，不含任何链接（PRD D13）；降噪顺序固定：静默 → 防抖 → 风暴。
+
+**UI 保真边界**：一期范围内的页面按 `docs/UI_BASELINE.md` 像素级靠近原型；原型中 bigscreen、mobile、规则写入和控制量写入只保留设计参考，不得据此突破 PRD D4 / D5 / D13 / D14。原型后端建议不能覆盖平台 `openapi.yaml`。
 
 ## 环境变量（.env.example 同步维护）
 
@@ -81,7 +83,7 @@ TZ_DISPLAY=Asia/Shanghai
 - 同一 EMS 账号登录互踢：collector 必须全局单实例；dev 里如果起了两个 collector，会看到相互踢下线的假故障。
 - ECharts 容器从 display:none 变可见后必须 `resize()`；DI 曲线 `step:'end'` + 取 `last`。
 - WS 鉴权用连接后首条消息带 JWT，不要放 query string（会进访问日志）。
-- 表格内 details/summary 弹层注意 z-index 与溢出裁剪（原型 `.menu` 已给方案）。
+- 表格、详情层、筛选和分页严格沿用 handoff 的密度、层级与交互；ECharts 替代手写 SVG 时保持同等线宽、留白和信息量。
 - openpyxl 大导出用 `write_only=True` 流式写，避免内存爆。
 - 中文文件名下载响应头用 `filename*=UTF-8''` 编码。
 

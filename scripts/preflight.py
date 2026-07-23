@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -79,7 +80,7 @@ def main() -> int:
     required = {
         "PRD": ROOT / "docs/PRD.md",
         "EMS V2.23 PDF": ROOT / "docs/共济基础设施监控数据接入标准V2.23.pdf",
-        "UI prototype": ROOT / "docs/ui-prototype.html",
+        "UI baseline": ROOT / "docs/UI_BASELINE.md",
         "AUTOPILOT": ROOT / "docs/AUTOPILOT.md",
         "PROGRESS": ROOT / "docs/PROGRESS.md",
     }
@@ -88,6 +89,32 @@ def main() -> int:
         if name == "EMS V2.23 PDF" and valid:
             valid = path.stat().st_size > 500_000 and path.read_bytes()[:4] == b"%PDF"
         checks.append(Check(name, valid, str(path.relative_to(ROOT)) if valid else f"missing: {path.relative_to(ROOT)}"))
+
+    handoff = ROOT / "docs/design_handoff_dcim_monitoring"
+    expected_ui = {
+        "README.md": "fb580cd956a55895e2fa9f1c7ffb8fe86b77bc7744197b604f8bea9de061dd9d",
+        "SPEC_DATA_AND_API.md": "9d36a75cc25d1285581f5b75bfa0940055c581fca49f006b72d1be7897898b2a",
+        "support.js": "c60c49083997f51a592df118c0068475337afd20b8cfd8e1cd9d5eb0c7e254f6",
+        "监控预警系统.dc.html": "2006dd5ff95b0b77ca08a5a179caad9f5dac4be49d8fc537278c0723d1c7253e",
+    }
+    mismatches: list[str] = []
+    for filename, expected_digest in expected_ui.items():
+        path = handoff / filename
+        if not path.is_file():
+            mismatches.append(f"missing {filename}")
+            continue
+        actual_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual_digest != expected_digest:
+            mismatches.append(f"changed {filename}")
+    checks.append(
+        Check(
+            "UI handoff",
+            not mismatches,
+            "design_handoff_dcim_monitoring hashes match"
+            if not mismatches
+            else "; ".join(mismatches),
+        )
+    )
 
     checks.append(Check("Python", sys.version_info >= (3, 12), sys.version.split()[0]))
 

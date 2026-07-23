@@ -13,11 +13,11 @@ python3 scripts/verify_spec.py
 
 两条命令都返回 0、`git status --short` 为空，才允许启动“完成 Sprint 0–6 开发 DoD”的目标。预检返回 2 表示存在已知阻塞，禁止通过降低阈值、跳过文件或停止其他项目来伪造 READY。
 
-当前 `docs/ui-prototype.html` 缺失，因此全程目标在该文件补入并通过预检前是 NO-GO；若只授权执行 T0–T2，必须把目标明确限制在 T2 DoD，不能越过 T3-04。
+UI 输入已登记为 `docs/design_handoff_dcim_monitoring/`。进入 T3-04 前必须完整阅读该目录与 `docs/UI_BASELINE.md`；原型文件只读，范围内页面以保真复刻为目标，不得自行改版。
 
 ## 2. 固定执行顺序
 
-1. 读取 `AGENTS.md`、PRD、DEV-SPEC、TASKS、READINESS、PROGRESS 和当前任务涉及的契约。
+1. 读取 `AGENTS.md`、PRD、DEV-SPEC、TASKS、READINESS、PROGRESS 和当前任务涉及的契约；前端任务还必须完整读取 `docs/UI_BASELINE.md` 与 `docs/design_handoff_dcim_monitoring/`。
 2. 只选择 TASKS 中第一个未完成任务；在 `docs/PROGRESS.md` 记录任务、开始时间和基线提交。
 3. 先写能证明缺口的失败测试并运行，保存 RED 证据。
 4. 实现最小闭环；一期任何代码都不得实现或调用 `set_event_rules`、`/north/setting`。
@@ -51,7 +51,7 @@ python3 scripts/verify_spec.py
 ## 5. 必须停止并交还人工的条件
 
 - `scripts/preflight.py` 任一 BLOCKED 项，或磁盘可用空间低于门槛。
-- UI 原型缺失且下一个任务是 T3-04。
+- UI handoff 文件缺失、hash 变化，或实现需要偏离已确认的视觉 / 交互基线。
 - 需要真实 EMS 账号、防火墙、北向独占会话、真实通知外发、生产密钥或内部 CA 签发。
 - 需要写 EMS、删除外部资源、改动其他仓库 / worktree，或发现与 PRD 冲突且无法用最简单方案消解。
 - 发现疑似密钥、个人信息、未知用户改动，或测试结果与 PROGRESS 记录不一致。

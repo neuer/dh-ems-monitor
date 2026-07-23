@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 import unittest
 from pathlib import Path
@@ -29,7 +30,8 @@ class SpecClosureTests(unittest.TestCase):
         self.assertGreater(vendor_pdf.stat().st_size, 500_000)
         agents = read("AGENTS.md")
         self.assertIn(vendor_pdf.name, agents)
-        self.assertIn("BLOCKED_UI_PROTOTYPE", read("docs/READINESS.md"))
+        self.assertIn("design_handoff_dcim_monitoring", agents)
+        self.assertIn("UI handoff", read("docs/READINESS.md"))
 
     def test_ems_push_ack_uses_v223_envelope(self) -> None:
         expected = '{"error_code":0,"error_msg":"ok","data":{"status":true}}'
@@ -99,6 +101,48 @@ class SpecClosureTests(unittest.TestCase):
         self.assertIn("20 表", read("README.md"))
         self.assertIn("§9.1 八项", read("TASKS.md"))
         self.assertIsNone(re.search(r"§9\.1 七项", read("TASKS.md")))
+
+    def test_ui_handoff_files_are_preserved_byte_for_byte(self) -> None:
+        handoff = ROOT / "docs/design_handoff_dcim_monitoring"
+        expected = {
+            "README.md": "fb580cd956a55895e2fa9f1c7ffb8fe86b77bc7744197b604f8bea9de061dd9d",
+            "SPEC_DATA_AND_API.md": "9d36a75cc25d1285581f5b75bfa0940055c581fca49f006b72d1be7897898b2a",
+            "support.js": "c60c49083997f51a592df118c0068475337afd20b8cfd8e1cd9d5eb0c7e254f6",
+            "监控预警系统.dc.html": "2006dd5ff95b0b77ca08a5a179caad9f5dac4be49d8fc537278c0723d1c7253e",
+        }
+        for name, digest in expected.items():
+            payload = (handoff / name).read_bytes()
+            self.assertEqual(hashlib.sha256(payload).hexdigest(), digest, name)
+
+    def test_ui_handoff_replaces_the_missing_single_file_baseline(self) -> None:
+        for path in (
+            "AGENTS.md",
+            "CLAUDE.md",
+            "TASKS.md",
+            "README.md",
+            "docs/DEV-SPEC.md",
+            "docs/READINESS.md",
+            "scripts/preflight.py",
+        ):
+            text = read(path)
+            self.assertIn("design_handoff_dcim_monitoring", text, path)
+            self.assertNotIn("docs/ui-prototype.html", text, path)
+        readiness = read("docs/READINESS.md")
+        self.assertNotIn("BLOCKED_UI_PROTOTYPE", readiness)
+        self.assertIn("UI handoff", readiness)
+
+    def test_ui_scope_mapping_protects_fidelity_and_phase_one_read_only(self) -> None:
+        baseline = read("docs/UI_BASELINE.md")
+        for token in (
+            "DESIGN_FIDELITY_LOCK",
+            "UI_BEHAVIOR_SOURCE",
+            "PRD_SCOPE_WINS",
+            "bigscreen",
+            "mobile",
+            "/north/set_event_rules",
+            "/north/setting",
+        ):
+            self.assertIn(token, baseline)
 
 
 if __name__ == "__main__":

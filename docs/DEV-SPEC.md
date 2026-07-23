@@ -80,7 +80,7 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 
 另提供 `GET /mock/state` 返回当前注入状态（供 e2e 断言与排障）。
 
-## 8. Mock 数据字典（生成模板，UI 原型同源）
+## 8. Mock 数据字典（生成模板，与 `docs/design_handoff_dcim_monitoring/` 同一业务世界）
 
 空间树固定：`华东园区 / 1号楼 / 3F / {机房301, 电池间302, 配电室303}`。设备按比例分配到房间，命名 `N#类型`（如 `1#UPS`）。每类给出代表测点（名称 / 单位 / 基线 / 规则），**其余点按同模式编号衍生至满额**（如 `虚拟AI-07`，基线 50±5，无规则）：
 
@@ -117,7 +117,14 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 
 ## 11. 前端工程约定
 
-vite proxy：`/api` 与 `/api/v1/ws`(ws:true) → `http://api:8000`。设计 tokens 从 `docs/ui-prototype.html` 的 `:root` 原样迁移为 `src/styles/tokens.css`。ECharts 按需引入。不做移动端适配（D13），最低 1366×768。
+vite proxy：`/api` 与 `/api/v1/ws`(ws:true) → `http://api:8000`。UI 唯一事实源是 `docs/design_handoff_dcim_monitoring/`，一期范围映射与不可变 hash 见 `docs/UI_BASELINE.md`。
+
+- 主 HTML 的内联样式是视觉具体值：抽取到 `src/styles/tokens.css` 与 Vue 基础组件，不移植 `support.js`，不把 mock 逻辑复制到生产代码。
+- 桌面 shell 以原型的 246px 深色侧栏 + 60px 顶栏为准；正文最小 1366×768，1440×900 为主要截图对照尺寸。字体使用 Barlow / Noto Sans SC，数字与展示标题分别使用 JetBrains Mono / Barlow Semi Condensed 的等价加载方式。
+- ECharts 按需引入；替代原型手写 SVG 时保持线宽、色板、标签密度、统计摘要和留白，不得因换图表库而重设计。
+- 不做移动端适配（PRD D13），也不交付 bigscreen（D4）。原型中的移动端和 1920×1080 大屏完整保留为后续范围参考，不进入一期路由、测试或 DoD。
+- realtime 对 AO / 可写点只展示 access 与实时值，不渲染可执行控制表单；rules 写页面不进入一期。浏览器只调用 `/api/v1/*` 与 `/api/v1/ws`，不得使用原型说明中的 `/north/set_event_rules`、`/north/setting` 或直连 EMS 推送端点。
+- 原型未覆盖的静默、通知、Webhook、统计、下载、审计页复用同一 shell、tokens、卡片、表格、筛选与弹层模式，不另建视觉体系。
 
 ## 12. 网络与外连安全边界
 

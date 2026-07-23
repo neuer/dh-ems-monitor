@@ -1,6 +1,6 @@
 -- =====================================================================
 -- 动环监控平台 · 数据库结构 v1.0
--- 对应 PRD v1.4 §6 / §7.1 · TimescaleDB 2.x on PostgreSQL 16
+-- 对应 PRD v1.5 §6 / §7.1 · TimescaleDB 2.x on PostgreSQL 16
 -- 用法：挂载至 postgres 容器 /docker-entrypoint-initdb.d/ 作为初始化脚本
 -- 约定：时间一律 timestamptz（存 UTC）；EMS 对象 ID 原样存 text
 -- =====================================================================

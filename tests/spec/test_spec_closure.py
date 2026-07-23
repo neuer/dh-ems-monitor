@@ -14,8 +14,8 @@ def read(path: str) -> str:
 
 
 class SpecClosureTests(unittest.TestCase):
-    def test_v14_is_the_confirmed_active_baseline(self) -> None:
-        self.assertIn("v1.4（已确认开发基线）", read("docs/PRD.md"))
+    def test_v15_is_the_confirmed_active_baseline(self) -> None:
+        self.assertIn("v1.5（已确认开发基线）", read("docs/PRD.md"))
         for path in (
             "AGENTS.md",
             "CLAUDE.md",
@@ -23,7 +23,7 @@ class SpecClosureTests(unittest.TestCase):
             "openapi.yaml",
             "schema.sql",
         ):
-            self.assertNotRegex(read(path), r"PRD\s*v1\.3")
+            self.assertNotRegex(read(path), r"PRD\s*v1\.[34]")
 
     def test_authoritative_inputs_are_registered(self) -> None:
         vendor_pdf = ROOT / "docs/共济基础设施监控数据接入标准V2.23.pdf"
@@ -39,7 +39,7 @@ class SpecClosureTests(unittest.TestCase):
             text = read(path).replace(" ", "")
             self.assertIn(expected, text)
 
-    def test_platform_api_covers_v14_commands(self) -> None:
+    def test_platform_api_covers_v15_commands(self) -> None:
         openapi = read("openapi.yaml")
         for path in (
             "/api/v1/notify/test:",
@@ -143,6 +143,48 @@ class SpecClosureTests(unittest.TestCase):
             "/north/setting",
         ):
             self.assertIn(token, baseline)
+
+    def test_phase_one_includes_mobile_and_bigscreen(self) -> None:
+        prd = read("docs/PRD.md")
+        baseline = read("docs/UI_BASELINE.md")
+        tasks = read("TASKS.md")
+        dev_spec = read("docs/DEV-SPEC.md")
+
+        self.assertIn("D4 | 展示形态 | 桌面运维端 + 1920×1080 监控大屏", prd)
+        self.assertIn("D13 | 移动端 | 纳入原型移动端值守子集", prd)
+        self.assertIn("| `bigscreen` 监控大屏 | 一期实现 |", baseline)
+        self.assertIn("| `mobile` 六个移动视图 | 一期实现 |", baseline)
+        self.assertIn("T3-08 移动端", tasks)
+        self.assertIn("T6-04 监控大屏", tasks)
+        self.assertIn("pull-to-refresh", tasks)
+        self.assertIn("min(vw/1920, vh/1080)", dev_spec)
+        self.assertIn("| A14 | mobile / bigscreen", prd)
+        self.assertIn("A14", dev_spec)
+
+        for path in (
+            "AGENTS.md",
+            "CLAUDE.md",
+            "TASKS.md",
+            "README.md",
+            "docs/DEV-SPEC.md",
+            "docs/UI_BASELINE.md",
+            "docs/READINESS.md",
+        ):
+            text = read(path)
+            self.assertNotIn("不做 mobile / bigscreen", text, path)
+            self.assertNotIn("mobile / bigscreen / EMS 写功能保留原件但不进入一期", text, path)
+
+    def test_mobile_and_bigscreen_acceptance_preserves_ems_read_only_boundary(self) -> None:
+        baseline = read("docs/UI_BASELINE.md")
+        tasks = read("TASKS.md")
+        for viewport in ("393×852", "430×932", "1920×1080"):
+            self.assertIn(viewport, baseline)
+            self.assertIn(viewport, tasks)
+        for token in ("/north/set_event_rules", "/north/setting"):
+            self.assertIn(token, baseline)
+            self.assertIn(token, tasks)
+        self.assertIn("一期绝不写 EMS", tasks)
+        self.assertIn("mobile + bigscreen 已进入一期", read("docs/READINESS.md"))
 
 
 if __name__ == "__main__":

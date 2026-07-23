@@ -3,7 +3,7 @@ info:
   title: 动环监控平台 API
   version: 1.0.0
   description: |
-    对应 PRD v1.4 已确认开发基线。两组端点：
+    对应 PRD v1.5 已确认开发基线。两组端点：
     1. 平台自身 REST API：/api/v1/**，JWT 鉴权（AD 登录换发）；标注"仅管理员"的端点需 role=admin。
     2. EMS 北向推送接收：/north/**，由共济 EMS 调用；应用层强制来源 IP 白名单，token 请求头有则校验。
     时间：REST API 一律 ISO8601（UTC）；前端展示转 Asia/Shanghai。

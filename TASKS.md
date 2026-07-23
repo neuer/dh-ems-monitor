@@ -3,9 +3,10 @@
 **执行约定**
 - 严格按顺序执行；完成一项将 `[ ]` 改为 `[x]`，单独 commit（格式 `feat(T2-03): 推送接收端点与幂等`）。
 - 每个 Sprint 结束：`make ci`（ruff + pytest + 前端 build）全绿后才进入下一 Sprint。
-- 唯一产品事实源：`docs/PRD.md`（v1.4 已确认开发基线）；EMS 协议事实源：`docs/共济基础设施监控数据接入标准V2.23.pdf`；UI 唯一事实源：`docs/design_handoff_dcim_monitoring/`，一期映射见 `docs/UI_BASELINE.md`；契约：`openapi.yaml` / `schema.sql`；行为铁律：`CLAUDE.md`。
+- 唯一产品事实源：`docs/PRD.md`（v1.5 已确认开发基线）；EMS 协议事实源：`docs/共济基础设施监控数据接入标准V2.23.pdf`；UI 唯一事实源：`docs/design_handoff_dcim_monitoring/`，一期映射见 `docs/UI_BASELINE.md`；契约：`openapi.yaml` / `schema.sql`；行为铁律：`CLAUDE.md`。
+- **一期绝不写 EMS**：desktop、mobile、bigscreen 均不得实现或调用 `/north/set_event_rules`、`/north/setting`；平台本地确认 / 关闭 / 静默仍按 PRD 权限与审计执行。
 - 遇到 PRD 未覆盖的决策：选择最简单方案实现，并在 `docs/DECISIONS.md` 追加一行记录，不要停下来等确认。
-- **自主运行边界**：以 `docs/AUTOPILOT.md` 为执行控制面、`docs/READINESS.md` 为开工门禁、`docs/PROGRESS.md` 为断点；无干预终点 = Sprint 0–6 全部开发 DoD（Mock 验收全绿 + A13-smoke + prod 编排静态验证），到达后停止并输出交付说明；A13-soak 不属于目标模式完成条件，真机阶段 R-01/R-02 必须人工（DEV-SPEC §0）。运行时具体值一律以 `docs/DEV-SPEC.md` 为准。
+- **自主运行边界**：以 `docs/AUTOPILOT.md` 为执行控制面、`docs/READINESS.md` 为开工门禁、`docs/PROGRESS.md` 为断点；无干预终点 = Sprint 0–6 全部开发 DoD（Mock 验收 + desktop / mobile / bigscreen A14 全绿 + A13-smoke + prod 编排静态验证），到达后停止并输出交付说明；A13-soak 不属于目标模式完成条件，真机阶段 R-01/R-02 必须人工（DEV-SPEC §0）。运行时具体值一律以 `docs/DEV-SPEC.md` 为准。
 
 ---
 
@@ -46,17 +47,18 @@
 
 ---
 
-## Sprint 3 · API 与前端框架（PRD M2，1 周）
+## Sprint 3 · API 与前端框架（PRD M2，1.5 周）
 
 - [ ] T3-01 认证授权：AD LDAP bind + AD 组→角色映射 + JWT（8h）；`MOCK_AD=1` 时本地账号表直验（开发用）；登录失败锁定 5 次/15min；登录写审计
 - [ ] T3-02 资产与时序 API：spaces/tree、devices（筛选分页）、device points（合并 Redis 实时值）、`points/{id}/values`（granularity 自动分层，近 1h 强制 raw）
 - [ ] T3-03 WebSocket 网关：首条消息 JWT 鉴权；频道 overview / device:{id} / alarms / system；来自 Redis pub/sub
-- [ ] T3-04 前端脚手架：Vite + Vue3 + Pinia + Router + ECharts；完整阅读 `docs/design_handoff_dcim_monitoring/`，从主 HTML 精确迁移 tokens 与基础组件（button/tag/dot/card/table/chip/modal/chart/tree）；桌面 shell 固定 246px 侧栏 + 60px 顶栏，字体、色板、圆角、阴影和信息密度按原型；不移植 `support.js`，不做 mobile / bigscreen，不出现 EMS 写入口（边界见 `docs/UI_BASELINE.md`）
+- [ ] T3-04 前端脚手架：Vite + Vue3 + Pinia + Router + ECharts；完整阅读 `docs/design_handoff_dcim_monitoring/`，从主 HTML 精确迁移 tokens 与基础组件（button/tag/dot/card/table/chip/modal/chart/tree）；建立 desktop / mobile / bigscreen 三种原型 shell，共享字体、色板、圆角、阴影与状态语义；不移植 `support.js`，不出现 EMS 写入口（边界见 `docs/UI_BASELINE.md`）
 - [ ] T3-05 概览页（FR-101~105）
 - [ ] T3-06 资产监控页（树 + 设备表，FR-201/202/206）
 - [ ] T3-07 设备详情页（测点表实时刷新 + ECharts 曲线：阈值 markLine、DI 阶梯 step:'end'、backfill 段虚线样式，FR-203~205/601/602）
+- [ ] T3-08 移动端 shell 与看数页面：视口 `<640px` 启用深色 app bar、活动告警角标和总览 / 告警 / 实时 / 更多四 tab；交付总览、实时、趋势和更多，更多列出历史及 desktop-only 页面标签；点位详情使用全屏 sheet，完整实现 pull-to-refresh（56px）、左边缘 swipe-back（46px 起始 / 92px 关闭）、趋势 touch-cursor、safe-area 与 ≥44px 点击区；AO / DO 只读展示，不提供控制写入
 
-**DoD**：浏览器对 Mock 实时看数：值 10s 级刷新、曲线三档粒度切换正确；监控总览、拓扑、实时与趋势在 1440×900 / 1366×768 与原型逐页截图对照，无未经确认的结构或视觉改版。
+**DoD**：浏览器对 Mock 实时看数：值 10s 级刷新、曲线三档粒度切换正确；desktop 的监控总览、拓扑、实时与趋势在 1440×900 / 1366×768，mobile 的总览、实时、趋势与更多在 393×852 / 430×932 与原型逐页截图对照，无未经确认的结构或视觉改版。
 
 ---
 
@@ -67,8 +69,9 @@
 - [ ] T4-03 活动告警页：级别色条、筛选 pills、批量确认、行内确认/静默下拉、静默行降灰（对齐原型）
 - [ ] T4-04 历史告警页：组合筛选 + 分页 + "导出 Excel"按钮（任务化，Sprint 6 落地下载）
 - [ ] T4-05 静默规则页 + 快速静默：CRUD、once/daily/weekly 窗口（daily 跨零点）、快速静默 4 档时长+必填原因（FR-403/405）
+- [ ] T4-06 移动端告警与历史：告警搜索覆盖内容 / 设备 / 路径 / 类型 / 来源，筛选、排序、10 条分页与全屏详情 sheet 对齐原型；详情动作只映射平台本地确认 / 关闭 / 静默并遵守角色和审计，历史页复用同一查询契约
 
-**DoD**：手动演练 A4（静默零通知入库）与 A12（快速静默 2h 到期恢复）通过；活动 / 历史告警页的筛选、排序、10 条分页、详情层级与原型交互一致，动作语义按平台本地 API 与审计实现。
+**DoD**：手动演练 A4（静默零通知入库）与 A12（快速静默 2h 到期恢复）通过；desktop 与 393×852 / 430×932 mobile 的活动 / 历史告警页，其筛选、搜索、排序、10 条分页、详情层级与原型交互一致，动作语义按平台本地 API 与审计实现。
 
 ---
 
@@ -89,10 +92,11 @@
 - [ ] T6-01 统计 API + 统计分析页：total/MTTA(avg+median)/MTTR/by_level/by_type/Top10（点击跳转历史筛选）/daily 堆叠；include_silenced 开关
 - [ ] T6-02 导出：openpyxl 后台任务（point_data ≤50 万行 / alarm_list ≤5 万行）、下载中心页、文件 7 天过期清理
 - [ ] T6-03 系统状态页（health 全量卡片 + 任务表）、系统设置页（EMS 连接/参数，密钥脱敏）、审计日志页
-- [ ] T6-04 e2e 固化：`tests/e2e/` 覆盖 A1–A8、A10–A12（映射 PRD §12.5；时间敏感场景将 remind/debounce 参数调小执行），纳入 CI；A6 用 compose restart 实现；加入 `docs/UI_BASELINE.md` 指定的一期页面浏览器视觉 / 交互回归；`A13-smoke` 用 `MOCK_DEVICES=500 MOCK_POINTS=10000` 短时执行并进入开发 DoD；`A13-soak` 同规模连续 ≥24h，单独脚本人工/夜间触发
-- [ ] T6-05 交付物：`deploy/docker-compose.prod.yml`（无 mock、无 vite，nginx 静态+反代+内部 CA HTTPS）、备份脚本（每日全备+WAL 归档）、`docs/OPS.md` 运维手册（部署/备份恢复/常见故障）
+- [ ] T6-04 监控大屏：按原型交付固定 1920×1080 深色画布，使用 `min(vw/1920, vh/1080)` 等比缩放且不重排；保留房间热力图、子系统状态、实时告警流、事件 ticker 与断流 / 数据陈旧提示；全屏只读展示，绝不出现确认、静默、规则编辑或设备控制入口
+- [ ] T6-05 e2e 固化：`tests/e2e/` 覆盖 A1–A8、A10–A12 与 A14（映射 PRD §12.5；时间敏感场景将 remind/debounce 参数调小执行），纳入 CI；A6 用 compose restart 实现；按 `docs/UI_BASELINE.md` 固化 desktop / mobile / bigscreen 浏览器视觉与交互回归；`A13-smoke` 用 `MOCK_DEVICES=500 MOCK_POINTS=10000` 短时执行并进入开发 DoD；`A13-soak` 同规模连续 ≥24h，单独脚本人工/夜间触发
+- [ ] T6-06 交付物：`deploy/docker-compose.prod.yml`（无 mock、无 vite，nginx 静态+反代+内部 CA HTTPS）、备份脚本（每日全备+WAL 归档）、`docs/OPS.md` 运维手册（部署/备份恢复/常见故障）
 
-**DoD**：PRD §11 A1–A8、A10–A12 与 A13-smoke 通过；prod 编排可用占位内网 CA 证书完成静态配置与隔离验证。A9、A13-soak、真实内网 CA 证书和真机联调属于人工发布门禁，不得伪报为无人值守开发结果。
+**DoD**：PRD §11 A1–A8、A10–A12、A14 与 A13-smoke 通过；prod 编排可用占位内网 CA 证书完成静态配置与隔离验证。A9、A13-soak、真实内网 CA 证书和真机联调属于人工发布门禁，不得伪报为无人值守开发结果。
 
 ---
 

@@ -8,12 +8,12 @@
 
 | 状态 | 检查项 | 说明 / 解除方式 |
 |---|---|---|
-| READY | PRD 基线 | v1.4 已确认，所有活跃契约统一引用 |
+| READY | PRD 基线 | v1.5 已确认，所有活跃契约统一引用 |
 | READY | EMS 协议 | `共济基础设施监控数据接入标准V2.23.pdf` 已入仓，只读作为协议事实源 |
 | READY | Git 基线 | 仓库已初始化，规格包基线 commit 为 `38a18f7` |
 | READY | 自主控制面 | AUTOPILOT、PROGRESS、预检和规格验证脚本已定义 |
 | READY | UI handoff | `docs/design_handoff_dcim_monitoring/` 四个有效原型文件已登记并锁定 hash；一期映射见 `docs/UI_BASELINE.md` |
-| READY | UI 范围冲突 | mobile / bigscreen / EMS 写功能保留原件但不进入一期；一期页面必须保真，不得据此突破 PRD |
+| READY | UI 范围 | mobile + bigscreen 已进入一期并纳入任务与 A14；规则写入 / 控制量写入仍禁止，所有一期页面必须保真 |
 | DYNAMIC | 本机资源 | `scripts/preflight.py` 实时检查 Docker、端口、工具版本、工作树和可用磁盘；任一失败均回到 BLOCKED |
 
 ## 判定规则

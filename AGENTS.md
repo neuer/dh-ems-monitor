@@ -4,7 +4,7 @@
 
 单机房动环监控平台：接管共济 EMS 的展示与告警职能，EMS 退居采集引擎。**一期纯只读**——绝不实现、绝不调用 `set_event_rules` 与 `/north/setting`。
 
-- 唯一产品事实源：`docs/PRD.md`（v1.4 已确认开发基线），条款冲突时以 PRD 为准
+- 唯一产品事实源：`docs/PRD.md`（v1.5 已确认开发基线），条款冲突时以 PRD 为准
 - EMS 协议事实源：`docs/共济基础设施监控数据接入标准V2.23.pdf`（原件只读保存）；协议字段、错误码与 ACK 以该 PDF 为准，产品侧容错与限制以 PRD 为准
 - UI 唯一事实源：`docs/design_handoff_dcim_monitoring/`；先完整阅读目录内 `README.md`、`SPEC_DATA_AND_API.md` 与主 HTML，再按 `docs/UI_BASELINE.md` 做一期范围映射。原型经过打磨，禁止擅自重设计、简化或改动原件
 - 契约：`openapi.yaml`（平台 API + EMS 推送接收）、`schema.sql`（数据库结构，初始化挂载，**不用 ORM create_all**）
@@ -19,7 +19,7 @@
 | 后端 | Python 3.12 · FastAPI · SQLAlchemy 2.0 async + asyncpg · Redis（Stream 做推送缓冲，pub/sub 做 WS 分发） |
 | 进程 | 同一镜像三入口：`api`（uvicorn）、`collector`（EMS 会话+推送接收）、`worker`（消费落库+告警引擎+通知） |
 | 数据库 | TimescaleDB 2.x / PG16，结构以 schema.sql 为准；后续变更写 `deploy/migrations/*.sql` 增量脚本 |
-| 前端 | Vue 3 + Vite + Pinia + Vue Router + ECharts；**不引入重型 UI 组件库**，按原型 tokens 自研基础组件 |
+| 前端 | Vue 3 + Vite + Pinia + Vue Router + ECharts；desktop、mobile、bigscreen 同一应用；**不引入重型 UI 组件库**，按原型 tokens 自研基础组件 |
 | 部署 | Docker Compose；dev 编排含 mock-ems，prod 编排不含 |
 | 测试 | pytest（asyncio）+ httpx；e2e 通过 mock 控制面驱动 |
 
@@ -50,7 +50,7 @@ tests/e2e/
 9. **审计**：确认 / 关闭 / 静默增删改 / 配置变更 / 手动同步 / 导出 / 登录，全部写 `audit_logs`（含前后值）。
 10. **通知模板纯文本**，不含任何链接（PRD D13）；降噪顺序固定：静默 → 防抖 → 风暴。
 
-**UI 保真边界**：一期范围内的页面按 `docs/UI_BASELINE.md` 像素级靠近原型；原型中 bigscreen、mobile、规则写入和控制量写入只保留设计参考，不得据此突破 PRD D4 / D5 / D13 / D14。原型后端建议不能覆盖平台 `openapi.yaml`。
+**UI 保真边界**：desktop、mobile 和 bigscreen 均进入一期，按 `docs/UI_BASELINE.md` 像素级靠近原型；原型中的规则写入和控制量写入只保留设计参考，不得据此突破 PRD D5 / D14。原型后端建议不能覆盖平台 `openapi.yaml`。
 
 ## 环境变量（.env.example 同步维护）
 

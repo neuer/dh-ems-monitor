@@ -1,6 +1,6 @@
 # AUTOPILOT · 目标模式无人值守执行协议
 
-本文件只定义 Sprint 0–6 的开发执行闭环，不扩大产品范围。产品事实以 `docs/PRD.md` v1.4 为准，EMS 报文以仓内 V2.23 PDF 为准；任何冲突按 `AGENTS.md` 的优先级处理。
+本文件只定义 Sprint 0–6 的开发执行闭环，不扩大产品范围。产品事实以 `docs/PRD.md` v1.5 为准，EMS 报文以仓内 V2.23 PDF 为准；任何冲突按 `AGENTS.md` 的优先级处理。
 
 ## 1. 启动门禁
 
@@ -13,7 +13,7 @@ python3 scripts/verify_spec.py
 
 两条命令都返回 0、`git status --short` 为空，才允许启动“完成 Sprint 0–6 开发 DoD”的目标。预检返回 2 表示存在已知阻塞，禁止通过降低阈值、跳过文件或停止其他项目来伪造 READY。
 
-UI 输入已登记为 `docs/design_handoff_dcim_monitoring/`。进入 T3-04 前必须完整阅读该目录与 `docs/UI_BASELINE.md`；原型文件只读，范围内页面以保真复刻为目标，不得自行改版。
+UI 输入已登记为 `docs/design_handoff_dcim_monitoring/`。进入 T3-04 前必须完整阅读该目录与 `docs/UI_BASELINE.md`；原型文件只读，desktop、mobile、bigscreen 均以保真复刻为目标，不得自行改版。
 
 ## 2. 固定执行顺序
 
@@ -64,7 +64,7 @@ python3 scripts/verify_spec.py
 目标模式只可在下列证据同时存在时声明“开发完成”：
 
 - Sprint 0–6 TASKS 全部勾选，每项有独立 commit；
-- `make ci`、A1–A8 / A10–A12、A13-smoke 全绿；
+- `make ci`、A1–A8 / A10–A12、desktop / mobile / bigscreen 的 A14、A13-smoke 全绿；
 - dev / prod Compose 静态配置通过，prod 不含 mock，临时测试证书的 HTTPS 验证通过；
 - `docs/PROGRESS.md` 无 `IN_PROGRESS`，工作树干净。
 

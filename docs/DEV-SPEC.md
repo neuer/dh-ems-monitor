@@ -4,7 +4,7 @@
 
 ## 0. 自主运行边界（先读）
 
-**无干预可达终点** = TASKS.md Sprint 0–6 全部开发 DoD：Mock 上验收 A1–A8 / A10–A12 自动化全绿 + `A13-smoke` 在 500 设备 / 1 万测点规模短时通过 + `docker-compose.prod.yml` 用测试证书完成静态配置与隔离验证。
+**无干预可达终点** = TASKS.md Sprint 0–6 全部开发 DoD：Mock 上验收 A1–A8 / A10–A12 自动化全绿 + desktop / mobile / bigscreen 的 A14 浏览器回归全绿 + `A13-smoke` 在 500 设备 / 1 万测点规模短时通过 + `docker-compose.prod.yml` 用测试证书完成静态配置与隔离验证。
 **必须人工的部分** = `A13-soak` 连续 ≥24h、真实内网 CA 证书、真机阶段 R-01 / R-02（EMS 账号、防火墙、现场差异核实、灰度切换）——这是时间 / 外部系统边界，不是代码缺口。到达无干预终点后停下，输出交付说明，不得把人工门禁标为完成。
 
 ## 1. 服务拓扑与端口（唯一事实）
@@ -122,8 +122,11 @@ vite proxy：`/api` 与 `/api/v1/ws`(ws:true) → `http://api:8000`。UI 唯一�
 - 主 HTML 的内联样式是视觉具体值：抽取到 `src/styles/tokens.css` 与 Vue 基础组件，不移植 `support.js`，不把 mock 逻辑复制到生产代码。
 - 桌面 shell 以原型的 246px 深色侧栏 + 60px 顶栏为准；正文最小 1366×768，1440×900 为主要截图对照尺寸。字体使用 Barlow / Noto Sans SC，数字与展示标题分别使用 JetBrains Mono / Barlow Semi Condensed 的等价加载方式。
 - ECharts 按需引入；替代原型手写 SVG 时保持线宽、色板、标签密度、统计摘要和留白，不得因换图表库而重设计。
-- 不做移动端适配（PRD D13），也不交付 bigscreen（D4）。原型中的移动端和 1920×1080 大屏完整保留为后续范围参考，不进入一期路由、测试或 DoD。
+- mobile 与 desktop 使用同一 Vue 应用和数据层；视口 `<640px` 启用原型移动 shell，生产不实现“手机端”预览外框。四个底部 tab、六屏路由、全屏详情 sheet、pull-to-refresh、edge swipe-back、告警搜索与趋势 touch-cursor 的具体阈值以 `docs/UI_BASELINE.md` 为准。
+- mobile 浏览器验收固定使用 393×852 与 430×932；必须覆盖 safe-area、软键盘下的搜索框、横向溢出、文本截断和只读角色。达到或超过 640px 时回到 desktop shell，不能出现两个 shell 同时挂载。
+- bigscreen 是独立只读路由，内部设计画布固定 1920×1080，外层仅按 `min(vw/1920, vh/1080)` 等比缩放并居中，禁止 responsive reflow；1920×1080 是像素对照基准，较小视口只验证缩放与无裁切。
 - realtime 对 AO / 可写点只展示 access 与实时值，不渲染可执行控制表单；rules 写页面不进入一期。浏览器只调用 `/api/v1/*` 与 `/api/v1/ws`，不得使用原型说明中的 `/north/set_event_rules`、`/north/setting` 或直连 EMS 推送端点。
+- mobile 告警动作只复用平台本地确认 / 关闭 / 静默 API 及其 RBAC / 审计；bigscreen 不渲染任何处置动作。端到端测试必须拦截并断言三个 shell 均未发出 EMS 写请求。
 - 原型未覆盖的静默、通知、Webhook、统计、下载、审计页复用同一 shell、tokens、卡片、表格、筛选与弹层模式，不另建视觉体系。
 
 ## 12. 网络与外连安全边界

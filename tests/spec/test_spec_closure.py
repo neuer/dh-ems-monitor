@@ -81,6 +81,19 @@ class SpecClosureTests(unittest.TestCase):
         self.assertIn("MOCK_AD=0", dev_spec)
         self.assertIn("PyJWT", requirements)
 
+    def test_asset_and_timeseries_contract_is_bounded_and_read_only(self) -> None:
+        openapi = read("openapi.yaml")
+        dev_spec = read("docs/DEV-SPEC.md")
+        self.assertIn("data_stale:", openapi)
+        self.assertIn("≤365d 1h", openapi)
+        self.assertIn("[start,end)", openapi)
+        self.assertIn("ValidationIssue", openapi)
+        self.assertIn("dcm:realtime:points", dev_spec)
+        self.assertIn("cagg_5m / cagg_1h", dev_spec)
+        self.assertIn("UNION ALL", dev_spec)
+        self.assertIn("刷新 `cagg_5m` / `cagg_1h`", dev_spec)
+        self.assertIn("不产生任何 EMS 写能力", dev_spec)
+
     def test_a13_development_and_release_gates_are_distinct(self) -> None:
         dev_spec = read("docs/DEV-SPEC.md")
         tasks = read("TASKS.md")

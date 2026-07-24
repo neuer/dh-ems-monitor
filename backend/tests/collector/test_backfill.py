@@ -305,6 +305,17 @@ class FakeBackfillRepository:
     ) -> None:
         self.events.append(f"{job_id}:batch:{batches_done}")
 
+    async def refresh_aggregates(
+        self,
+        *,
+        window_start: datetime,
+        window_end: datetime,
+    ) -> None:
+        self.events.append(
+            "refresh:"
+            f"{window_start.isoformat()}:{window_end.isoformat()}"
+        )
+
     async def finish_job(
         self,
         job_id: int,
@@ -440,9 +451,15 @@ class FakeBackfillDbSession:
 @dataclass
 class FakeBackfillDatabase:
     session_value: FakeBackfillDbSession
+    autocommit_entries: int = 0
 
     @asynccontextmanager
     async def session(self) -> Any:
+        yield self.session_value
+
+    @asynccontextmanager
+    async def autocommit_connection(self) -> Any:
+        self.autocommit_entries += 1
         yield self.session_value
 
 
@@ -620,6 +637,8 @@ async def test_data_backfill_batches_points_and_waits_two_seconds() -> None:
         "7:batch:1",
         "7:batch:2",
         "7:batch:3",
+        "refresh:2026-07-20T00:00:00+00:00:"
+        "2026-07-21T00:00:00+00:00",
         "7:success:None",
     ]
 
@@ -648,9 +667,43 @@ async def test_completed_backfill_command_triggers_one_alarm_reconcile() -> None
 
     assert repository.events == [
         "6:running:0",
+        "refresh:2026-07-20T00:00:00+00:00:"
+        "2026-07-21T00:00:00+00:00",
         "6:success:None",
     ]
     assert reconciles == ["backfill"]
+
+
+@pytest.mark.asyncio
+async def test_data_backfill_refresh_failure_marks_job_failed() -> None:
+    class RefreshFailureRepository(FakeBackfillRepository):
+        async def refresh_aggregates(
+            self,
+            *,
+            window_start: datetime,
+            window_end: datetime,
+        ) -> None:
+            del window_start, window_end
+            raise RuntimeError("refresh failed")
+
+    repository = RefreshFailureRepository(
+        jobs={13: data_job(13)},
+        point_ids=(),
+    )
+    service = BackfillService(
+        session_manager=FakeBackfillSession(snapshot=object()),
+        client=FakeBackfillClient(),
+        repository=repository,
+        redis=object(),
+    )
+
+    with pytest.raises(RuntimeError, match="refresh failed"):
+        await service.run_jobs([13])
+
+    assert repository.events == [
+        "13:running:0",
+        "13:failed:RuntimeError: backfill failed",
+    ]
 
 
 @pytest.mark.asyncio
@@ -1196,3 +1249,37 @@ async def test_database_repository_stores_values_and_progress_together() -> None
         and params == {"job_id": 80, "batches_done": 1}
         for sql, params in session.calls
     )
+
+
+@pytest.mark.asyncio
+async def test_database_repository_refreshes_both_continuous_aggregates() -> None:
+    session = FakeBackfillDbSession()
+    database = FakeBackfillDatabase(session)
+    repository = DatabaseBackfillRepository(database)
+
+    await repository.refresh_aggregates(
+        window_start=utc(2026, 7, 20, 6) + timedelta(minutes=15),
+        window_end=utc(2026, 7, 20, 7) + timedelta(minutes=14),
+    )
+
+    refresh_calls = [
+        (sql, params)
+        for sql, params in session.calls
+        if sql.startswith("CALL refresh_continuous_aggregate")
+    ]
+    assert [params["view_name"] for _, params in refresh_calls] == [
+        "cagg_5m",
+        "cagg_1h",
+    ]
+    assert all(
+        "CAST(:window_start AS timestamptz)" in sql
+        and "CAST(:window_end AS timestamptz)" in sql
+        for sql, _ in refresh_calls
+    )
+    assert all(
+        params["window_start"] == utc(2026, 7, 20, 6)
+        and params["window_end"] == utc(2026, 7, 20, 8)
+        for _, params in refresh_calls
+    )
+    assert database.autocommit_entries == 1
+    assert session.commits == 0

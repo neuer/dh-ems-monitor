@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
@@ -33,6 +34,15 @@ class Database:
             except Exception:
                 await session.rollback()
                 raise
+
+    @asynccontextmanager
+    async def autocommit_connection(
+        self,
+    ) -> AsyncIterator[AsyncConnection]:
+        async with self.engine.connect() as connection:
+            yield await connection.execution_options(
+                isolation_level="AUTOCOMMIT"
+            )
 
     async def dispose(self) -> None:
         await self.engine.dispose()

@@ -6,7 +6,15 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    HTTPException,
+    Path,
+    Query,
+    Request,
+    status,
+)
 from fastapi.exceptions import RequestValidationError
 from pydantic import (
     BaseModel,
@@ -25,6 +33,12 @@ from app.api.auth import (
     InvalidCredentialsError,
     JwtCodec,
     build_authentication_service,
+)
+from app.api.assets import (
+    AssetQueryService,
+    DatabaseAssetRepository,
+    InvalidAssetQueryError,
+    ResourceNotFoundError,
 )
 from app.api.security import require_admin, require_authenticated
 from app.collector.backfill import (
@@ -81,6 +95,37 @@ class BackfillDispatcherProtocol(Protocol):
         alarm_days: int,
         data_days: int,
     ) -> tuple[BackfillJob, ...]: ...
+
+
+class AssetServiceProtocol(Protocol):
+    async def spaces_tree(self) -> list[dict[str, Any]]: ...
+
+    async def devices(
+        self,
+        *,
+        q: str | None,
+        space_id: str | None,
+        device_type: str | None,
+        comm_status: int | None,
+        page: int,
+        page_size: int,
+    ) -> dict[str, Any]: ...
+
+    async def device(self, resource_id: str) -> dict[str, Any]: ...
+
+    async def device_points(
+        self,
+        resource_id: str,
+    ) -> list[dict[str, Any]]: ...
+
+    async def point_values(
+        self,
+        resource_id: str,
+        *,
+        start: datetime,
+        end: datetime,
+        granularity: str,
+    ) -> dict[str, Any]: ...
 
 
 class ManualBackfillRequest(BaseModel):
@@ -146,6 +191,7 @@ def create_app(
     redis_client: Any | None = None,
     auth_service: AuthenticationServiceProtocol | None = None,
     token_codec: JwtCodec | None = None,
+    asset_service: AssetServiceProtocol | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     resolved_database = database or Database(resolved_settings)
@@ -157,6 +203,7 @@ def create_app(
     resolved_dispatcher = sync_dispatcher
     resolved_backfill_dispatcher = backfill_dispatcher
     resolved_auth_service = auth_service
+    resolved_asset_service = asset_service
     resolved_token_codec = token_codec or JwtCodec(
         secret=resolved_settings.jwt_secret.get_secret_value(),
         expire_hours=resolved_settings.jwt_expire_hours,
@@ -165,6 +212,7 @@ def create_app(
         resolved_dispatcher is None
         or resolved_backfill_dispatcher is None
         or resolved_auth_service is None
+        or resolved_asset_service is None
     ):
         if active_redis is None:
             active_redis = Redis.from_url(
@@ -197,6 +245,13 @@ def create_app(
             database=resolved_database,
             token_codec=resolved_token_codec,
         )
+    if resolved_asset_service is None:
+        resolved_asset_service = AssetQueryService(
+            repository=DatabaseAssetRepository(
+                resolved_database
+            ),
+            redis=active_redis,
+        )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -225,6 +280,7 @@ def create_app(
     app.state.backfill_dispatcher = resolved_backfill_dispatcher
     app.state.auth_service = resolved_auth_service
     app.state.token_codec = resolved_token_codec
+    app.state.asset_service = resolved_asset_service
 
     @app.exception_handler(RequestValidationError)
     async def safe_validation_error(
@@ -281,6 +337,88 @@ def create_app(
         ),
     ) -> dict[str, str]:
         return _user_payload(principal)
+
+    @app.get("/api/v1/spaces/tree")
+    async def spaces_tree(
+        _principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> list[dict[str, Any]]:
+        return await _asset_response(
+            app.state.asset_service.spaces_tree()
+        )
+
+    @app.get("/api/v1/devices")
+    async def devices(
+        q: str | None = Query(default=None, max_length=128),
+        space_id: str | None = Query(default=None, max_length=256),
+        device_type: str | None = Query(
+            default=None,
+            max_length=128,
+        ),
+        comm_status: Literal[0, 1] | None = Query(default=None),
+        page: int = Query(default=1, ge=1, le=1_000_000),
+        page_size: int = Query(default=20, ge=1, le=200),
+        _principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> dict[str, Any]:
+        return await _asset_response(
+            app.state.asset_service.devices(
+                q=q,
+                space_id=space_id,
+                device_type=device_type,
+                comm_status=comm_status,
+                page=page,
+                page_size=page_size,
+            )
+        )
+
+    @app.get("/api/v1/devices/{resource_id}")
+    async def device(
+        resource_id: str = Path(min_length=1, max_length=256),
+        _principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> dict[str, Any]:
+        return await _asset_response(
+            app.state.asset_service.device(resource_id)
+        )
+
+    @app.get("/api/v1/devices/{resource_id}/points")
+    async def device_points(
+        resource_id: str = Path(min_length=1, max_length=256),
+        _principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> list[dict[str, Any]]:
+        return await _asset_response(
+            app.state.asset_service.device_points(resource_id)
+        )
+
+    @app.get("/api/v1/points/{resource_id}/values")
+    async def point_values(
+        resource_id: str = Path(min_length=1, max_length=256),
+        start: datetime = Query(),
+        end: datetime = Query(),
+        granularity: Literal[
+            "auto",
+            "raw",
+            "5m",
+            "1h",
+        ] = Query(default="auto"),
+        _principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> dict[str, Any]:
+        return await _asset_response(
+            app.state.asset_service.point_values(
+                resource_id,
+                start=start,
+                end=end,
+                granularity=granularity,
+            )
+        )
 
     @app.post("/api/v1/system/sync")
     async def manual_config_sync(
@@ -375,3 +513,23 @@ def _user_payload(
 def _client_ip(request: Request) -> str:
     client = request.client
     return "" if client is None else client.host
+
+
+async def _asset_response(operation: Awaitable[Any]) -> Any:
+    try:
+        return await operation
+    except ResourceNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="resource not found",
+        ) from None
+    except InvalidAssetQueryError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="invalid asset query",
+        ) from None
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="asset query unavailable",
+        ) from None

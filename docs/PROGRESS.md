@@ -4,11 +4,18 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T3_02`
-- 原因：T3-01 认证 / RBAC / 锁定 / 审计与独立安全终审已闭合，下一步按顺序进入资产与时序 API
-- 最近完成：T3-01 认证授权（本任务提交）
-- 当前任务：T3-02
-- `READY_FOR_T3_02`：T3-01 已完成，等待本任务独立提交
+- 状态：`READY_FOR_T3_03`
+- 原因：T3-02 资产 / 实时值 / 分层时序 API、保留期边界、补数聚合刷新与独立终审已闭合，下一步按顺序进入 WebSocket 网关
+- 最近完成：T3-02 资产与时序 API（本任务提交）
+- 当前任务：T3-03
+- `READY_FOR_T3_03`：T3-02 已完成，等待本任务独立提交
+- T3-02 开始时间：2026-07-24T08:07:29+08:00；基线提交：`d4af785`
+- T3-02 完成时间：2026-07-24T08:36:15+08:00
+- T3-02 RED：资产模块 / 路由缺失后先覆盖空间树、递归设备筛选 / 分页、设备详情与活动告警、测点 Redis 实时值、event_rules 只读解析、UTC `[start,end)` 与 raw / 5m / 1h 分层；复审继续实证非对齐聚合边桶越界、90 / 365 天绝对保留期静默空窗、迟到补数不进入 cagg、DB 脏 ID 误报 422、框架 422 契约漂移，以及 Timescale 刷新禁止事务块和 asyncpg 时间参数类型不确定
+- T3-02 GREEN：最终 Python pytest 370/370（含 Mock）、Ruff、27 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿；空间树容错孤儿 / 环，设备递归筛选转义 `%/_` 并合并 data-stale，详情 / 测点返回实时值和只读规则；查询按完整闭合桶读取 cagg，非对齐边桶与最近 1h 从 raw 动态聚合
+- T3-02 保留期与补数：start 与跨度双重限制 365 天；旧短窗口 auto 从已淘汰 raw 提升至 5m，显式旧 raw 与无法由 raw 精确重建的旧 5m / 1h 非对齐边界返回 422。data / init_data 全批落库后以专用 AUTOCOMMIT 连接刷新 cagg_5m / cagg_1h，刷新失败不得标 success
+- T3-02 真实验收：当前 API / collector 镜像重建后，空间树 1 根、设备总数 128、首设备 24 测点；近 1h auto=raw、200 天前 6h auto=5m 均 200，旧 explicit raw / 旧非对齐 / 366 天前查询均 422。SQLAlchemy 真实连接刷新两层 cagg 成功；collector 重启后的 reconnect alarm 44（1/1）与 data 45（9/9）均 success，日志无 ERROR / FATAL / PANIC
+- T3-02 清理与复审：HTTP 探针产生的 audit 7/8 与 viewer1 测试用户已精确删除，认证临时键为 0；7 服务持续运行，API / collector `pip check` 无破损；独立终审 Critical / Important / Minor = 0 / 0 / 0，一期禁 EMS 写边界保持
 - T3-01 开始时间：2026-07-24T07:32:03+08:00；基线提交：`736bb31`
 - T3-01 完成时间：2026-07-24T08:05:33+08:00
 - T3-01 RED：认证模块缺失后先覆盖 Mock 静态账号、LDAPS 服务查找 + 用户 bind、组映射、HS256 claims / 过期、Redis 5 次 / 15min、disabled 用户、登录 user + audit 原子事务、Bearer 401 / viewer 403 / admin 手动同步身份；安全审查继续复现 20 路慢验证全部越过门禁、prod 可启 Mock / 1 字符 JWT / 非 8h、422 回显完整密码、LDAP result=81 错算口令及明显 placeholder 密钥漏拒
@@ -137,7 +144,7 @@
 
 ## 最近验证（2026-07-24）
 
-- `make ci` → Python pytest 336/336（backend + mock-ems）、前端锁定安装与 production build、ruff、26 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
+- T3-02 回归 → Python pytest 370/370（backend + mock-ems）、ruff、27 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿；本 Sprint 结束时再执行完整 `make ci`（含前端 production build）。
 - `docker compose ... ps` → api / collector / worker / mock-ems / frontend / redis / timescaledb 共 7 服务运行；API、collector、frontend HTTP 200；Redis PONG。
 - Mock EMS 真实容器 HTTP → 登录、空间 / 设备 / 测点配置、实时值与 5min 历史值链路通过；镜像 `pip check` 通过。
 - `timescale/timescaledb:2.17.2-pg16` → 22 张业务表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式运行阶段日志无 ERROR / FATAL / PANIC。

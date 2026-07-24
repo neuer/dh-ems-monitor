@@ -93,6 +93,13 @@ class BackfillRepository(Protocol):
         batches_done: int,
     ) -> None: ...
 
+    async def refresh_aggregates(
+        self,
+        *,
+        window_start: datetime,
+        window_end: datetime,
+    ) -> None: ...
+
     async def finish_job(
         self,
         job_id: int,
@@ -123,6 +130,10 @@ class BackfillPlanRepository(Protocol):
 
 class DatabaseProvider(Protocol):
     def session(self) -> AbstractAsyncContextManager[Any]: ...
+
+    def autocommit_connection(
+        self,
+    ) -> AbstractAsyncContextManager[Any]: ...
 
 
 class BackfillSessionManager(Protocol):
@@ -746,6 +757,47 @@ class DatabaseBackfillRepository:
             )
             await session.commit()
 
+    async def refresh_aggregates(
+        self,
+        *,
+        window_start: datetime,
+        window_end: datetime,
+    ) -> None:
+        start = _aware_utc(window_start)
+        end = _aware_utc(window_end)
+        if end <= start:
+            raise ValueError("invalid aggregate refresh window")
+        refresh_start = start.replace(
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+        refresh_end = end.replace(
+            minute=0,
+            second=0,
+            microsecond=0,
+        )
+        if refresh_end < end:
+            refresh_end += timedelta(hours=1)
+        async with self._database.autocommit_connection() as connection:
+            for view_name in ("cagg_5m", "cagg_1h"):
+                await connection.execute(
+                    text(
+                        """
+                        CALL refresh_continuous_aggregate(
+                          CAST(:view_name AS regclass),
+                          CAST(:window_start AS timestamptz),
+                          CAST(:window_end AS timestamptz)
+                        )
+                        """
+                    ),
+                    {
+                        "view_name": view_name,
+                        "window_start": refresh_start,
+                        "window_end": refresh_end,
+                    },
+                )
+
     async def finish_job(
         self,
         job_id: int,
@@ -844,6 +896,10 @@ class BackfillService:
         try:
             if job.kind in {"data", "init_data"}:
                 await self._run_data_job(job, requested=point_ids)
+                await self._repository.refresh_aggregates(
+                    window_start=job.window_start,
+                    window_end=job.window_end,
+                )
             elif job.kind in {"alarm", "init_alarm"}:
                 await self._run_alarm_job(job)
             else:
@@ -1191,3 +1247,9 @@ def _stream_id(value: str) -> tuple[int, int]:
     if parsed[0] < 0 or parsed[1] < 0:
         raise ValueError("invalid Redis stream id")
     return parsed
+
+
+def _aware_utc(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("backfill time must include timezone")
+    return value.astimezone(UTC)

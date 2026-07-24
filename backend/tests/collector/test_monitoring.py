@@ -892,6 +892,14 @@ class _A5BackfillRepository:
     ) -> None:
         assert batches_done == 1
 
+    async def refresh_aggregates(
+        self,
+        *,
+        window_start: datetime,
+        window_end: datetime,
+    ) -> None:
+        assert window_start < window_end
+
     async def finish_job(
         self,
         job_id: int,

@@ -4,11 +4,19 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_NEXT_TASK`
-- 原因：T3-04 前端脚手架、三类 shell、基础组件、运行时回归、浏览器验收与独立终审已完成；下一项为 T3-05
-- 最近完成：T3-04 前端脚手架（本提交）
-- 当前任务：无
-- 下一任务：T3-05
+- 状态：`READY`
+- 原因：T3-05 概览页已完成并通过独立终审，下一项按顺序执行 T3-06
+- 最近完成：T3-05 概览页（本提交）
+- 当前任务：T3-06（下一项，尚未开始）
+- `IN_PROGRESS`：无
+- T3-05 开始时间：2026-07-24T10:36:57+08:00；基线提交：`6df2e4c`
+- T3-05 完成时间：2026-07-24T11:18:33+08:00
+- T3-05 RED：从 overview API / 真实登录门禁 / 页面缺失开始覆盖固定五子系统、活动告警、设备通信状态、EMS 会话与队列、最新告警、24h 趋势、ready→缓冲→快照合并和 desktop / mobile 原型结构；复审继续用失败用例复现返回页面不重连、stale 无提示、401 / 4401 不退登、未订阅即在线、平台告警误归环境、初始空白、ECharts legend 缺失、无事实源指标、后台轮询假同步、关窗假在线、身份硬编码，以及普通路由切换假断流
+- T3-05 GREEN：overview REST 契约严格返回 5 个子系统与 24 个小时桶；设备在线率、活动告警、最新告警、EMS 会话与两条 Stream 积压均来自 DB / Redis，未伪造 PUE、测点总数、通知或静默统计。前端 JWT 仅存 sessionStorage，REST Authorization、WS 首帧鉴权；AppShell 全局持有 overview / alarms 订阅，缓冲事件按业务时间合并，统计事件触发 300ms 静默对账，30s 后台快照不污染实时指示，关窗 generation 作废
+- T3-05 原型与只读：desktop / mobile 保留原型 KPI、五子系统健康、告警分布、采集链路、最新告警和 24h 趋势结构；头像、姓名、账号、角色、退出和 header 连接状态绑定真实会话。未实现或调用 `set_event_rules` / `/north/setting`，平台无事实源字段不以演示数字填充
+- T3-05 真实验收：最新 API / collector 镜像重建后，经实际 Vite 代理登录与概览 REST 返回 200、128 台设备、5 子系统、24 趋势桶、EMS link online；真实 WebSocket URL 无凭据，首帧 token、次帧 channels 后收到 ready（overview / alarms）
+- T3-05 最终验证：`make ci` → Python pytest 421/421（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 23/23、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿；ECharts 页面懒加载 chunk 502.54kB（gzip 169.12kB）仅有 Vite 500kB 提示，终审确认不构成本任务缺陷
+- T3-05 复审：多轮独立审查发现的快照一致性、认证、会话在线判定、聚合归属、状态可见性、图表注册、路由与 socket 生命周期问题均先回归复现后关闭；最终 Critical / Important / Minor = 0 / 0 / 0
 - T3-04 开始时间：2026-07-24T09:54:36+08:00；基线提交：`c233e22`
 - T3-04 完成时间：2026-07-24T10:34:53+08:00
 - T3-04 RED：从 Vue / Router / Pinia / shell / tokens / 基础组件缺失起步；复审继续用失败回归复现初始 mobile 判定晚一拍、初始 open modal 不聚焦、Tab trap 越界、表格伪交互、动态视口被 100vh 顶回、浏览器本地时区、大屏断流仍亮绿、mobile 可绕过桌面路由、Router START_LOCATION 竞态、断流+stale 降级，以及 tree ARIA 无方向键 / 父节点误选
@@ -162,6 +170,8 @@
 
 ## 最近验证（2026-07-24）
 
+- T3-05 回归 → Python pytest 421/421（backend + Mock）、前端 12 项源码契约 + 23 项 Vitest/jsdom 运行时回归、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
+- 实际 Vite 代理 → dev Mock 登录、`GET /api/v1/overview` 200（5 子系统 / 24 桶 / 128 设备 / link online）；WebSocket 无 URL 凭据并在 token / sub 两帧后 ready。
 - T3-04 回归 → Python pytest 417/417（backend + Mock）、前端 12 项源码契约 + 10 项 Vitest/jsdom 运行时回归、Ruff、28 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
 - `docker compose ... ps` → api / collector / worker / mock-ems / frontend / redis / timescaledb 共 7 服务运行；API、collector、frontend HTTP 200；Redis PONG。
 - Mock EMS 真实容器 HTTP → 登录、空间 / 设备 / 测点配置、实时值与 5min 历史值链路通过；镜像 `pip check` 通过。
@@ -175,7 +185,7 @@
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
 | Sprint 2 | DONE | T2-07 | A5 断线恢复、补数 / 对账、自监控恢复、真实 Compose 与终审通过 |
-| Sprint 3 | IN_PROGRESS | T3-04 | 三类前端 shell、九类基础组件、运行时回归、实际浏览器对照与独立终审通过；下一项 T3-05 |
+| Sprint 3 | IN_PROGRESS | T3-05 | desktop / mobile 概览、真实会话与全局实时合并、Mock Compose 与独立终审通过；下一项 T3-06 |
 | Sprint 4 | NOT_STARTED | — | — |
 | Sprint 5 | NOT_STARTED | — | — |
 | Sprint 6 | NOT_STARTED | — | — |

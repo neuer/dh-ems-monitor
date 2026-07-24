@@ -419,10 +419,11 @@ class EmsPushIngress:
             token=token,
             forwarded_for=forwarded_for,
         )
+        received_at = self._wall_clock()
         items = _normalize_alarm_push(
             payload,
             expected_version=policy.expected_version,
-            now=self._wall_clock(),
+            now=received_at,
         )
         queue_items = tuple(
             (
@@ -455,6 +456,13 @@ class EmsPushIngress:
                     )
                 )
             )
+        await self._redis.hset(
+            "dcm:collector:alarm-push",
+            mapping={
+                "last_at": received_at.astimezone(UTC).isoformat(),
+                "items": len(items),
+            },
+        )
         return ACK
 
     async def authorize(

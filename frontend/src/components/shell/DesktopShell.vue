@@ -1,8 +1,11 @@
 <script setup>
 import { storeToRefs } from "pinia";
+import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { useInterfaceStore } from "../../stores/interface.js";
+import { useAuthStore } from "../../stores/auth.js";
+import { useOverviewStore } from "../../stores/overview.js";
 import StatusDot from "../base/StatusDot.vue";
 import UiButton from "../base/UiButton.vue";
 import BrandMark from "./BrandMark.vue";
@@ -14,7 +17,20 @@ defineOptions({ name: "DesktopShell" });
 const route = useRoute();
 const router = useRouter();
 const interfaceStore = useInterfaceStore();
+const authStore = useAuthStore();
+const overviewStore = useOverviewStore();
 const { activeAlarmCount, connections } = storeToRefs(interfaceStore);
+const profileInitial = computed(
+  () =>
+    authStore.user?.display_name?.trim().charAt(0) ||
+    authStore.user?.username?.trim().charAt(0).toUpperCase() ||
+    "运",
+);
+
+function logout() {
+  overviewStore.stop();
+  authStore.logout();
+}
 </script>
 
 <template>
@@ -48,12 +64,23 @@ const { activeAlarmCount, connections } = storeToRefs(interfaceStore);
       </nav>
 
       <div class="desktop-shell__profile">
-        <div class="desktop-shell__avatar">运</div>
+        <div class="desktop-shell__avatar">{{ profileInitial }}</div>
         <div class="desktop-shell__profile-copy">
-          <div>运维值班</div>
-          <div class="desktop-shell__profile-meta">一期只读 · 平台已连接</div>
+          <div>{{ authStore.user?.display_name || "运维值班" }}</div>
+          <div class="desktop-shell__profile-meta">
+            {{ authStore.user?.username }} ·
+            {{ authStore.user?.role === "admin" ? "管理员" : "查看者" }} · 一期只读
+          </div>
         </div>
-        <StatusDot tone="success" pulse />
+        <button
+          type="button"
+          class="desktop-shell__logout"
+          aria-label="退出登录"
+          title="退出登录"
+          @click="logout"
+        >
+          ↪
+        </button>
       </div>
     </aside>
 
@@ -66,7 +93,10 @@ const { activeAlarmCount, connections } = storeToRefs(interfaceStore);
         <div class="desktop-shell__header-actions">
           <div class="desktop-shell__connections" aria-label="连接状态">
             <div v-for="connection in connections" :key="connection.key">
-              <StatusDot :tone="connection.healthy ? 'success' : 'danger'" pulse />
+              <StatusDot
+                :tone="connection.stale ? 'warning' : connection.healthy ? 'success' : 'danger'"
+                pulse
+              />
               <span>{{ connection.key }}</span>
               <strong>{{ connection.value }}</strong>
             </div>
@@ -224,6 +254,25 @@ const { activeAlarmCount, connections } = storeToRefs(interfaceStore);
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.desktop-shell__logout {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #6f8ba3;
+  cursor: pointer;
+  font-size: 18px;
+}
+
+.desktop-shell__logout:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--color-sidebar-strong);
 }
 
 .desktop-shell__workspace {

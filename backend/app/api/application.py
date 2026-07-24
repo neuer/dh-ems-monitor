@@ -41,6 +41,10 @@ from app.api.assets import (
     InvalidAssetQueryError,
     ResourceNotFoundError,
 )
+from app.api.overview import (
+    DatabaseOverviewRepository,
+    OverviewQueryService,
+)
 from app.api.security import require_admin, require_authenticated
 from app.api.websocket import WebSocketGateway
 from app.collector.backfill import (
@@ -130,6 +134,10 @@ class AssetServiceProtocol(Protocol):
     ) -> dict[str, Any]: ...
 
 
+class OverviewServiceProtocol(Protocol):
+    async def snapshot(self) -> dict[str, Any]: ...
+
+
 class WebSocketGatewayProtocol(Protocol):
     async def start(self) -> None: ...
 
@@ -202,6 +210,7 @@ def create_app(
     auth_service: AuthenticationServiceProtocol | None = None,
     token_codec: JwtCodec | None = None,
     asset_service: AssetServiceProtocol | None = None,
+    overview_service: OverviewServiceProtocol | None = None,
     websocket_gateway: WebSocketGatewayProtocol | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
@@ -215,6 +224,7 @@ def create_app(
     resolved_backfill_dispatcher = backfill_dispatcher
     resolved_auth_service = auth_service
     resolved_asset_service = asset_service
+    resolved_overview_service = overview_service
     resolved_websocket_gateway = websocket_gateway
     resolved_token_codec = token_codec or JwtCodec(
         secret=resolved_settings.jwt_secret.get_secret_value(),
@@ -225,6 +235,7 @@ def create_app(
         or resolved_backfill_dispatcher is None
         or resolved_auth_service is None
         or resolved_asset_service is None
+        or resolved_overview_service is None
         or resolved_websocket_gateway is None
     ):
         if active_redis is None:
@@ -261,6 +272,13 @@ def create_app(
     if resolved_asset_service is None:
         resolved_asset_service = AssetQueryService(
             repository=DatabaseAssetRepository(
+                resolved_database
+            ),
+            redis=active_redis,
+        )
+    if resolved_overview_service is None:
+        resolved_overview_service = OverviewQueryService(
+            repository=DatabaseOverviewRepository(
                 resolved_database
             ),
             redis=active_redis,
@@ -303,6 +321,7 @@ def create_app(
     app.state.auth_service = resolved_auth_service
     app.state.token_codec = resolved_token_codec
     app.state.asset_service = resolved_asset_service
+    app.state.overview_service = resolved_overview_service
     app.state.websocket_gateway = resolved_websocket_gateway
 
     @app.exception_handler(RequestValidationError)
@@ -364,6 +383,20 @@ def create_app(
         ),
     ) -> dict[str, str]:
         return _user_payload(principal)
+
+    @app.get("/api/v1/overview")
+    async def overview(
+        _principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> dict[str, Any]:
+        try:
+            return await app.state.overview_service.snapshot()
+        except Exception:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="overview query unavailable",
+            ) from None
 
     @app.get("/api/v1/spaces/tree")
     async def spaces_tree(

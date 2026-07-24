@@ -177,6 +177,7 @@ test("mobile route policy and bigscreen connection states remain explicit", () =
 
 test("trend charts expose a textual alternative while their canvas stays decorative", () => {
   const chart = source("components/base/TrendChart.vue");
+  assert.match(chart, /LegendComponent/);
   assert.match(chart, /ariaLabel/);
   assert.match(chart, /role="img"/);
   assert.match(chart, /:aria-label=/);

@@ -408,12 +408,13 @@ async def test_run_restores_redis_token_and_resubscribes_without_login() -> None
     assert "login:collector:8800" not in events
     assert events[:6] == [
         "token:get",
+        "token:set",
         "heart",
         "subscribe:data",
         "subscribe:alarm",
         "hook:backfill",
-        "hook:compare:reconnect",
     ]
+    assert "hook:compare:reconnect" in events
     assert "logout" in events
 
 
@@ -819,8 +820,9 @@ async def test_redis_token_store_round_trips_without_logging_value() -> None:
         async def set(self, key: str, value: str) -> None:
             self.values[key] = value.encode()
 
-        async def delete(self, key: str) -> None:
-            self.values.pop(key, None)
+        async def delete(self, *keys: str) -> None:
+            for key in keys:
+                self.values.pop(key, None)
 
     redis = FakeRedis()
     store = RedisTokenStore(redis)
@@ -828,12 +830,17 @@ async def test_redis_token_store_round_trips_without_logging_value() -> None:
     assert await store.get() is None
     assert await store.get_checkpoint() is None
     await store.set("opaque-token")
+    assert "dcm:ems:connected_since" not in redis.values
     checkpoint = datetime(2026, 7, 24, 0, 0, tzinfo=UTC)
     await store.set_checkpoint(checkpoint)
+    assert redis.values["dcm:ems:connected_since"] == (
+        checkpoint.isoformat().encode()
+    )
     assert await store.get() == "opaque-token"
     assert await store.get_checkpoint() == checkpoint
     await store.clear()
     assert await store.get() is None
+    assert "dcm:ems:connected_since" not in redis.values
     assert await store.get_checkpoint() == checkpoint
     assert "opaque-token" not in repr(store)
 

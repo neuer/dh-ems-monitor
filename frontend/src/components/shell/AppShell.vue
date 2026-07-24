@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RouterView, useRoute, useRouter } from "vue-router";
 
+import { useOverviewStore } from "../../stores/overview.js";
 import BigscreenShell from "./BigscreenShell.vue";
 import DesktopShell from "./DesktopShell.vue";
 import MobileShell from "./MobileShell.vue";
@@ -10,6 +11,7 @@ defineOptions({ name: "AppShell" });
 
 const route = useRoute();
 const router = useRouter();
+const overviewStore = useOverviewStore();
 const mobileMediaQuery = window.matchMedia("(max-width: 639px)");
 const isMobile = ref(mobileMediaQuery.matches);
 const mobileRouteNames = new Set(["overview", "alarms", "realtime", "more", "trends", "history"]);
@@ -33,9 +35,13 @@ watch(
 
 onMounted(() => {
   mobileMediaQuery.addEventListener("change", syncViewport);
+  void overviewStore.start();
 });
 
-onBeforeUnmount(() => mobileMediaQuery.removeEventListener("change", syncViewport));
+onBeforeUnmount(() => {
+  mobileMediaQuery.removeEventListener("change", syncViewport);
+  overviewStore.stop();
+});
 </script>
 
 <template>

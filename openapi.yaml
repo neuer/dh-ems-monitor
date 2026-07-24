@@ -76,6 +76,8 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Overview' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
 
   # ================= 资产 =================
   /api/v1/spaces/tree:
@@ -815,13 +817,20 @@ components:
 
     Overview:
       type: object
+      additionalProperties: false
+      required: [generated_at, alarm_by_level, devices, subsystems, link, recent_alarms, trend_24h]
       properties:
+        generated_at:
+          type: string
+          format: date-time
         alarm_by_level:
           type: object
           description: '级别 -> 活动数量，如 {"1":1,"2":2,...}'
           additionalProperties: { type: integer }
         devices:
           type: object
+          additionalProperties: false
+          required: [total, online, offline, offline_list]
           properties:
             total: { type: integer }
             online: { type: integer }
@@ -829,37 +838,56 @@ components:
             offline_list:
               type: array
               items: { type: string }
-        link: { $ref: '#/components/schemas/LinkBrief' }
-        today_notify:
-          type: object
-          properties:
-            total: { type: integer }
-            success_rate: { type: number }
-            by_channel:
-              type: object
-              additionalProperties: { type: integer }
-            reminds: { type: integer }
-        silences_active:
+        subsystems:
           type: array
-          items: { $ref: '#/components/schemas/SilenceRule' }
+          minItems: 5
+          maxItems: 5
+          items: { $ref: '#/components/schemas/SubsystemHealth' }
+        link: { $ref: '#/components/schemas/LinkBrief' }
         recent_alarms:
           type: array
           items: { $ref: '#/components/schemas/Alarm' }
         trend_24h:
           type: array
           description: 24 项，每项为该小时各级别计数
+          minItems: 24
+          maxItems: 24
           items:
             type: object
-            additionalProperties: { type: integer }
+            additionalProperties: false
+            required: [ts, '1', '2', '3', '4', '5', total]
+            properties:
+              ts: { type: integer, format: int64, description: UTC 小时 Unix 秒 }
+              '1': { type: integer }
+              '2': { type: integer }
+              '3': { type: integer }
+              '4': { type: integer }
+              '5': { type: integer }
+              total: { type: integer }
+
+    SubsystemHealth:
+      type: object
+      additionalProperties: false
+      required: [name, en, abbr, health, devices, online, active_alarms]
+      properties:
+        name: { type: string, enum: [供配电, 制冷暖通, 环境动力, 消防, 安防] }
+        en: { type: string, enum: [POWER, HVAC, ENVIRONMENT, FIRE, SECURITY] }
+        abbr: { type: string, enum: [PWR, HVAC, ENV, FIRE, SEC] }
+        health: { type: integer, minimum: 0, maximum: 100 }
+        devices: { type: integer, minimum: 0 }
+        online: { type: integer, minimum: 0 }
+        active_alarms: { type: integer, minimum: 0 }
 
     LinkBrief:
       type: object
+      additionalProperties: false
+      required: [online, connected_since, last_data_push_at, last_alarm_push_at, queue_backlog]
       properties:
         online: { type: boolean }
-        connected_since: { type: string, format: date-time }
-        last_data_push_at: { type: string, format: date-time }
-        last_alarm_push_at: { type: string, format: date-time }
-        queue_backlog: { type: integer }
+        connected_since: { type: string, format: date-time, nullable: true }
+        last_data_push_at: { type: string, format: date-time, nullable: true }
+        last_alarm_push_at: { type: string, format: date-time, nullable: true }
+        queue_backlog: { type: integer, minimum: 0 }
 
     SpaceNode:
       type: object

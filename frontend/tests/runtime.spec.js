@@ -20,6 +20,7 @@ import SpaceTree from "../src/components/base/SpaceTree.vue";
 import AppShell from "../src/components/shell/AppShell.vue";
 import BigscreenShell from "../src/components/shell/BigscreenShell.vue";
 import { useInterfaceStore } from "../src/stores/interface.js";
+import { useOverviewStore } from "../src/stores/overview.js";
 import {
   formatShanghaiDate,
   formatShanghaiTime,
@@ -74,11 +75,16 @@ function testRouter() {
 async function mountShellAt({ path, mobile }) {
   const media = installMatchMedia(mobile);
   const router = testRouter();
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const overview = useOverviewStore();
+  const start = vi.spyOn(overview, "start").mockResolvedValue();
+  const stop = vi.spyOn(overview, "stop");
   await router.push(path);
   await router.isReady();
   const wrapper = mount(AppShell, {
     global: {
-      plugins: [router],
+      plugins: [pinia, router],
       stubs: {
         BigscreenShell: { template: "<div data-shell=\"bigscreen\"><slot /></div>" },
         DesktopShell: { template: "<div data-shell=\"desktop\"><slot /></div>" },
@@ -89,7 +95,7 @@ async function mountShellAt({ path, mobile }) {
   await nextTick();
   await new Promise((resolve) => window.setTimeout(resolve, 0));
   await nextTick();
-  return { media, router, wrapper };
+  return { media, overview, router, start, stop, wrapper };
 }
 
 beforeEach(() => {
@@ -112,9 +118,12 @@ describe("responsive shell routing", () => {
   it("does not override the browser's initial mobile URL while Router is starting", async () => {
     installMatchMedia(true);
     const router = testRouter();
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    vi.spyOn(useOverviewStore(), "start").mockResolvedValue();
     const wrapper = mount(AppShell, {
       global: {
-        plugins: [router],
+        plugins: [pinia, router],
         stubs: {
           BigscreenShell: { template: "<div data-shell=\"bigscreen\"><slot /></div>" },
           DesktopShell: { template: "<div data-shell=\"desktop\"><slot /></div>" },
@@ -127,6 +136,23 @@ describe("responsive shell routing", () => {
     await nextTick();
     expect(router.currentRoute.value.name).toBe("overview");
     wrapper.unmount();
+  });
+
+  it("keeps the global realtime connection alive across normal route changes", async () => {
+    const { overview, router, start, stop, wrapper } =
+      await mountShellAt({ path: "/", mobile: false });
+    overview.realtime = "live";
+
+    expect(start).toHaveBeenCalledOnce();
+    await router.push("/topology");
+    await nextTick();
+
+    expect(router.currentRoute.value.name).toBe("topology");
+    expect(stop).not.toHaveBeenCalled();
+    expect(overview.realtime).toBe("live");
+
+    wrapper.unmount();
+    expect(stop).toHaveBeenCalledOnce();
   });
 
   it("redirects a desktop-only route to More on the initial 639px render", async () => {

@@ -12,10 +12,12 @@ class RedisTokenStore:
         redis: Any,
         *,
         key: str = "dcm:ems:active_token",
+        connected_key: str = "dcm:ems:connected_since",
         checkpoint_key: str = "dcm:ems:last_healthy_at",
     ) -> None:
         self._redis = redis
         self._key = key
+        self._connected_key = connected_key
         self._checkpoint_key = checkpoint_key
 
     async def get(self) -> str | None:
@@ -29,10 +31,19 @@ class RedisTokenStore:
         raise TypeError("Redis EMS token must be bytes or text")
 
     async def set(self, token: str) -> None:
-        await self._redis.set(self._key, token)
+        try:
+            await self._redis.delete(self._connected_key)
+            await self._redis.set(self._key, token)
+        except Exception:
+            await self._delete_session_keys()
+            raise
 
     async def clear(self) -> None:
+        await self._delete_session_keys()
+
+    async def _delete_session_keys(self) -> None:
         await self._redis.delete(self._key)
+        await self._redis.delete(self._connected_key)
 
     async def get_checkpoint(self) -> datetime | None:
         value = await self._redis.get(self._checkpoint_key)
@@ -53,7 +64,16 @@ class RedisTokenStore:
     async def set_checkpoint(self, value: datetime) -> None:
         if value.tzinfo is None:
             raise ValueError("EMS checkpoint must be timezone-aware")
+        normalized = value.astimezone(UTC).isoformat()
+        connected_since = await self._redis.get(
+            self._connected_key
+        )
+        if connected_since is None:
+            await self._redis.set(
+                self._connected_key,
+                normalized,
+            )
         await self._redis.set(
             self._checkpoint_key,
-            value.astimezone(UTC).isoformat(),
+            normalized,
         )

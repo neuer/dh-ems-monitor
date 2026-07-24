@@ -393,6 +393,7 @@ class EmsSessionManager:
         restore_started_at = checkpoint or self._wall_clock()
         self._config = await self._config_provider()
         self._token = token
+        await self._token_store.set(token)
         action = await self.heartbeat_once(commit_checkpoint=False)
         if action is not HeartbeatAction.CONTINUE:
             return

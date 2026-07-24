@@ -108,6 +108,22 @@ class SpecClosureTests(unittest.TestCase):
         self.assertIn("先提交订阅并等 ready", dev_spec)
         self.assertIn("Redis `subscribe` 确认帧", dev_spec)
 
+    def test_overview_contract_carries_snapshot_and_subsystem_identity(self) -> None:
+        openapi = read("openapi.yaml")
+        self.assertIn(
+            "required: [generated_at, alarm_by_level, devices, subsystems, link",
+            openapi,
+        )
+        self.assertIn("SubsystemHealth:", openapi)
+        self.assertIn(
+            "required: [name, en, abbr, health, devices, online, active_alarms]",
+            openapi,
+        )
+        self.assertIn(
+            "required: [ts, '1', '2', '3', '4', '5', total]",
+            openapi,
+        )
+
     def test_a13_development_and_release_gates_are_distinct(self) -> None:
         dev_spec = read("docs/DEV-SPEC.md")
         tasks = read("TASKS.md")

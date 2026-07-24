@@ -549,7 +549,17 @@ async def test_non_object_push_returns_protocol_error(
 @pytest.mark.asyncio
 async def test_alarm_push_normalizes_aliases_before_enqueue() -> None:
     redis = FakeRedis()
-    app = _collector_app(redis, _loopback_policy)
+    now = datetime.fromtimestamp(1_721_865_700, UTC)
+    ingress = EmsPushIngress(
+        redis=redis,
+        policy_provider=_loopback_policy,
+        wall_clock=lambda: now,
+    )
+    app = create_collector_app(
+        settings=_settings(),
+        manager=FakeManager(),
+        ingress=ingress,
+    )
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://collector",
@@ -594,6 +604,10 @@ async def test_alarm_push_normalizes_aliases_before_enqueue() -> None:
     assert queued["guid"] == "alarm-1"
     assert queued["_raw_payload"]["resource_ids"] == ["point-1"]
     assert "resource_id" not in queued["_raw_payload"]
+    assert redis.hashes["dcm:collector:alarm-push"] == {
+        "last_at": now.isoformat(),
+        "items": "1",
+    }
 
 
 @pytest.mark.asyncio

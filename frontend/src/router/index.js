@@ -2,12 +2,13 @@ import { createRouter, createWebHistory } from "vue-router";
 
 const FoundationView = () => import("../views/FoundationView.vue");
 const BigscreenFoundationView = () => import("../views/BigscreenFoundationView.vue");
+const OverviewView = () => import("../views/OverviewView.vue");
 
 const routes = [
   {
     path: "/",
     name: "overview",
-    component: FoundationView,
+    component: OverviewView,
     meta: { title: "监控总览", titleEn: "OVERVIEW", section: "monitor" },
   },
   {

@@ -260,8 +260,13 @@ def test_jwt_is_hs256_scoped_and_expires_after_eight_hours() -> None:
     )
     with pytest.raises(TokenValidationError):
         expired_codec.decode(token)
+    header, payload, signature = token.split(".")
+    replacement = "A" if signature[0] != "A" else "B"
+    tampered_token = (
+        f"{header}.{payload}.{replacement}{signature[1:]}"
+    )
     with pytest.raises(TokenValidationError):
-        codec.decode(f"{token[:-1]}x")
+        codec.decode(tampered_token)
     with pytest.raises(TokenValidationError):
         codec.decode("not-a-jwt")
     wrong_algorithm = jwt.encode(

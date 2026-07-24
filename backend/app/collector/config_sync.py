@@ -171,7 +171,13 @@ class ConfigClient(Protocol):
 
 
 class SyncRepository(Protocol):
-    async def create_job(self, trigger: str) -> int: ...
+    async def create_job(
+        self,
+        trigger: str,
+        *,
+        username: str | None = None,
+        client_ip: str | None = None,
+    ) -> int: ...
 
     async def apply_snapshot(
         self,
@@ -198,9 +204,19 @@ class DatabaseConfigSyncRepository:
     def __init__(self, database: DatabaseProvider) -> None:
         self._database = database
 
-    async def create_job(self, trigger: str) -> int:
+    async def create_job(
+        self,
+        trigger: str,
+        *,
+        username: str | None = None,
+        client_ip: str | None = None,
+    ) -> int:
         if trigger not in {"startup", "schedule", "manual"}:
             raise ValueError("invalid configuration sync trigger")
+        if trigger == "manual" and (
+            not username or not client_ip
+        ):
+            raise ValueError("manual sync audit identity is required")
         async with self._database.session() as session:
             result = await session.execute(
                 text(
@@ -212,8 +228,30 @@ class DatabaseConfigSyncRepository:
                 ),
                 {"trigger": trigger},
             )
+            job_id = int(result.scalar_one())
+            if trigger == "manual":
+                await session.execute(
+                    text(
+                        """
+                        INSERT INTO audit_logs (
+                          username, action, object_type, object_id,
+                          after, client_ip
+                        )
+                        VALUES (
+                          :username, 'sync', 'sync_job', :object_id,
+                          CAST(:after AS jsonb), :client_ip
+                        )
+                        """
+                    ),
+                    {
+                        "username": username,
+                        "object_id": str(job_id),
+                        "after": '{"trigger":"manual"}',
+                        "client_ip": client_ip,
+                    },
+                )
             await session.commit()
-            return int(result.scalar_one())
+            return job_id
 
     async def apply_snapshot(
         self,
@@ -1089,7 +1127,14 @@ class ManualConfigSyncDispatcher:
         self._stream = stream
         self._self_monitor = self_monitor
 
-    async def dispatch(self) -> SyncJobResult:
+    async def dispatch(
+        self,
+        *,
+        username: str,
+        client_ip: str,
+    ) -> SyncJobResult:
+        if not username or not client_ip:
+            raise ValueError("manual sync audit identity is required")
         try:
             await _ensure_stream_cursor(
                 self._redis,
@@ -1108,7 +1153,11 @@ class ManualConfigSyncDispatcher:
                 "configuration sync dispatch failed"
             ) from exc
         create_task = asyncio.create_task(
-            self._repository.create_job("manual")
+            self._repository.create_job(
+                "manual",
+                username=username,
+                client_ip=client_ip,
+            )
         )
         try:
             job_id = await asyncio.shield(create_task)

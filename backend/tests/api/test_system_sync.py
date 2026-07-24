@@ -23,17 +23,23 @@ def settings() -> Settings:
         ),
         redis_url="redis://cache:6379/3",
         secret_key="test-fernet-key",
-        jwt_secret="test-jwt-secret",
+        jwt_secret="test-jwt-secret-with-enough-entropy",
+        mock_ad_users="tong:admin:devpass",
         _env_file=None,
     )
 
 
 @dataclass
 class FakeDispatcher:
-    calls: list[str] = field(default_factory=list)
+    calls: list[tuple[str, str]] = field(default_factory=list)
 
-    async def dispatch(self) -> SyncJobResult:
-        self.calls.append("dispatch")
+    async def dispatch(
+        self,
+        *,
+        username: str,
+        client_ip: str,
+    ) -> SyncJobResult:
+        self.calls.append((username, client_ip))
         return SyncJobResult(
             id=73,
             trigger="manual",
@@ -150,7 +156,7 @@ async def test_authenticated_admin_can_enqueue_manual_sync() -> None:
         "stats": None,
         "error": None,
     }
-    assert dispatcher.calls == ["dispatch"]
+    assert dispatcher.calls == [("admin", "127.0.0.1")]
 
 
 @pytest.mark.asyncio

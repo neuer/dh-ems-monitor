@@ -132,7 +132,11 @@ async def test_repository_records_job_lifecycle_with_json_stats() -> None:
     repository = DatabaseConfigSyncRepository(FakeDatabase(session))
     stats = SyncStats(3, 2, 1, 1, 1, 1)
 
-    job_id = await repository.create_job("manual")
+    job_id = await repository.create_job(
+        "manual",
+        username="admin",
+        client_ip="192.0.2.50",
+    )
     await repository.finish_job(
         job_id,
         status="success",
@@ -144,6 +148,12 @@ async def test_repository_records_job_lifecycle_with_json_stats() -> None:
     assert session.commits == 2
     assert session.calls[0][1] == {"trigger": "manual"}
     assert session.calls[1][1] == {
+        "username": "admin",
+        "object_id": "42",
+        "after": '{"trigger":"manual"}',
+        "client_ip": "192.0.2.50",
+    }
+    assert session.calls[2][1] == {
         "job_id": 42,
         "status": "success",
         "stats": stats.as_dict(),

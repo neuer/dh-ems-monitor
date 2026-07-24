@@ -6,11 +6,27 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
-from fastapi import Depends, FastAPI, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 from redis.asyncio import Redis
+from starlette.responses import JSONResponse
 
-from app.api.security import AuthenticatedPrincipal, require_admin
+from app.api.auth import (
+    AuthenticatedPrincipal,
+    AuthenticationResult,
+    AuthenticationUnavailableError,
+    InvalidCredentialsError,
+    JwtCodec,
+    build_authentication_service,
+)
+from app.api.security import require_admin, require_authenticated
 from app.collector.backfill import (
     ActiveInitializationError,
     BackfillDispatcher,
@@ -29,7 +45,22 @@ from app.core.database import Database
 
 
 class SyncDispatcher(Protocol):
-    async def dispatch(self) -> SyncJobResult: ...
+    async def dispatch(
+        self,
+        *,
+        username: str,
+        client_ip: str,
+    ) -> SyncJobResult: ...
+
+
+class AuthenticationServiceProtocol(Protocol):
+    async def login(
+        self,
+        *,
+        username: str,
+        password: str,
+        client_ip: str,
+    ) -> AuthenticationResult: ...
 
 
 class BackfillDispatcherProtocol(Protocol):
@@ -82,6 +113,24 @@ class InitializeRequest(BaseModel):
     data_days: int = Field(default=7, ge=0, le=7)
 
 
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=1, max_length=1024)
+
+    @field_validator("username")
+    @classmethod
+    def normalize_username_input(cls, value: str) -> str:
+        normalized = value.strip()
+        if (
+            not normalized
+            or any(ord(character) < 32 for character in normalized)
+        ):
+            raise ValueError("invalid username")
+        return normalized
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -95,6 +144,8 @@ def create_app(
     sync_dispatcher: SyncDispatcher | None = None,
     backfill_dispatcher: BackfillDispatcherProtocol | None = None,
     redis_client: Any | None = None,
+    auth_service: AuthenticationServiceProtocol | None = None,
+    token_codec: JwtCodec | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     resolved_database = database or Database(resolved_settings)
@@ -105,9 +156,15 @@ def create_app(
     owns_redis = False
     resolved_dispatcher = sync_dispatcher
     resolved_backfill_dispatcher = backfill_dispatcher
+    resolved_auth_service = auth_service
+    resolved_token_codec = token_codec or JwtCodec(
+        secret=resolved_settings.jwt_secret.get_secret_value(),
+        expire_hours=resolved_settings.jwt_expire_hours,
+    )
     if (
         resolved_dispatcher is None
         or resolved_backfill_dispatcher is None
+        or resolved_auth_service is None
     ):
         if active_redis is None:
             active_redis = Redis.from_url(
@@ -132,6 +189,13 @@ def create_app(
                 resolved_database
             ),
             redis=active_redis,
+        )
+    if resolved_auth_service is None:
+        resolved_auth_service = build_authentication_service(
+            settings=resolved_settings,
+            redis=active_redis,
+            database=resolved_database,
+            token_codec=resolved_token_codec,
         )
 
     @asynccontextmanager
@@ -159,17 +223,75 @@ def create_app(
     app.state.database = resolved_database
     app.state.sync_dispatcher = resolved_dispatcher
     app.state.backfill_dispatcher = resolved_backfill_dispatcher
+    app.state.auth_service = resolved_auth_service
+    app.state.token_codec = resolved_token_codec
+
+    @app.exception_handler(RequestValidationError)
+    async def safe_validation_error(
+        _request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        errors = [
+            {
+                key: error[key]
+                for key in ("type", "loc", "msg")
+                if key in error
+            }
+            for error in exc.errors()
+        ]
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={"detail": errors},
+        )
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, str]:
         return {"status": "ok", "service": service_name}
 
-    @app.post("/api/v1/system/sync")
-    async def manual_config_sync(
-        _principal: AuthenticatedPrincipal = Depends(require_admin),
+    @app.post("/api/v1/auth/login")
+    async def login(
+        payload: LoginRequest,
+        request: Request,
     ) -> dict[str, Any]:
         try:
-            result = await app.state.sync_dispatcher.dispatch()
+            result = await app.state.auth_service.login(
+                username=payload.username,
+                password=payload.password,
+                client_ip=_client_ip(request),
+            )
+        except InvalidCredentialsError:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="invalid username or password",
+            ) from None
+        except AuthenticationUnavailableError:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="authentication service unavailable",
+            ) from None
+        return {
+            "token": result.token,
+            "user": _user_payload(result.user),
+        }
+
+    @app.get("/api/v1/auth/me")
+    async def current_user(
+        principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> dict[str, str]:
+        return _user_payload(principal)
+
+    @app.post("/api/v1/system/sync")
+    async def manual_config_sync(
+        request: Request,
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        try:
+            result = await app.state.sync_dispatcher.dispatch(
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
         except RuntimeError as exc:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -236,3 +358,20 @@ def create_app(
         return [asdict(job) for job in jobs]
 
     return app
+
+
+def _user_payload(
+    principal: AuthenticatedPrincipal,
+) -> dict[str, str]:
+    return {
+        "username": principal.username,
+        "display_name": (
+            principal.display_name or principal.username
+        ),
+        "role": principal.role,
+    }
+
+
+def _client_ip(request: Request) -> str:
+    client = request.client
+    return "" if client is None else client.host

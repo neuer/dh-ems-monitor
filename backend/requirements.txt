@@ -8,6 +8,7 @@ httpx
 pydantic-settings~=2.0
 ldap3
 cryptography
+PyJWT
 openpyxl
 loguru
 apscheduler~=3.10
@@ -17,4 +18,3 @@ websockets
 pytest
 pytest-asyncio
 ruff
-

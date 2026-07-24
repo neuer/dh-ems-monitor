@@ -24,7 +24,14 @@ def test_settings_read_environment_and_mask_secrets(monkeypatch: pytest.MonkeyPa
     )
     monkeypatch.setenv("REDIS_URL", "redis://:redis-password@cache:6379/3")
     monkeypatch.setenv("SECRET_KEY", "test-fernet-key")
-    monkeypatch.setenv("JWT_SECRET", "test-jwt-secret")
+    monkeypatch.setenv(
+        "JWT_SECRET",
+        "test-jwt-secret-with-enough-entropy",
+    )
+    monkeypatch.setenv(
+        "MOCK_AD_USERS",
+        "tong:admin:never-log-this-password",
+    )
 
     settings = config.Settings(_env_file=None)
 
@@ -42,7 +49,9 @@ def test_settings_read_environment_and_mask_secrets(monkeypatch: pytest.MonkeyPa
     assert "redis-password" not in repr(settings)
     assert "redis-password" not in settings.model_dump_json()
     assert "test-fernet-key" not in repr(settings)
-    assert "test-jwt-secret" not in repr(settings)
+    assert "test-jwt-secret-with-enough-entropy" not in repr(settings)
+    assert "never-log-this-password" not in repr(settings)
+    assert "never-log-this-password" not in settings.model_dump_json()
 
     with pytest.raises(ValidationError) as captured:
         config.Settings(
@@ -52,7 +61,7 @@ def test_settings_read_environment_and_mask_secrets(monkeypatch: pytest.MonkeyPa
             ),
             redis_url="redis://cache:6379/3",
             secret_key="test-fernet-key",
-            jwt_secret="test-jwt-secret",
+            jwt_secret="test-jwt-secret-with-enough-entropy",
             _env_file=None,
         )
     error_text = str(captured.value)
@@ -68,7 +77,8 @@ async def test_application_factory_exposes_public_health_probe() -> None:
         database_url="postgresql+asyncpg://tester:testpass@database:5432/testdb",
         redis_url="redis://cache:6379/3",
         secret_key="test-fernet-key",
-        jwt_secret="test-jwt-secret",
+        jwt_secret="test-jwt-secret-with-enough-entropy",
+        mock_ad_users="tong:admin:devpass",
         _env_file=None,
     )
 
@@ -94,7 +104,8 @@ async def test_application_lifespan_runs_runtime_bootstrap() -> None:
         database_url="postgresql+asyncpg://tester:testpass@database:5432/testdb",
         redis_url="redis://cache:6379/3",
         secret_key="test-fernet-key",
-        jwt_secret="test-jwt-secret",
+        jwt_secret="test-jwt-secret-with-enough-entropy",
+        mock_ad_users="tong:admin:devpass",
         _env_file=None,
     )
     events: list[str] = []
@@ -133,7 +144,7 @@ async def test_database_uses_asyncpg_and_async_sessionmaker() -> None:
         database_url="postgresql+asyncpg://tester:testpass@database:5432/testdb",
         redis_url="redis://cache:6379/3",
         secret_key="test-fernet-key",
-        jwt_secret="test-jwt-secret",
+        jwt_secret="test-jwt-secret-with-enough-entropy",
         _env_file=None,
     )
 

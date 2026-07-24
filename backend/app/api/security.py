@@ -1,27 +1,52 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal
+from fastapi import Depends, HTTPException, Request, status
 
-from fastapi import HTTPException, Request, status
+from app.api.auth import (
+    AuthenticatedPrincipal,
+    JwtCodec,
+    TokenValidationError,
+)
 
 
-@dataclass(frozen=True, slots=True)
-class AuthenticatedPrincipal:
-    username: str
-    role: Literal["admin", "viewer"]
+def _unauthorized() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="authentication required",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+async def require_authenticated(
+    request: Request,
+) -> AuthenticatedPrincipal:
+    authorization = request.headers.get("authorization")
+    if not isinstance(authorization, str):
+        raise _unauthorized()
+    scheme, separator, token = authorization.partition(" ")
+    if (
+        not separator
+        or scheme.casefold() != "bearer"
+        or not token
+        or " " in token
+    ):
+        raise _unauthorized()
+    codec = getattr(request.app.state, "token_codec", None)
+    if not isinstance(codec, JwtCodec):
+        raise _unauthorized()
+    try:
+        principal = codec.decode(token)
+    except TokenValidationError:
+        raise _unauthorized() from None
+    request.state.principal = principal
+    return principal
 
 
 async def require_admin(
-    request: Request,
+    principal: AuthenticatedPrincipal = Depends(
+        require_authenticated
+    ),
 ) -> AuthenticatedPrincipal:
-    """Fail closed until T3 authentication attaches a principal."""
-    principal = getattr(request.state, "principal", None)
-    if not isinstance(principal, AuthenticatedPrincipal):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="authentication required",
-        )
     if principal.role != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

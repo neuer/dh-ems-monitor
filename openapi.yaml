@@ -48,6 +48,7 @@ paths:
               schema: { $ref: '#/components/schemas/LoginResponse' }
           description: OK
         '401': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/auth/me:
     get:
       tags: [auth]
@@ -58,6 +59,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/User' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
 
   # ================= 概览 =================
   /api/v1/overview:
@@ -750,19 +752,22 @@ components:
 
     LoginRequest:
       type: object
+      additionalProperties: false
       required: [username, password]
       properties:
-        username: { type: string, description: AD sAMAccountName }
-        password: { type: string }
+        username: { type: string, minLength: 1, maxLength: 128, description: AD sAMAccountName }
+        password: { type: string, writeOnly: true, minLength: 1, maxLength: 1024 }
 
     LoginResponse:
       type: object
+      required: [token, user]
       properties:
         token: { type: string, description: JWT，有效期 8h }
         user: { $ref: '#/components/schemas/User' }
 
     User:
       type: object
+      required: [username, display_name, role]
       properties:
         username: { type: string }
         display_name: { type: string }

@@ -694,9 +694,19 @@ class FakeRepository:
     finished: list[tuple[int, str, str | None]] = field(
         default_factory=list
     )
+    audit_identities: list[tuple[str | None, str | None]] = field(
+        default_factory=list
+    )
 
-    async def create_job(self, trigger: str) -> int:
+    async def create_job(
+        self,
+        trigger: str,
+        *,
+        username: str | None = None,
+        client_ip: str | None = None,
+    ) -> int:
         assert trigger == "manual"
+        self.audit_identities.append((username, client_ip))
         return 81
 
     async def finish_job(
@@ -720,7 +730,10 @@ async def test_manual_dispatcher_creates_running_job_then_enqueues() -> None:
         redis=redis,
     )
 
-    result = await dispatcher.dispatch()
+    result = await dispatcher.dispatch(
+        username="admin",
+        client_ip="192.0.2.40",
+    )
 
     assert result == SyncJobResult(
         id=81,
@@ -738,6 +751,9 @@ async def test_manual_dispatcher_creates_running_job_then_enqueues() -> None:
         )
     ]
     assert repository.finished == []
+    assert repository.audit_identities == [
+        ("admin", "192.0.2.40")
+    ]
 
 
 @pytest.mark.asyncio
@@ -750,7 +766,10 @@ async def test_manual_dispatcher_seeds_cursor_before_collector_start() -> None:
         redis=redis,
     )
 
-    await dispatcher.dispatch()
+    await dispatcher.dispatch(
+        username="admin",
+        client_ip="192.0.2.40",
+    )
 
     assert redis.values["dcm:collector:config-sync-cursor"] == "44-0"
     assert redis.entries[-1][1]["job_id"] == "81"
@@ -782,7 +801,10 @@ async def test_manual_dispatch_failure_closes_job_without_leaking_error() -> Non
         RuntimeError,
         match="configuration sync dispatch failed",
     ):
-        await dispatcher.dispatch()
+        await dispatcher.dispatch(
+            username="admin",
+            client_ip="192.0.2.40",
+        )
 
     assert repository.finished == [
         (
@@ -821,7 +843,10 @@ async def test_manual_cursor_failure_is_safe_and_self_monitored() -> None:
         RuntimeError,
         match="configuration sync dispatch failed",
     ):
-        await dispatcher.dispatch()
+        await dispatcher.dispatch(
+            username="admin",
+            client_ip="192.0.2.40",
+        )
 
     assert emitted == [
         (
@@ -835,7 +860,13 @@ async def test_manual_cursor_failure_is_safe_and_self_monitored() -> None:
 @pytest.mark.asyncio
 async def test_manual_job_create_failure_is_safe_and_self_monitored() -> None:
     class CreateFailureRepository(FakeRepository):
-        async def create_job(self, trigger: str) -> int:
+        async def create_job(
+            self,
+            trigger: str,
+            *,
+            username: str | None = None,
+            client_ip: str | None = None,
+        ) -> int:
             raise OSError("sensitive database details")
 
     emitted: list[tuple[int | None, str, int]] = []
@@ -853,7 +884,10 @@ async def test_manual_job_create_failure_is_safe_and_self_monitored() -> None:
         RuntimeError,
         match="configuration sync dispatch failed",
     ) as captured:
-        await dispatcher.dispatch()
+        await dispatcher.dispatch(
+            username="admin",
+            client_ip="192.0.2.40",
+        )
 
     assert "sensitive" not in str(captured.value)
     assert emitted == [
@@ -871,7 +905,13 @@ async def test_cancelled_manual_job_create_closes_committed_job() -> None:
     release = asyncio.Event()
 
     class BlockingRepository(FakeRepository):
-        async def create_job(self, trigger: str) -> int:
+        async def create_job(
+            self,
+            trigger: str,
+            *,
+            username: str | None = None,
+            client_ip: str | None = None,
+        ) -> int:
             entered.set()
             await release.wait()
             return 81
@@ -882,7 +922,12 @@ async def test_cancelled_manual_job_create_closes_committed_job() -> None:
         repository=repository,
         redis=redis,
     )
-    task = asyncio.create_task(dispatcher.dispatch())
+    task = asyncio.create_task(
+        dispatcher.dispatch(
+            username="admin",
+            client_ip="192.0.2.40",
+        )
+    )
     await asyncio.wait_for(entered.wait(), timeout=1)
 
     task.cancel()
@@ -920,7 +965,12 @@ async def test_cancelled_manual_dispatch_finishes_inflight_enqueue() -> None:
         repository=repository,
         redis=BlockingRedis(),
     )
-    task = asyncio.create_task(dispatcher.dispatch())
+    task = asyncio.create_task(
+        dispatcher.dispatch(
+            username="admin",
+            client_ip="192.0.2.40",
+        )
+    )
     await asyncio.wait_for(entered.wait(), timeout=1)
 
     task.cancel()

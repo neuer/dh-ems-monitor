@@ -4,11 +4,17 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T3_01`
-- 原因：T2-07 与 Sprint 2 DoD 已闭合，下一步按 TASKS.md 进入 T3-01 认证与 RBAC
-- 最近完成：T2-07 告警对账 + 自监控（本任务提交）
-- 当前任务：T3-01
-- `READY_FOR_T3_01`：T2-07 已完成，等待本任务独立提交
+- 状态：`READY_FOR_T3_02`
+- 原因：T3-01 认证 / RBAC / 锁定 / 审计与独立安全终审已闭合，下一步按顺序进入资产与时序 API
+- 最近完成：T3-01 认证授权（本任务提交）
+- 当前任务：T3-02
+- `READY_FOR_T3_02`：T3-01 已完成，等待本任务独立提交
+- T3-01 开始时间：2026-07-24T07:32:03+08:00；基线提交：`736bb31`
+- T3-01 完成时间：2026-07-24T08:05:33+08:00
+- T3-01 RED：认证模块缺失后先覆盖 Mock 静态账号、LDAPS 服务查找 + 用户 bind、组映射、HS256 claims / 过期、Redis 5 次 / 15min、disabled 用户、登录 user + audit 原子事务、Bearer 401 / viewer 403 / admin 手动同步身份；安全审查继续复现 20 路慢验证全部越过门禁、prod 可启 Mock / 1 字符 JWT / 非 8h、422 回显完整密码、LDAP result=81 错算口令及明显 placeholder 密钥漏拒
+- T3-01 GREEN：最终 Python pytest 336/336、Ruff 与 26 项规格回归全绿；Redis failures + pending reservation 两键 Lua 在验证前原子限制最多 5 路，失败 / 成功 / 依赖故障各自 finalize；JWT 固定 HS256 + issuer / audience / claims，prod 强制 Mock 关闭、8h 与强非占位密钥；422 只留 type / loc / msg；LDAP 仅 result=49 视为错误凭据
+- T3-01 真实验收：只重建 API 后 7 服务持续运行；20 路并发错误登录全部 401、failure 精确为 5 / TTL 900 / pending 0；admin / viewer Mock 登录与 `/auth/me` 200、坏 token 401、viewer 手动同步 403、admin 200；users 角色 / last_login、两条 login 审计及一条 sync 审计均含 Docker socket peer IP，手动作业 25 完成 success 且配置差异 0，DB / API 日志未出现探针口令
+- T3-01 清理与复审：探针 users / 3 条 audit / sync job 25 / 精确 job Stream ID / failure + pending keys / 临时响应文件均已删除，基线用户与审计仍为 0；独立终审 Critical / Important / Minor = 0 / 0 / 0，并以真实 Redis 7 复核 20 并发最多 5 reservation、成功仅清 failure 且保留其他 pending；一期禁 EMS 写边界保持
 - T2-07 开始时间：2026-07-24T06:52:12+08:00；基线提交：`c93a660`
 - T2-07 完成时间：2026-07-24T07:30:26+08:00
 - T2-07 RED：先以失败回归覆盖恢复过滤 / 日切片 / 活动 guid、02:30 与补数后触发、history 全局串行锁、60s 新鲜度边沿与启动宽限、会话断线 / 恢复平台告警、Mock 吞在线恢复但保留历史、A5 加速组件编排；复审继续复现全局 last_at 漏扫迟到旧活动告警、legacy self_monitor 缺 event_time 卡共享 cursor、guid 命中但 resource_id 错配及 platform recover_source 契约漂移
@@ -131,7 +137,7 @@
 
 ## 最近验证（2026-07-24）
 
-- `make ci` → Python pytest 250/250（backend + mock-ems）、前端锁定安装与 production build、ruff、24 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
+- `make ci` → Python pytest 336/336（backend + mock-ems）、前端锁定安装与 production build、ruff、26 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿。
 - `docker compose ... ps` → api / collector / worker / mock-ems / frontend / redis / timescaledb 共 7 服务运行；API、collector、frontend HTTP 200；Redis PONG。
 - Mock EMS 真实容器 HTTP → 登录、空间 / 设备 / 测点配置、实时值与 5min 历史值链路通过；镜像 `pip check` 通过。
 - `timescale/timescaledb:2.17.2-pg16` → 22 张业务表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式运行阶段日志无 ERROR / FATAL / PANIC。
@@ -143,8 +149,8 @@
 |---|---|---|---|
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
-| Sprint 2 | IN_PROGRESS | T2-05 | 告警 worker / ingress 108/108；乱序生命周期、原文流水、DB outbox、单实例租约、ACK 前统一校验、Redis 7 事件契约与终审通过 |
-| Sprint 3 | NOT_STARTED | — | — |
+| Sprint 2 | DONE | T2-07 | A5 断线恢复、补数 / 对账、自监控恢复、真实 Compose 与终审通过 |
+| Sprint 3 | IN_PROGRESS | T3-01 | AD / Mock 登录、JWT、原子并发锁定、RBAC、登录 / 手动同步审计、真实 Compose 与安全终审通过 |
 | Sprint 4 | NOT_STARTED | — | — |
 | Sprint 5 | NOT_STARTED | — | — |
 | Sprint 6 | NOT_STARTED | — | — |

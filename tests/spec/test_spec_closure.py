@@ -65,6 +65,22 @@ class SpecClosureTests(unittest.TestCase):
         )
         self.assertIn("-- ems | reconcile | platform", schema)
 
+    def test_authentication_contract_is_fail_closed_and_password_safe(self) -> None:
+        openapi = read("openapi.yaml")
+        dev_spec = read("docs/DEV-SPEC.md")
+        requirements = read("backend/requirements.txt")
+        self.assertIn("password: { type: string, writeOnly: true", openapi)
+        self.assertIn("JWT（HS256）", dev_spec)
+        self.assertIn("dcm:auth:failures:", dev_spec)
+        self.assertIn("dcm:auth:pending:", dev_spec)
+        self.assertIn("第 5 次", dev_spec)
+        self.assertIn("15min", dev_spec)
+        self.assertIn("ldaps://", dev_spec)
+        self.assertIn("result=49", dev_spec)
+        self.assertIn("input / ctx", dev_spec)
+        self.assertIn("MOCK_AD=0", dev_spec)
+        self.assertIn("PyJWT", requirements)
+
     def test_a13_development_and_release_gates_are_distinct(self) -> None:
         dev_spec = read("docs/DEV-SPEC.md")
         tasks = read("TASKS.md")

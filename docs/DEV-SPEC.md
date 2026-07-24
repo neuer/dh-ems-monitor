@@ -59,7 +59,15 @@ backend 同一镜像三入口：`python -m app.entry.api` / `app.entry.collector
 ```
 MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:password，逗号分隔
 ```
-登录成功后照常 upsert users 表（无密码列，密码只存在于该环境变量）并签发 JWT。`MOCK_AD=0` 走真实 LDAP bind + AD 组映射。
+账号名按 trim + Unicode casefold 归一；角色只接受 admin / viewer，重复账号、空口令或格式错误令 API fail-fast。比较口令使用常量时间比较，明文只存在于该环境变量和认证调用栈，绝不进入 users、audit_logs、日志、异常或响应。
+
+登录成功后照常 upsert users 表（无密码列）并签发 JWT（HS256）：固定 issuer=`dh-ems`、audience=`dh-ems-api`，必含 sub / role / iat / exp / jti，`JWT_EXPIRE_HOURS` 默认且生产固定为 8，解码只允许 HS256。JWT codec 拒绝短于 16 bytes 的密钥；`ENV=prod` 还必须同时满足 `MOCK_AD=0`、密钥至少 32 bytes 且具备足够字符多样性，并拒绝任意位置含 dev / test / change / default / example / placeholder 的占位值，否则进程启动失败。`/api/v1/auth/me` 与所有受保护 API 只接受 `Authorization: Bearer <JWT>`；缺失、格式错误、签名 / issuer / audience / 时间 / 角色异常统一 401，管理员端点对有效 viewer 返回 403。所有请求校验 422 响应只返回 type / loc / msg，不得包含 Pydantic 的 input / ctx，避免把登录密码回显给客户端。
+
+`MOCK_AD=0` 时只允许 `ldaps://`：先用 AD_BIND_USER / AD_BIND_PASSWORD 服务账号 bind，在 AD_BASE_DN 以转义后的 sAMAccountName 精确查唯一用户及 memberOf；命中 AD_GROUP_ADMIN 时映射 admin，否则命中 AD_GROUP_VIEWER 映射 viewer，均不命中则拒绝；随后以用户 DN + 用户口令第二次 bind 完成凭据验证。使用系统 CA 严格校验证书，不允许明文 LDAP、URL 内嵌凭据、重定向或把 LDAP 异常细节返回客户端；服务 bind / 查询依赖故障统一 503；用户 bind 只有 LDAP result=49 invalidCredentials 映射为错误口令，serverDown / unavailable / 协议异常等均返回 503 且不计失败；错误用户 / 口令 / 无授权组统一 401。
+
+登录失败计数存 Redis `dcm:auth:failures:<归一账号>`，在途验证占位存 `dcm:auth:pending:<归一账号>`（30s TTL）：验证前由 Lua 原子检查 failures + pending 并写唯一 reservation，最多 5 个并发请求可进入 Mock / LDAP；失败时将本 reservation 原子转为首次失败起 15min TTL 的计数，成功时清失败计数但只移除自己的 reservation，依赖故障只释放 reservation。第 5 次失败后锁定，锁定期间不再调用 Mock / LDAP；响应仍统一为 401，不透露账号是否存在。Redis 故障不得绕过锁定，统一 503。成功登录在同一数据库事务刷新 users.display_name / role / last_login，并写 action=login、前后角色与 socket peer client_ip 的 audit_logs；本地 enabled=false 即使 AD / Mock 凭据正确也拒绝签发 token。
+
+手动配置同步的 sync_job 与 action=sync 审计在同一事务创建，审计身份和 socket peer client_ip 来自已经验签的 admin principal；不得接受请求头自报用户名或任意 X-Forwarded-For。
 
 ## 6. 通知渠道 dev 规格
 

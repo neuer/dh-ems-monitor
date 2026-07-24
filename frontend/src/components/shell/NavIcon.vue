@@ -1,0 +1,68 @@
+<script setup>
+defineOptions({ name: "NavIcon" });
+
+defineProps({
+  name: { type: String, required: true },
+  size: { type: Number, default: 20 },
+});
+</script>
+
+<template>
+  <svg
+    v-if="name !== 'more'"
+    :width="size"
+    :height="size"
+    viewBox="0 0 20 20"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.7"
+    aria-hidden="true"
+  >
+    <template v-if="name === 'overview'">
+      <rect x="2.5" y="2.5" width="6" height="6" rx="1" />
+      <rect x="11.5" y="2.5" width="6" height="6" rx="1" />
+      <rect x="2.5" y="11.5" width="6" height="6" rx="1" />
+      <rect x="11.5" y="11.5" width="6" height="6" rx="1" />
+    </template>
+    <template v-else-if="name === 'screen'">
+      <rect x="2" y="3.5" width="16" height="10" rx="1.5" />
+      <line x1="7" y1="17" x2="13" y2="17" />
+      <line x1="10" y1="13.5" x2="10" y2="17" />
+    </template>
+    <template v-else-if="name === 'alarm'">
+      <path d="M10 2.5v2M4 9a6 6 0 0 1 12 0c0 5 1.5 6 1.5 6h-15S4 14 4 9Z" />
+      <path d="M8 17a2 2 0 0 0 4 0" />
+    </template>
+    <template v-else-if="name === 'topology'">
+      <rect x="7.5" y="2.5" width="5" height="4" rx="1" />
+      <rect x="2.5" y="13.5" width="5" height="4" rx="1" />
+      <rect x="12.5" y="13.5" width="5" height="4" rx="1" />
+      <path d="M10 6.5v4M10 10.5H5v3M10 10.5h5v3" />
+    </template>
+    <path v-else-if="name === 'realtime'" d="M2 10h4l2-6 4 12 2-6h4" />
+    <template v-else-if="name === 'trend'">
+      <path d="M3 3v14h14" />
+      <path d="M6 13l3.5-4 3 2.5L17 6" />
+    </template>
+    <template v-else-if="name === 'history'">
+      <circle cx="10" cy="10" r="7.5" />
+      <path d="M10 5.5V10l3 2" />
+    </template>
+    <template v-else-if="name === 'system'">
+      <path d="M8 12l-3.5 3.5a2.5 2.5 0 0 1-3.5-3.5L4.5 8.5M12 8l3.5-3.5a2.5 2.5 0 0 1 3.5 3.5L15.5 11.5" />
+      <line x1="8" y1="12" x2="12" y2="8" />
+    </template>
+  </svg>
+  <svg
+    v-else
+    :width="size"
+    :height="size"
+    viewBox="0 0 20 20"
+    fill="currentColor"
+    aria-hidden="true"
+  >
+    <circle cx="4" cy="10" r="1.7" />
+    <circle cx="10" cy="10" r="1.7" />
+    <circle cx="16" cy="10" r="1.7" />
+  </svg>
+</template>

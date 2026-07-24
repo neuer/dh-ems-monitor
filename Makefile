@@ -5,7 +5,7 @@ VENV ?= $(CURDIR)/.venv
 UV_CACHE_DIR ?= $(CURDIR)/tmp/uv-cache
 NPM_CONFIG_CACHE ?= $(CURDIR)/tmp/npm-cache
 
-.PHONY: dev backend-sync backend-test mock-selftest frontend-install frontend-build test ci
+.PHONY: dev backend-sync backend-test mock-selftest frontend-install frontend-test frontend-build test ci
 
 .env: .env.example
 	cp .env.example .env
@@ -36,12 +36,15 @@ frontend-install:
 		--no-audit \
 		--fund=false
 
+frontend-test: frontend-install
+	npm test --prefix frontend
+
 frontend-build: frontend-install
 	npm run build --prefix frontend
 
 test: backend-test
 	$(PYTHON) -m unittest discover -s tests/spec -p 'test_*.py' -v
 
-ci: backend-test frontend-build
+ci: backend-test frontend-test frontend-build
 	$(VENV)/bin/ruff check backend mock-ems/mock_ems mock-ems/tests scripts tests/spec
 	$(PYTHON) scripts/verify_spec.py

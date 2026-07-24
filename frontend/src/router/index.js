@@ -1,0 +1,75 @@
+import { createRouter, createWebHistory } from "vue-router";
+
+const FoundationView = () => import("../views/FoundationView.vue");
+const BigscreenFoundationView = () => import("../views/BigscreenFoundationView.vue");
+
+const routes = [
+  {
+    path: "/",
+    name: "overview",
+    component: FoundationView,
+    meta: { title: "监控总览", titleEn: "OVERVIEW", section: "monitor" },
+  },
+  {
+    path: "/alarms",
+    name: "alarms",
+    component: FoundationView,
+    meta: { title: "告警中心", titleEn: "ALARM CENTER", section: "monitor" },
+  },
+  {
+    path: "/topology",
+    name: "topology",
+    component: FoundationView,
+    meta: { title: "空间与设备拓扑", titleEn: "TOPOLOGY", section: "resource" },
+  },
+  {
+    path: "/realtime",
+    name: "realtime",
+    component: FoundationView,
+    meta: { title: "实时数据 · 测点", titleEn: "REALTIME", section: "resource" },
+  },
+  {
+    path: "/trends",
+    name: "trends",
+    component: FoundationView,
+    meta: { title: "历史趋势分析", titleEn: "TREND", section: "analysis" },
+  },
+  {
+    path: "/history",
+    name: "history",
+    component: FoundationView,
+    meta: { title: "历史告警查询", titleEn: "HISTORY", section: "analysis" },
+  },
+  {
+    path: "/system",
+    name: "system",
+    component: FoundationView,
+    meta: { title: "系统与连接", titleEn: "SYSTEM", section: "configuration" },
+  },
+  {
+    path: "/more",
+    name: "more",
+    component: FoundationView,
+    meta: { title: "更多", titleEn: "MORE", section: "mobile" },
+  },
+  {
+    path: "/bigscreen",
+    name: "bigscreen",
+    component: BigscreenFoundationView,
+    meta: {
+      title: "监控大屏",
+      titleEn: "COMMAND CENTER",
+      section: "monitor",
+      shell: "bigscreen",
+    },
+  },
+  { path: "/:pathMatch(.*)*", redirect: "/" },
+];
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes,
+  scrollBehavior: () => ({ top: 0 }),
+});
+
+export default router;

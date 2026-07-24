@@ -1,0 +1,47 @@
+export const desktopNavigation = [
+  {
+    label: "监控",
+    items: [
+      { name: "overview", label: "监控总览", icon: "overview" },
+      { name: "bigscreen", label: "监控大屏", icon: "screen" },
+      { name: "alarms", label: "告警中心", icon: "alarm", badge: "alarms" },
+    ],
+  },
+  {
+    label: "资源",
+    items: [
+      { name: "topology", label: "空间设备拓扑", icon: "topology" },
+      { name: "realtime", label: "实时数据", icon: "realtime" },
+    ],
+  },
+  {
+    label: "分析",
+    items: [
+      { name: "trends", label: "历史趋势分析", icon: "trend" },
+      { name: "history", label: "历史告警查询", icon: "history" },
+    ],
+  },
+  {
+    label: "配置",
+    items: [{ name: "system", label: "系统与连接", icon: "system" }],
+  },
+];
+
+export const mobileNavigation = [
+  { name: "overview", label: "总览", icon: "overview" },
+  { name: "alarms", label: "告警", icon: "alarm", badge: "alarms" },
+  { name: "realtime", label: "实时", icon: "realtime" },
+  { name: "more", label: "更多", icon: "more" },
+];
+
+export const moreNavigation = [
+  { name: "overview", label: "监控总览", titleEn: "OVERVIEW" },
+  { name: "alarms", label: "告警中心", titleEn: "ALARM CENTER" },
+  { name: "realtime", label: "实时数据", titleEn: "REALTIME" },
+  { name: "trends", label: "历史趋势分析", titleEn: "TREND" },
+  { name: "history", label: "历史告警查询", titleEn: "HISTORY" },
+  { name: "bigscreen", label: "监控大屏", titleEn: "COMMAND", desktop: true },
+  { name: "topology", label: "空间设备拓扑", titleEn: "TOPOLOGY", desktop: true },
+  { name: "event-rules", label: "告警规则配置", titleEn: "EVENT RULES", desktop: true },
+  { name: "system", label: "系统与连接", titleEn: "SYSTEM", desktop: true },
+];

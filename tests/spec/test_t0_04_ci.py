@@ -49,6 +49,7 @@ class ContinuousIntegrationContractTests(unittest.TestCase):
         for target in (
             "backend-test",
             "frontend-install",
+            "frontend-test",
             "frontend-build",
             "test",
             "ci",
@@ -61,8 +62,12 @@ class ContinuousIntegrationContractTests(unittest.TestCase):
         self.assertIn("mock-ems/tests", makefile)
         self.assertIn("PYTHONPATH=mock-ems", makefile)
         self.assertRegex(makefile, r"npm ci --prefix frontend(?:\s|$)")
+        self.assertIn("npm test --prefix frontend", makefile)
         self.assertIn("npm run build --prefix frontend", makefile)
-        self.assertRegex(makefile, r"(?m)^ci: backend-test frontend-build$")
+        self.assertRegex(
+            makefile,
+            r"(?m)^ci: backend-test frontend-test frontend-build$",
+        )
         self.assertIn("mock-ems/mock_ems", makefile)
 
     def test_compose_isolates_container_node_modules_from_the_host(self) -> None:

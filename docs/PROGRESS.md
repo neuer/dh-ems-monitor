@@ -5,10 +5,19 @@
 ## 当前状态
 
 - 状态：`READY_FOR_NEXT_TASK`
-- 原因：T3-03 WebSocket 网关已完成验证并等待本次独立提交
-- 最近完成：T3-03 WebSocket 网关（本次提交）
+- 原因：T3-04 前端脚手架、三类 shell、基础组件、运行时回归、浏览器验收与独立终审已完成；下一项为 T3-05
+- 最近完成：T3-04 前端脚手架（本提交）
 - 当前任务：无
-- 下一任务：T3-04
+- 下一任务：T3-05
+- T3-04 开始时间：2026-07-24T09:54:36+08:00；基线提交：`c233e22`
+- T3-04 完成时间：2026-07-24T10:34:53+08:00
+- T3-04 RED：从 Vue / Router / Pinia / shell / tokens / 基础组件缺失起步；复审继续用失败回归复现初始 mobile 判定晚一拍、初始 open modal 不聚焦、Tab trap 越界、表格伪交互、动态视口被 100vh 顶回、浏览器本地时区、大屏断流仍亮绿、mobile 可绕过桌面路由、Router START_LOCATION 竞态、断流+stale 降级，以及 tree ARIA 无方向键 / 父节点误选
+- T3-04 GREEN：Vue 3 + Vite 5 + Pinia + Router + ECharts 按需引入；精确抽取色板、字体、圆角、阴影、246px / 60px 与 1920×1080 tokens；button / tag / dot / card / table / chip / modal / chart / tree 九类基础组件和 desktop / mobile / bigscreen 三类 shell 完成。源码契约 12/12 + Vitest/jsdom 运行时 10/10，覆盖 639/640、启动 URL、modal 焦点、表格条件交互、tree roving / 方向键、上海时区与大屏三态
+- T3-04 原型与范围：四个原件 SHA-256 与 `UI_BASELINE` 完全一致且保持只读；production 源码全树未出现 EMS 写接口、`/north/setting` 或 `support.js`。mobile 只保留总览 / 告警 / 实时 / 更多 / 趋势 / 历史，桌面专属入口仅提示；bigscreen 始终固定画布等比缩放
+- T3-04 浏览器验收：实际 Compose 前端 `:25173` 在 1440×900 验证 246px / 60px、393×852 验证四 tab / 更多 / modal、1920×1080 与 1280×720 验证固定画布 1 / 0.666667 缩放、639 / 640 shell 切换；均无横向溢出与控制台错误。浏览器验收发生在终审的非视觉 / 可访问性收口之前，后续修复由运行时测试与 build 覆盖
+- T3-04 性能与供应链：路由懒加载把入口从 618.69kB 降至约 121.5kB，生产构建无 chunk warning；Vitest 升至 3.2.6 消除自身 critical 公告。锁定 ECharts 5 的 1 个 production 中危上游公告无同主版本修复，继续按 DEC-009 禁止不可信 HTML formatter；字体生产自托管、断网与 CSP 验收已登记 DEC-029 / T6-06
+- T3-04 最终验证：`make ci` → Python pytest 417/417（backend + Mock）、前端源码契约 12/12 + 运行时 10/10、Vite production build、Ruff、28 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿；7 个 dev 服务持续运行，frontend HTTP 200
+- T3-04 复审：多轮独立审查发现的生命周期、响应式、时区、状态、路由、可访问性与键盘语义问题均先回归复现后关闭；最终 Critical / Important / Minor = 0 / 0 / 0
 - T3-03 开始时间：2026-07-24T08:41:25+08:00；基线提交：`0adfc33`
 - T3-03 完成时间：2026-07-24T09:52:32+08:00
 - T3-03 RED：从路由 / 网关缺失开始覆盖首帧 JWT、订阅、Redis 扇出、慢客户端、帧 / JSON / 连接上限与断流；独立复审继续确定性复现 handler 取消泄漏、subscribe / close 卡死、退避被新连接打断、listener 并发 / 停机复活、超深 / 超长 / 非有限 JSON、查询串日志泄露、accept 前与 closing 容量绕过、快照到订阅丢事件窗、redis-py subscribe 未等确认、旧频道事件越过新 ready，以及双段 Redis 超时预算错配
@@ -153,11 +162,11 @@
 
 ## 最近验证（2026-07-24）
 
-- T3-02 回归 → Python pytest 370/370（backend + mock-ems）、ruff、27 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 全绿；本 Sprint 结束时再执行完整 `make ci`（含前端 production build）。
+- T3-04 回归 → Python pytest 417/417（backend + Mock）、前端 12 项源码契约 + 10 项 Vitest/jsdom 运行时回归、Ruff、28 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
 - `docker compose ... ps` → api / collector / worker / mock-ems / frontend / redis / timescaledb 共 7 服务运行；API、collector、frontend HTTP 200；Redis PONG。
 - Mock EMS 真实容器 HTTP → 登录、空间 / 设备 / 测点配置、实时值与 5min 历史值链路通过；镜像 `pip check` 通过。
 - `timescale/timescaledb:2.17.2-pg16` → 22 张业务表、3 hypertable、2 continuous aggregate、8 个用户策略任务；正式运行阶段日志无 ERROR / FATAL / PANIC。
-- Node 20.20.2 / npm 10.8.2 容器内执行 `npm run build` → Vite 5.4.21 production build PASS。
+- Node / npm 精确锁经 `npm ci` 后执行 Vite 5.4.21 production build → 入口 121.50kB / gzip 46.96kB，Foundation 懒加载 chunk 499.51kB，无 chunk warning。
 
 ## Sprint 断点
 
@@ -166,7 +175,7 @@
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
 | Sprint 2 | DONE | T2-07 | A5 断线恢复、补数 / 对账、自监控恢复、真实 Compose 与终审通过 |
-| Sprint 3 | IN_PROGRESS | T3-01 | AD / Mock 登录、JWT、原子并发锁定、RBAC、登录 / 手动同步审计、真实 Compose 与安全终审通过 |
+| Sprint 3 | IN_PROGRESS | T3-04 | 三类前端 shell、九类基础组件、运行时回归、实际浏览器对照与独立终审通过；下一项 T3-05 |
 | Sprint 4 | NOT_STARTED | — | — |
 | Sprint 5 | NOT_STARTED | — | — |
 | Sprint 6 | NOT_STARTED | — | — |

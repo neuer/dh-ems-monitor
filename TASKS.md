@@ -51,7 +51,7 @@
 
 - [x] T3-01 认证授权：AD LDAP bind + AD 组→角色映射 + JWT（8h）；`MOCK_AD=1` 时本地账号表直验（开发用）；登录失败锁定 5 次/15min；登录写审计
 - [x] T3-02 资产与时序 API：spaces/tree、devices（筛选分页）、device points（合并 Redis 实时值）、`points/{id}/values`（granularity 自动分层，近 1h 强制 raw）
-- [ ] T3-03 WebSocket 网关：首条消息 JWT 鉴权；频道 overview / device:{id} / alarms / system；来自 Redis pub/sub
+- [x] T3-03 WebSocket 网关：首条消息 JWT 鉴权；频道 overview / device:{id} / alarms / system；来自 Redis pub/sub
 - [ ] T3-04 前端脚手架：Vite + Vue3 + Pinia + Router + ECharts；完整阅读 `docs/design_handoff_dcim_monitoring/`，从主 HTML 精确迁移 tokens 与基础组件（button/tag/dot/card/table/chip/modal/chart/tree）；建立 desktop / mobile / bigscreen 三种原型 shell，共享字体、色板、圆角、阴影与状态语义；不移植 `support.js`，不出现 EMS 写入口（边界见 `docs/UI_BASELINE.md`）
 - [ ] T3-05 概览页（FR-101~105）
 - [ ] T3-06 资产监控页（树 + 设备表，FR-201/202/206）

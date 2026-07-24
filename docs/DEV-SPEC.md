@@ -142,6 +142,11 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 {"ch":"system","type":"health","data":{/* LinkBrief */}}
 ```
 
+- 握手后必须在 5s 内用**首条文本消息**提交唯一字段 `token`；query string / Cookie 出现 `token` / `access_token` / `jwt`，或握手带 Authorization header，一律关闭 4401，防止客户端误把 JWT 留在访问日志。首帧验签失败或超时同样关闭 4401。随后 5s 内提交唯一字段 `sub`，必须是 1–100 个无重复合法频道；格式 / 频道错误关闭 4400。只有 API 已读取并校验 Redis `subscribe` 确认帧后，服务端才发送 `{"type":"ready","sub":["实际频道"]}`，不得仅以 redis-py `subscribe()` 返回作为就绪；后续 `sub` 原子替换频道集合并再次发送 ready。合法频道仅 `overview`、`alarms`、`system`、`device:<resource_id>`；admin / viewer 均只有平台只读订阅能力。
+- 单个入站 frame 与应用层消息上限均为 8 KiB；Uvicorn 队列 32、ping interval / timeout 均为 20s。全局最多 500 条连接，计数包含尚未鉴权 / 订阅的连接，防止用 10s 握手窗口绕过上限。
+- API 进程只建立一条惰性 Redis `dcm:ws:events` pub/sub 订阅并按频道扇出；Redis 消息必须恰含 `ch/type/data`，`data` 为对象、总长 ≤1 MiB、JSON 嵌套 ≤64 层，重复键 / NaN / Inf / 超深或损坏消息直接丢弃且不得记录 payload。每客户端出站队列固定 32，单次发送 2s；队满或发送超时移除客户端并关闭 1013，任何慢客户端不得阻塞 pub/sub。
+- Redis subscribe / get / close 单次操作限 2s；监听异常按 1→60s 退避，仅连续稳定 60s 后重置退避，并关闭全部已订阅客户端 1012，让 desktop / mobile / bigscreen 显式进入断流 / 数据陈旧状态。退避期间新客户端在完成鉴权与订阅校验后关闭 1012，不能由连接请求打断退避或让新连接假在线；listener 的启动、停止与重建必须串行，应用停机后不得由新连接隐式复活。Pub/Sub 不提供历史重放：客户端首次连接或重连必须先提交订阅并等 ready，从此开始缓冲增量，再通过 REST 取得快照，最后按 save_time / 告警生命周期时间合并缓冲事件；不得采用“先快照、后订阅”的丢事件顺序。应用停机同样关闭 1012。
+
 ## 10. e2e 执行细节
 
 - 入口 `tests/e2e/run.sh`：compose 起环境 → 等 healthz → pytest。A6 由 run.sh 内 `docker compose restart api collector worker` 实现（pytest 标记 external）。

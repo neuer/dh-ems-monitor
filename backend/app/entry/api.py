@@ -13,6 +13,10 @@ def main() -> None:
         host="0.0.0.0",
         port=8000,
         log_config=None,
+        ws_max_size=8192,
+        ws_max_queue=32,
+        ws_ping_interval=20.0,
+        ws_ping_timeout=20.0,
     )
 
 

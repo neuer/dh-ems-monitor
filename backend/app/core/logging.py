@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sys
 from typing import Any
 
@@ -24,8 +25,27 @@ class _InterceptHandler(logging.Handler):
 
         logger.opt(depth=depth, exception=record.exc_info).log(
             level,
-            record.getMessage(),
+            _redact_log_message(record.getMessage()),
         )
+
+
+_WEBSOCKET_QUERY = re.compile(
+    r'(?i)(WebSocket\s+[^\s?"]+)\?[^"\s]+'
+)
+_SENSITIVE_QUERY_VALUE = re.compile(
+    r"(?i)([?&](?:token|access_token|jwt)=)[^&\s\"']*"
+)
+
+
+def _redact_log_message(message: str) -> str:
+    redacted = _WEBSOCKET_QUERY.sub(
+        r"\1?[REDACTED_QUERY]",
+        message,
+    )
+    return _SENSITIVE_QUERY_VALUE.sub(
+        r"\1[REDACTED]",
+        redacted,
+    )
 
 
 def configure_logging(service_name: str, *, sink: Any = sys.stdout) -> Any:

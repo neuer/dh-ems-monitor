@@ -8,7 +8,11 @@ info:
     2. EMS 北向推送接收：/north/**，由共济 EMS 调用；应用层强制来源 IP 白名单，token 请求头有则校验。
     时间：REST API 一律 ISO8601（UTC）；前端展示转 Asia/Shanghai。
     WebSocket（非 OpenAPI 范畴）：/api/v1/ws，连接后首条消息 {"token":"<JWT>"} 完成鉴权；
-    订阅消息 {"sub":["overview","device:0_227","alarms","system"]}；服务端按频道推送增量。
+    token 禁止放 query string / Cookie / Authorization header。5s 内鉴权后再于 5s 内发送非空订阅消息
+    {"sub":["overview","device:0_227","alarms","system"]}；Redis 订阅就绪后服务端返回
+    {"type":"ready","sub":[...]}，后续 sub 原子替换频道集合并再次 ready。
+    服务端只转发 Redis dcm:ws:events 中结构合法且命中订阅的增量；Redis 断流关闭连接，
+    客户端重连后先订阅并从 ready 起缓冲增量，再用 REST 刷新快照并合并缓冲事件。
 servers:
   - url: /
 

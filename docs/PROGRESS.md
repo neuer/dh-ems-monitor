@@ -4,11 +4,20 @@
 
 ## 当前状态
 
-- 状态：`READY_FOR_T3_03`
-- 原因：T3-02 资产 / 实时值 / 分层时序 API、保留期边界、补数聚合刷新与独立终审已闭合，下一步按顺序进入 WebSocket 网关
-- 最近完成：T3-02 资产与时序 API（本任务提交）
-- 当前任务：T3-03
-- `READY_FOR_T3_03`：T3-02 已完成，等待本任务独立提交
+- 状态：`READY_FOR_NEXT_TASK`
+- 原因：T3-03 WebSocket 网关已完成验证并等待本次独立提交
+- 最近完成：T3-03 WebSocket 网关（本次提交）
+- 当前任务：无
+- 下一任务：T3-04
+- T3-03 开始时间：2026-07-24T08:41:25+08:00；基线提交：`0adfc33`
+- T3-03 完成时间：2026-07-24T09:52:32+08:00
+- T3-03 RED：从路由 / 网关缺失开始覆盖首帧 JWT、订阅、Redis 扇出、慢客户端、帧 / JSON / 连接上限与断流；独立复审继续确定性复现 handler 取消泄漏、subscribe / close 卡死、退避被新连接打断、listener 并发 / 停机复活、超深 / 超长 / 非有限 JSON、查询串日志泄露、accept 前与 closing 容量绕过、快照到订阅丢事件窗、redis-py subscribe 未等确认、旧频道事件越过新 ready，以及双段 Redis 超时预算错配
+- T3-03 GREEN：最终 `make ci` 全绿：Python pytest 417/417（backend + Mock）、frontend production build、Ruff、28 项规格回归、OpenAPI 引用 / Compose config / diff check 全部通过；WebSocket 定向 47/47
+- T3-03 协议与容量：首帧 token 和后续 sub 各限 5s，URL / Cookie / Authorization 凭据拒绝且 Uvicorn 整段 query 脱敏；合法频道仅 overview / alarms / system / device:id。全局 500 包含 pending / active / closing，超额在 accept 前拒绝；每客户端队列 32、发送 2s，帧 8KiB、事件 1MiB、JSON 64 层，异常输入不泄漏 payload
+- T3-03 Redis 与一致性：单一惰性 `dcm:ws:events` 订阅在读取并校验真实 subscribe ACK 后才发送 ready；sub 替换、ready 入队与事件频道重验共锁，旧频道事件不能越过新 ready。断流全部关闭 1012，退避 1→60s 且新连接不打断；前端恢复契约固定 ready 后缓冲增量→REST 快照→按业务时间合并
+- T3-03 真实验收：最新 API 镜像上 ready 后 system 增量准确到达；query token 关闭 4401 且日志仅 `[REDACTED_QUERY]`；精确杀掉 API Pub/Sub 后活动连接与退避期新连接均关闭 1012，约 1.2s 后重新读取 Redis ACK 并 ready。7 服务持续运行，API `pip check` 无破损
+- T3-03 清理与复审：探针只使用本地签发 JWT 与瞬时 Pub/Sub 消息，无业务写入；users / audit_logs 均为 0、认证临时键为 0；一期禁 EMS 写扫描实现命中 0；独立终审 Critical / Important / Minor = 0 / 0 / 0
+- T3-01 回归稳定性补丁：全量回归发现 JWT 测试改写 Base64URL 末字符可能保留相同签名字节，已改为确定修改签名首字节并以独立 commit `897a29d` 提交
 - T3-02 开始时间：2026-07-24T08:07:29+08:00；基线提交：`d4af785`
 - T3-02 完成时间：2026-07-24T08:36:15+08:00
 - T3-02 RED：资产模块 / 路由缺失后先覆盖空间树、递归设备筛选 / 分页、设备详情与活动告警、测点 Redis 实时值、event_rules 只读解析、UTC `[start,end)` 与 raw / 5m / 1h 分层；复审继续实证非对齐聚合边桶越界、90 / 365 天绝对保留期静默空窗、迟到补数不进入 cagg、DB 脏 ID 误报 422、框架 422 契约漂移，以及 Timescale 刷新禁止事务块和 asyncpg 时间参数类型不确定

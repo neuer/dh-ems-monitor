@@ -94,6 +94,20 @@ class SpecClosureTests(unittest.TestCase):
         self.assertIn("刷新 `cagg_5m` / `cagg_1h`", dev_spec)
         self.assertIn("不产生任何 EMS 写能力", dev_spec)
 
+    def test_websocket_contract_is_authenticated_bounded_and_visible(self) -> None:
+        openapi = read("openapi.yaml")
+        dev_spec = read("docs/DEV-SPEC.md")
+        self.assertIn('{"token":"<JWT>"}', openapi)
+        self.assertIn("token 禁止放 query string", openapi)
+        self.assertIn("dcm:ws:events", dev_spec)
+        self.assertIn("全局最多 500", dev_spec)
+        self.assertIn("关闭 1013", dev_spec)
+        self.assertIn("关闭全部已订阅客户端 1012", dev_spec)
+        self.assertIn("REST 取得快照", dev_spec)
+        self.assertIn('{"type":"ready","sub":[', dev_spec)
+        self.assertIn("先提交订阅并等 ready", dev_spec)
+        self.assertIn("Redis `subscribe` 确认帧", dev_spec)
+
     def test_a13_development_and_release_gates_are_distinct(self) -> None:
         dev_spec = read("docs/DEV-SPEC.md")
         tasks = read("TASKS.md")

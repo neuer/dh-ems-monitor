@@ -13,6 +13,7 @@ from fastapi import (
     Path,
     Query,
     Request,
+    WebSocket,
     status,
 )
 from fastapi.exceptions import RequestValidationError
@@ -41,6 +42,7 @@ from app.api.assets import (
     ResourceNotFoundError,
 )
 from app.api.security import require_admin, require_authenticated
+from app.api.websocket import WebSocketGateway
 from app.collector.backfill import (
     ActiveInitializationError,
     BackfillDispatcher,
@@ -128,6 +130,14 @@ class AssetServiceProtocol(Protocol):
     ) -> dict[str, Any]: ...
 
 
+class WebSocketGatewayProtocol(Protocol):
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+    async def serve(self, websocket: WebSocket) -> None: ...
+
+
 class ManualBackfillRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -192,6 +202,7 @@ def create_app(
     auth_service: AuthenticationServiceProtocol | None = None,
     token_codec: JwtCodec | None = None,
     asset_service: AssetServiceProtocol | None = None,
+    websocket_gateway: WebSocketGatewayProtocol | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     resolved_database = database or Database(resolved_settings)
@@ -204,6 +215,7 @@ def create_app(
     resolved_backfill_dispatcher = backfill_dispatcher
     resolved_auth_service = auth_service
     resolved_asset_service = asset_service
+    resolved_websocket_gateway = websocket_gateway
     resolved_token_codec = token_codec or JwtCodec(
         secret=resolved_settings.jwt_secret.get_secret_value(),
         expire_hours=resolved_settings.jwt_expire_hours,
@@ -213,6 +225,7 @@ def create_app(
         or resolved_backfill_dispatcher is None
         or resolved_auth_service is None
         or resolved_asset_service is None
+        or resolved_websocket_gateway is None
     ):
         if active_redis is None:
             active_redis = Redis.from_url(
@@ -252,6 +265,11 @@ def create_app(
             ),
             redis=active_redis,
         )
+    if resolved_websocket_gateway is None:
+        resolved_websocket_gateway = WebSocketGateway(
+            redis=active_redis,
+            token_codec=resolved_token_codec,
+        )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -260,14 +278,18 @@ def create_app(
                 resolved_database,
                 resolved_settings,
             )
+        await resolved_websocket_gateway.start()
         try:
             yield
         finally:
             try:
-                if owns_redis:
-                    await active_redis.aclose()
+                await resolved_websocket_gateway.stop()
             finally:
-                await resolved_database.dispose()
+                try:
+                    if owns_redis:
+                        await active_redis.aclose()
+                finally:
+                    await resolved_database.dispose()
 
     app = FastAPI(
         title="动环监控平台",
@@ -281,6 +303,7 @@ def create_app(
     app.state.auth_service = resolved_auth_service
     app.state.token_codec = resolved_token_codec
     app.state.asset_service = resolved_asset_service
+    app.state.websocket_gateway = resolved_websocket_gateway
 
     @app.exception_handler(RequestValidationError)
     async def safe_validation_error(
@@ -303,6 +326,10 @@ def create_app(
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, str]:
         return {"status": "ok", "service": service_name}
+
+    @app.websocket("/api/v1/ws")
+    async def websocket_endpoint(websocket: WebSocket) -> None:
+        await app.state.websocket_gateway.serve(websocket)
 
     @app.post("/api/v1/auth/login")
     async def login(

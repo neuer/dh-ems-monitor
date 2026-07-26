@@ -5,10 +5,20 @@
 ## 当前状态
 
 - 状态：`READY`
-- 原因：T6-03 已完成并通过全量 CI，下一项按顺序进入 T6-04 监控大屏
-- 最近完成：T6-03 系统状态、系统设置与审计日志页
-- 当前任务：T6-04（待登记开始）
+- 原因：T6-04 已完成并通过全量 CI，下一项按顺序进入 T6-05 e2e 固化
+- 最近完成：T6-04 监控大屏
+- 当前任务：T6-05（待登记开始）
 - `IN_PROGRESS`：无
+- T6-04 开始时间：2026-07-26T17:49:30+08:00；基线提交：`caa0650`
+- T6-04 完成时间：2026-07-26T18:05:06+08:00
+- T6-04 RED：后端先因 `app.api.bigscreen` 不存在而 collection 失败，前端先因 `src/api/bigscreen.js` 缺失而 import 失败；完成首轮实现后，复审再以首个 overview 快照前连接灯仍显示脚手架默认绿色的失败断言固定“不可伪报在线”边界
+- T6-04 数据契约：新增 admin / viewer 只读 `/api/v1/bigscreen`，只补原型缺少的房间热力与四项 KPI；子系统、连接、活动告警与 ticker 继续复用 `/overview` + WebSocket。按直接挂载的 AI 温度测点数稳定选房，热力最多 60 个实际 `℃ / °C` 且名称含“温度”的测点；PUE / IT 负载 / UPS 负载只按明确名称匹配，冷通道均温取所选房间温度，无法识别或无有限值一律 null。60s 陈旧 / 超前 5s 容错、有限数校验、1000 KPI 候选和 strict response 全部有界
+- T6-04 UI：把脚手架大屏替换为原型固定 1920×1080 深色画布，外层仍只做 `min(vw/1920,vh/1080)` 居中缩放；保留五张子系统卡、12×5 热力格、四张 KPI、最多七条活动告警、顶部三路连接灯与双份 34s ticker。空热力格显示 `—`，陈旧值降灰 / 描边，断流与最近快照以覆盖层提示且不触发重排；事件、状态、时钟统一 Asia/Shanghai。大屏内容无按钮，shell 只保留原型“退出大屏”，不存在确认、静默、规则编辑或设备控制
+- T6-04 刷新与首屏：大屏快照每 30s REST 对账，收到 overview/stats 后 300ms 合并刷新并用 generation / request id 阻断卸载后晚响应；告警与 ticker 继承 overview 的先订阅 / 缓冲 / 快照 / 合并顺序。overview 无快照时顶部只能显示同步中 / 等待快照，断开时三路全部为断流，关闭了默认绿色的短暂假在线
+- T6-04 真实验收：真实 Compose 重建 API，未认证 `/bigscreen` 为 401，viewer / admin 均为 200且响应无 token / secret / password / cipher；实际稳定选择 `space_room_301 / 机房301`，60/60 热力格均有真实值，冷通道均温 23.2℃ / 60 样本，UPS 负载 60.3% / 4 样本。Mock 无 PUE / IT 负载点，正确返回 null / stale / 0 samples；API 镜像与容器一致为 `30495a4b196c...`，health 精确且日志无 ERROR / CRITICAL / traceback，Vite `/bigscreen` 与 Vue 模块均 HTTP 200
+- T6-04 验证：后端 bigscreen / overview / assets 定向 40/40（warnings-as-errors），前端 bigscreen / overview / runtime 定向 30/30，完整前端源码契约 12/12 + Vitest/jsdom 99/99，Vite production build 737 modules；`make ci` → Python pytest 633/633（backend + Mock）、前端 12/12 + 99/99、build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿
+- T6-04 UI 验证边界：继续遵守既有浏览器策略，未访问应用内浏览器的 `127.0.0.1:25173`，也未绕过到 Chrome、Computer Use 或 raw CDP；以 handoff 主 HTML 逐项映射、Vue/jsdom 对 960×540 缩放 / 60 热力格 / 连接态 / ticker / 无动作回归、production build、Vite HTTP 与真实 API / DB / Redis 组成替代证据。1920×1080 像素截图与缩放视口视觉基线由 T6-05 / A14 在允许入口恢复后统一固化
+- T6-04 复审：原型结构、固定画布、真实数据 / 空值、候选边界、有限值、时间陈旧、首次快照、断流、轮询卸载竞态、角色、响应脱敏、告警与 ticker、无处置 / 无 EMS 写、handoff 原件未改逐项复核；最终 Critical / Important / Minor = 0 / 0 / 0
 - T6-03 开始时间：2026-07-26T16:48:44+08:00；基线提交：`bdd4e8d`
 - T6-03 完成时间：2026-07-26T17:47:19+08:00
 - T6-03 RED：后端目标测试先因 `app.services.system_console` 不存在而 collection 失败，前端先因 `src/api/system.js` 缺失而失败；连续健康次数 Redis 键也先以 KeyError 证明缺口。真实 Compose 验收再依次抓到 health SQL 把 `manual_closed` 写成不存在的 `manually_closed`、数据库任务 / 审计行在 repository 与 service 重复规范化，以及新库 EMS 占位 URL 令未配置设置页不可读，均补定向回归后关闭。最终 FR-702 复核再以 `app.worker.system_monitoring` 不存在的 collection 失败固定磁盘告警缺口

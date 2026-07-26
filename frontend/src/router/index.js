@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory } from "vue-router";
 
 const FoundationView = () => import("../views/FoundationView.vue");
-const BigscreenFoundationView = () => import("../views/BigscreenFoundationView.vue");
+const BigscreenView = () => import("../views/BigscreenView.vue");
 const OverviewView = () => import("../views/OverviewView.vue");
 const AssetView = () => import("../views/AssetView.vue");
 const RealtimeView = () => import("../views/RealtimeView.vue");
@@ -146,7 +146,7 @@ const routes = [
   {
     path: "/bigscreen",
     name: "bigscreen",
-    component: BigscreenFoundationView,
+    component: BigscreenView,
     meta: {
       title: "监控大屏",
       titleEn: "COMMAND CENTER",

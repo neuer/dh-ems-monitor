@@ -78,6 +78,22 @@ paths:
           description: OK
         '401': { $ref: '#/components/responses/Err' }
         '503': { $ref: '#/components/responses/Err' }
+  /api/v1/bigscreen:
+    get:
+      tags: [overview]
+      summary: 监控大屏热力图与 KPI 只读快照（FR-1104/1105）
+      description: |
+        子系统、连接状态与实时告警复用 overview API/WebSocket；本快照只补充原型所需的房间温度槽位和 KPI。
+        选择直接挂载温度测点最多的房间，热力图最多 60 个实际测点且绝不补造数值。
+        PUE、IT 负载与 UPS 负载仅从明确命名的现有 AI 测点聚合；无法识别或无实时值时返回 null。
+      responses:
+        '200':
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BigscreenSnapshot' }
+          description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
 
   # ================= 资产 =================
   /api/v1/spaces/tree:
@@ -1086,6 +1102,62 @@ components:
               '4': { type: integer }
               '5': { type: integer }
               total: { type: integer }
+
+    BigscreenSnapshot:
+      type: object
+      additionalProperties: false
+      required: [generated_at, room, heatmap, kpis]
+      properties:
+        generated_at: { type: string, format: date-time }
+        room:
+          nullable: true
+          allOf:
+            - { $ref: '#/components/schemas/BigscreenRoom' }
+        heatmap:
+          type: array
+          maxItems: 60
+          items: { $ref: '#/components/schemas/BigscreenHeatPoint' }
+        kpis:
+          type: object
+          additionalProperties: false
+          required: [pue, it_load, cold_aisle_temp, ups_load]
+          properties:
+            pue: { $ref: '#/components/schemas/BigscreenMetric' }
+            it_load: { $ref: '#/components/schemas/BigscreenMetric' }
+            cold_aisle_temp: { $ref: '#/components/schemas/BigscreenMetric' }
+            ups_load: { $ref: '#/components/schemas/BigscreenMetric' }
+
+    BigscreenRoom:
+      type: object
+      additionalProperties: false
+      required: [resource_id, name]
+      properties:
+        resource_id: { type: string, minLength: 1, maxLength: 256 }
+        name: { type: string, minLength: 1, maxLength: 256 }
+
+    BigscreenHeatPoint:
+      type: object
+      additionalProperties: false
+      required: [point_id, name, device_name, value, save_time, stale]
+      properties:
+        point_id: { type: string, minLength: 1, maxLength: 256 }
+        name: { type: string, minLength: 1, maxLength: 256 }
+        device_name: { type: string, minLength: 1, maxLength: 256 }
+        value: { type: number, format: double, nullable: true }
+        save_time: { type: string, format: date-time, nullable: true }
+        stale:
+          type: boolean
+          description: 无有效实时值、保存时间超过 60s 或超前超过 5s 时为 true
+
+    BigscreenMetric:
+      type: object
+      additionalProperties: false
+      required: [value, save_time, stale, samples]
+      properties:
+        value: { type: number, format: double, nullable: true }
+        save_time: { type: string, format: date-time, nullable: true }
+        stale: { type: boolean }
+        samples: { type: integer, minimum: 0, maximum: 1000 }
 
     SubsystemHealth:
       type: object

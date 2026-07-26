@@ -92,7 +92,7 @@
 - [x] T6-01 统计 API + 统计分析页：total/MTTA(avg+median)/MTTR/by_level/by_type/Top10（点击跳转历史筛选）/daily 堆叠；include_silenced 开关
 - [x] T6-02 导出：openpyxl 后台任务（point_data ≤50 万行 / alarm_list ≤5 万行）、下载中心页、文件 7 天过期清理
 - [x] T6-03 系统状态页（health 全量卡片 + 任务表）、系统设置页（EMS 连接/参数，密钥脱敏）、审计日志页
-- [ ] T6-04 监控大屏：按原型交付固定 1920×1080 深色画布，使用 `min(vw/1920, vh/1080)` 等比缩放且不重排；保留房间热力图、子系统状态、实时告警流、事件 ticker 与断流 / 数据陈旧提示；全屏只读展示，绝不出现确认、静默、规则编辑或设备控制入口
+- [x] T6-04 监控大屏：按原型交付固定 1920×1080 深色画布，使用 `min(vw/1920, vh/1080)` 等比缩放且不重排；保留房间热力图、子系统状态、实时告警流、事件 ticker 与断流 / 数据陈旧提示；全屏只读展示，绝不出现确认、静默、规则编辑或设备控制入口
 - [ ] T6-05 e2e 固化：`tests/e2e/` 覆盖 A1–A8、A10–A12 与 A14（映射 PRD §12.5；时间敏感场景将 remind/debounce 参数调小执行），纳入 CI；A6 用 compose restart 实现；按 `docs/UI_BASELINE.md` 固化 desktop / mobile / bigscreen 浏览器视觉与交互回归；`A13-smoke` 用 `MOCK_DEVICES=500 MOCK_POINTS=10000` 短时执行并进入开发 DoD；`A13-soak` 同规模连续 ≥24h，单独脚本人工/夜间触发
 - [ ] T6-06 交付物：`deploy/docker-compose.prod.yml`（无 mock、无 vite，nginx 静态+反代+内部 CA HTTPS）、与原型相同字体族 / 已用字重的自托管静态资产（断网 + CSP `font-src 'self'` 验证无外连 / 回退）、备份脚本（每日全备+WAL 归档）、`docs/OPS.md` 运维手册（部署/备份恢复/常见故障）
 

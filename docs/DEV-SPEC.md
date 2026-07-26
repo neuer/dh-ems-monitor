@@ -190,6 +190,7 @@ vite proxy：`/api` 与 `/api/v1/ws`(ws:true) → `http://api:8000`。UI 唯一�
 - 活动与历史告警搜索共用服务端 `q` 契约，覆盖 guid / 对象 ID、内容、路径、来源和 V2.23 中文类型名（通信中断、过高报警、不正常值、过低报警、错误数据、事件、故障、停止采集）；活动页输入静默 300ms 后查询并把页码复位到 1，搜索结果及级别 / 处理状态计数使用同一 `q`。移动活动告警卡只进入全屏详情 sheet，不显示桌面批量选择或行内菜单；sheet 复用 46px 起始 / 92px 关闭的边缘返回，admin 动作只映射平台 `/alarms/ack`、`/alarms/{guid}/close` 和 quick silence，viewer 不渲染动作。
 - mobile 浏览器验收固定使用 393×852 与 430×932；必须覆盖 safe-area、软键盘下的搜索框、横向溢出、文本截断和只读角色。达到或超过 640px 时回到 desktop shell，不能出现两个 shell 同时挂载。
 - bigscreen 是独立只读路由，内部设计画布固定 1920×1080，外层仅按 `min(vw/1920, vh/1080)` 等比缩放并居中，禁止 responsive reflow；1920×1080 是像素对照基准，较小视口只验证缩放与无裁切。
+- bigscreen 的子系统、连接状态、活动告警与事件 ticker 复用 `/overview` + `overview / alarms` WebSocket；`GET /api/v1/bigscreen` 只补充原型所需的房间热力与 PUE / IT 负载 / 冷通道均温 / UPS 负载四项 KPI，admin / viewer 均只读。房间从直接挂载设备中按 AI 温度测点数量降序、名称 / ID 稳定选择；热力图最多返回 60 个真实 `℃ / °C` 且名称含“温度”的测点，前端固定补到 12×5，不足格只显示 `—`。PUE、IT 负载与 UPS 负载只从明确命名的 AI 测点聚合；无匹配或无有限实时值返回 null，绝不复制 / 插值 / 伪造数值。Redis `dcm:realtime:points` 保存时间达到 60s 或超前超过 5s 即标 stale；KPI 优先只聚合新鲜样本，全部陈旧时保留最近值并显式标记。大屏每 30s REST 对账并在 overview/stats 增量后 300ms 刷新；首个概览快照前连接灯只能显示同步中 / 等待快照，断流后必须显示最近快照与告警，不得短暂伪报绿色。
 - realtime 对 AO / 可写点只展示 access 与实时值，不渲染可执行控制表单；rules 写页面不进入一期。浏览器只调用 `/api/v1/*` 与 `/api/v1/ws`，不得使用原型说明中的 `/north/set_event_rules`、`/north/setting` 或直连 EMS 推送端点。
 - mobile 告警动作只复用平台本地确认 / 关闭 / 静默 API 及其 RBAC / 审计；bigscreen 不渲染任何处置动作。端到端测试必须拦截并断言三个 shell 均未发出 EMS 写请求。
 - 原型未覆盖的静默、通知、Webhook、统计、下载、审计页复用同一 shell、tokens、卡片、表格、筛选与弹层模式，不另建视觉体系。

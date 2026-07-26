@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
 import { useInterfaceStore } from "../../stores/interface.js";
+import { useOverviewStore } from "../../stores/overview.js";
 import { formatShanghaiDate, formatShanghaiTime } from "../../utils/time.js";
 import BrandMark from "./BrandMark.vue";
 
@@ -11,6 +12,7 @@ defineOptions({ name: "BigscreenShell" });
 
 const router = useRouter();
 const interfaceStore = useInterfaceStore();
+const overviewStore = useOverviewStore();
 const { connections } = storeToRefs(interfaceStore);
 const outer = ref(null);
 const viewport = ref({ width: 1920, height: 1080 });
@@ -26,11 +28,42 @@ const canvasStyle = computed(() => ({
 }));
 const time = computed(() => formatShanghaiTime(now.value, true));
 const date = computed(() => formatShanghaiDate(now.value));
+const tickerItems = computed(() => {
+  const items = (overviewStore.snapshot?.recent_alarms ?? [])
+    .filter((alarm) =>
+      alarm.occurred
+      && !alarm.recovered
+      && !alarm.manual_closed
+    )
+    .slice(0, 7)
+    .map((alarm) => [
+      alarm.event_time
+        ? formatShanghaiTime(new Date(alarm.event_time), true)
+        : "—",
+      levelName(alarm.level),
+      alarm.event_source || alarm.resource_id,
+      alarm.content,
+      alarm.snapshot,
+    ].filter(Boolean).join(" · "));
+  return items.length
+    ? items
+    : ["当前没有未恢复告警 · 平台只读监控通道正常"];
+});
 
 function connectionTone(connection) {
   if (connection.healthy === false || connection.tone === "danger") return "danger";
   if (connection.stale || connection.tone === "warning") return "warning";
   return "success";
+}
+
+function levelName(level) {
+  return {
+    1: "紧急",
+    2: "严重",
+    3: "重要",
+    4: "次要",
+    5: "提示",
+  }[level] ?? "未知";
 }
 
 onMounted(() => {
@@ -98,14 +131,20 @@ onBeforeUnmount(() => {
         <div>
           <div class="bigscreen-shell__ticker-track">
             <span>
-              平台只读监控通道已就绪 · 等待实时事件接入
-              <i aria-hidden="true">·</i>
-              数据与告警均由平台统一接收、存储和分发
+              <template
+                v-for="(item, index) in tickerItems"
+                :key="`primary-${index}`"
+              >
+                {{ item }}<i aria-hidden="true">·</i>
+              </template>
             </span>
             <span aria-hidden="true">
-              平台只读监控通道已就绪 · 等待实时事件接入
-              <i>·</i>
-              数据与告警均由平台统一接收、存储和分发
+              <template
+                v-for="(item, index) in tickerItems"
+                :key="`copy-${index}`"
+              >
+                {{ item }}<i>·</i>
+              </template>
             </span>
           </div>
         </div>

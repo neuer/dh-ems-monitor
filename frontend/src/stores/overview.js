@@ -84,6 +84,8 @@ export const useOverviewStore = defineStore("overview", {
       if (!token) {
         this.loading = false;
         this.error = "登录已失效，请重新登录";
+        this.realtime = "disconnected";
+        this.syncInterface();
         return;
       }
       this.stop();
@@ -294,14 +296,58 @@ export const useOverviewStore = defineStore("overview", {
       );
     },
     syncInterface() {
-      if (!this.snapshot) return;
       const ui = useInterfaceStore();
-      const link = this.snapshot.link;
-      const generatedAt = Date.parse(this.snapshot.generated_at);
       const realtimeLive = this.realtime === "live";
       const realtimePending = ["connecting", "syncing"].includes(
         this.realtime,
       );
+      if (!this.snapshot) {
+        ui.activeAlarmCount = 0;
+        ui.connections = realtimePending
+          ? [
+              {
+                key: "平台",
+                value: "同步中",
+                healthy: true,
+                stale: true,
+              },
+              {
+                key: "数据",
+                value: "等待快照",
+                healthy: true,
+                stale: true,
+              },
+              {
+                key: "告警",
+                value: "等待快照",
+                healthy: true,
+                stale: true,
+              },
+            ]
+          : [
+              {
+                key: "平台",
+                value: "实时断流",
+                healthy: false,
+                stale: true,
+              },
+              {
+                key: "数据",
+                value: "断流",
+                healthy: false,
+                stale: true,
+              },
+              {
+                key: "告警",
+                value: "断流",
+                healthy: false,
+                stale: true,
+              },
+            ];
+        return;
+      }
+      const link = this.snapshot.link;
+      const generatedAt = Date.parse(this.snapshot.generated_at);
       ui.activeAlarmCount = this.activeAlarmCount;
       ui.connections = [
         realtimeLive

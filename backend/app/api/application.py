@@ -66,6 +66,10 @@ from app.api.overview import (
     DatabaseOverviewRepository,
     OverviewQueryService,
 )
+from app.api.bigscreen import (
+    BigscreenQueryService,
+    DatabaseBigscreenRepository,
+)
 from app.api.security import require_admin, require_authenticated
 from app.api.websocket import WebSocketGateway
 from app.collector.backfill import (
@@ -212,6 +216,10 @@ class AssetServiceProtocol(Protocol):
 
 
 class OverviewServiceProtocol(Protocol):
+    async def snapshot(self) -> dict[str, Any]: ...
+
+
+class BigscreenServiceProtocol(Protocol):
     async def snapshot(self) -> dict[str, Any]: ...
 
 
@@ -906,6 +914,7 @@ def create_app(
     token_codec: JwtCodec | None = None,
     asset_service: AssetServiceProtocol | None = None,
     overview_service: OverviewServiceProtocol | None = None,
+    bigscreen_service: BigscreenServiceProtocol | None = None,
     alarm_service: AlarmServiceProtocol | None = None,
     alarm_stats_service: AlarmStatsServiceProtocol | None = None,
     export_service: ExportServiceProtocol | None = None,
@@ -927,6 +936,7 @@ def create_app(
     resolved_auth_service = auth_service
     resolved_asset_service = asset_service
     resolved_overview_service = overview_service
+    resolved_bigscreen_service = bigscreen_service
     resolved_alarm_service = alarm_service
     resolved_alarm_stats_service = alarm_stats_service
     resolved_export_service = export_service
@@ -945,6 +955,7 @@ def create_app(
         or resolved_auth_service is None
         or resolved_asset_service is None
         or resolved_overview_service is None
+        or resolved_bigscreen_service is None
         or resolved_alarm_service is None
         or resolved_export_service is None
         or resolved_system_service is None
@@ -992,6 +1003,13 @@ def create_app(
     if resolved_overview_service is None:
         resolved_overview_service = OverviewQueryService(
             repository=DatabaseOverviewRepository(
+                resolved_database
+            ),
+            redis=active_redis,
+        )
+    if resolved_bigscreen_service is None:
+        resolved_bigscreen_service = BigscreenQueryService(
+            repository=DatabaseBigscreenRepository(
                 resolved_database
             ),
             redis=active_redis,
@@ -1081,6 +1099,7 @@ def create_app(
     app.state.token_codec = resolved_token_codec
     app.state.asset_service = resolved_asset_service
     app.state.overview_service = resolved_overview_service
+    app.state.bigscreen_service = resolved_bigscreen_service
     app.state.alarm_service = resolved_alarm_service
     app.state.alarm_stats_service = resolved_alarm_stats_service
     app.state.export_service = resolved_export_service
@@ -1166,6 +1185,20 @@ def create_app(
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="overview query unavailable",
+            ) from None
+
+    @app.get("/api/v1/bigscreen")
+    async def bigscreen(
+        _principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> dict[str, Any]:
+        try:
+            return await app.state.bigscreen_service.snapshot()
+        except Exception:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="bigscreen query unavailable",
             ) from None
 
     @app.get("/api/v1/spaces/tree")

@@ -46,7 +46,7 @@ test("repository CI runs frontend contracts before the production build", () => 
 test("route views are split away from the initial application bundle", () => {
   const router = source("router/index.js");
   assert.match(router, /const FoundationView = \(\) => import\(/);
-  assert.match(router, /const BigscreenFoundationView = \(\) => import\(/);
+  assert.match(router, /const BigscreenView = \(\) => import\(/);
   assert.doesNotMatch(router, /^import .*FoundationView/m);
 });
 

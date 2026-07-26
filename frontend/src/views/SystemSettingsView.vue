@@ -42,6 +42,19 @@ const draft = reactive({
   reconcile_at: "02:30",
   webhook_cidrs: "",
   webhook_ports: "",
+  wecom_webhook_url: "",
+  smtp: {
+    host: "",
+    port: 465,
+    user: "",
+    password: "",
+    from: "",
+  },
+  sms: {
+    base_url: "",
+    app_key: "",
+    app_secret: "",
+  },
 });
 
 watch(
@@ -71,6 +84,19 @@ watch(
     draft.reconcile_at = settings.reconcile.daily_at;
     draft.webhook_cidrs = settings.webhook.allowed_cidrs.join("\n");
     draft.webhook_ports = settings.webhook.allowed_ports.join(", ");
+    draft.wecom_webhook_url = "";
+    Object.assign(draft.smtp, {
+      host: settings.smtp.host,
+      port: settings.smtp.port,
+      user: settings.smtp.user,
+      password: "",
+      from: settings.smtp.from,
+    });
+    Object.assign(draft.sms, {
+      base_url: settings.sms.base_url,
+      app_key: settings.sms.app_key,
+      app_secret: "",
+    });
   },
   { immediate: true, deep: true },
 );
@@ -118,10 +144,43 @@ async function save() {
         .map(Number),
     },
   };
+  const wecomWebhook = draft.wecom_webhook_url.trim();
+  if (wecomWebhook) {
+    patch.wecom = {
+      mode: "group_robot",
+      webhook_url: wecomWebhook,
+    };
+  }
+  const smtp = {
+    host: draft.smtp.host.trim(),
+    port: Number(draft.smtp.port),
+    user: draft.smtp.user.trim(),
+    from: draft.smtp.from.trim(),
+  };
+  if (draft.smtp.password) smtp.password = draft.smtp.password;
+  if (
+    smtp.host
+    || smtp.user
+    || smtp.from
+    || draft.smtp.password
+  ) {
+    patch.smtp = smtp;
+  }
+  const sms = {
+    base_url: draft.sms.base_url.trim(),
+    app_key: draft.sms.app_key.trim(),
+  };
+  if (draft.sms.app_secret) sms.app_secret = draft.sms.app_secret;
+  if (sms.base_url || sms.app_key || draft.sms.app_secret) {
+    patch.sms = sms;
+  }
   try {
     await store.saveSettings(patch);
     draft.ems.password = "";
-    feedback.value = "系统设置已保存；EMS 连接项在下次重连时生效";
+    draft.wecom_webhook_url = "";
+    draft.smtp.password = "";
+    draft.sms.app_secret = "";
+    feedback.value = "系统设置已保存；连接与通知凭据在相关进程下次重载时生效";
   } catch {
     feedback.value = store.settingsError;
   }
@@ -341,6 +400,99 @@ function lines(value) {
             <span>provider=none · fallback=sms</span>
           </div>
         </section>
+
+        <section class="settings-card settings-card--wide">
+          <header>
+            <div>
+              <span>NOTIFICATION CREDENTIALS</span>
+              <h2>正式通知渠道</h2>
+            </div>
+            <b>密钥仅写不读</b>
+          </header>
+          <div class="settings-provider">
+            <div class="settings-provider__head">
+              <strong>企业微信 · 群机器人</strong>
+              <span>
+                {{ store.settings.wecom.webhook_configured ? "Webhook 已配置" : "Webhook 未配置" }}
+              </span>
+            </div>
+            <label class="settings-field settings-field--wide">
+              <span>机器人 webhook_url</span>
+              <input
+                v-model="draft.wecom_webhook_url"
+                name="wecom-webhook-url"
+                type="password"
+                autocomplete="new-password"
+                placeholder="留空则保留现有地址"
+              >
+            </label>
+          </div>
+
+          <div class="settings-form settings-form--three settings-provider">
+            <div class="settings-provider__head settings-field--wide">
+              <strong>邮件 · SMTP TLS</strong>
+              <span>
+                {{ store.settings.smtp.password_configured ? "口令已配置" : "口令未配置" }}
+              </span>
+            </div>
+            <label class="settings-field">
+              <span>SMTP 主机</span>
+              <input v-model="draft.smtp.host" name="smtp-host">
+            </label>
+            <label class="settings-field">
+              <span>SMTP 端口</span>
+              <input v-model.number="draft.smtp.port" name="smtp-port" type="number" min="1" max="65535">
+            </label>
+            <label class="settings-field">
+              <span>SMTP 用户</span>
+              <input v-model="draft.smtp.user" name="smtp-user" autocomplete="off">
+            </label>
+            <label class="settings-field">
+              <span>发件地址</span>
+              <input v-model="draft.smtp.from" name="smtp-from" type="email">
+            </label>
+            <label class="settings-field">
+              <span>SMTP 口令</span>
+              <input
+                v-model="draft.smtp.password"
+                name="smtp-password"
+                type="password"
+                autocomplete="new-password"
+                placeholder="留空则保留"
+              >
+            </label>
+          </div>
+
+          <div class="settings-form settings-form--three settings-provider">
+            <div class="settings-provider__head settings-field--wide">
+              <strong>短信平台</strong>
+              <span>
+                {{ store.settings.sms.app_secret_configured ? "密钥已配置" : "密钥未配置" }}
+              </span>
+            </div>
+            <label class="settings-field settings-field--wide">
+              <span>短信 API base_url</span>
+              <input v-model="draft.sms.base_url" name="sms-base-url">
+            </label>
+            <label class="settings-field">
+              <span>app_key</span>
+              <input v-model="draft.sms.app_key" name="sms-app-key" autocomplete="off">
+            </label>
+            <label class="settings-field">
+              <span>app_secret</span>
+              <input
+                v-model="draft.sms.app_secret"
+                name="sms-app-secret"
+                type="password"
+                autocomplete="new-password"
+                placeholder="留空则保留"
+              >
+            </label>
+          </div>
+          <p class="settings-note">
+            生产首次启用前须按 M0 核对真实企微方式、短信契约与 SMTP 信任链；保存不会发送测试消息。
+          </p>
+        </section>
       </div>
 
       <footer class="settings-actions">
@@ -525,6 +677,35 @@ function lines(value) {
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1.6;
+}
+
+.settings-provider {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid #edf0f4;
+}
+
+.settings-provider:first-of-type {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.settings-provider__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.settings-provider__head strong {
+  font-size: 13px;
+}
+
+.settings-provider__head span {
+  color: #0c837a;
+  font-family: var(--font-mono);
+  font-size: 10px;
 }
 
 .settings-field input:focus,

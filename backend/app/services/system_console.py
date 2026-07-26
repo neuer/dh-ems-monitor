@@ -9,9 +9,10 @@ import re
 import shutil
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
+from email.utils import parseaddr
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 from zoneinfo import ZoneInfo
 
 from pydantic import SecretStr
@@ -45,6 +46,9 @@ _SETTING_KEYS = (
     "reconcile",
     "voice",
     "webhook",
+    "wecom",
+    "smtp",
+    "sms",
 )
 _SETTING_KEY_SET = frozenset(_SETTING_KEYS)
 _HOSTNAME = re.compile(
@@ -278,16 +282,12 @@ class DatabaseSystemConsoleRepository:
             for key in patch:
                 before = public_system_settings(current)[key]
                 after = public_system_settings(updated)[key]
-                password_changed = (
-                    key == "ems"
-                    and isinstance(patch.get("ems"), Mapping)
-                    and "password" in patch["ems"]
-                )
+                secret_changed = _secret_changed(key, patch)
                 audit_before = copy.deepcopy(before)
                 audit_after = copy.deepcopy(after)
-                if password_changed:
-                    audit_before["password_changed"] = False
-                    audit_after["password_changed"] = True
+                if secret_changed is not None:
+                    audit_before[f"{secret_changed}_changed"] = False
+                    audit_after[f"{secret_changed}_changed"] = True
                 await session.execute(
                     text(
                         """
@@ -653,22 +653,33 @@ def merge_system_settings(
         if set(raw_patch) - allowed:
             raise InvalidSystemRequestError("unknown system setting field")
         selected = copy.deepcopy(dict(raw_patch))
-        if key == "ems" and "password" in selected:
-            raw_password = selected.pop("password")
-            if isinstance(raw_password, SecretStr):
-                password = raw_password
-            elif isinstance(raw_password, str):
-                password = SecretStr(raw_password)
-            else:
-                raise InvalidSystemRequestError("invalid EMS password")
-            plaintext = password.get_secret_value()
-            if (
-                not 1 <= len(plaintext) <= 1_024
-                or any(ord(character) < 32 for character in plaintext)
-            ):
-                raise InvalidSystemRequestError("invalid EMS password")
+        secret_spec = {
+            "ems": ("password", "password_enc", "EMS password", 1_024),
+            "wecom": (
+                "webhook_url",
+                "webhook_url",
+                "WeCom webhook",
+                2_048,
+            ),
+            "smtp": ("password", "password_enc", "SMTP password", 4_096),
+            "sms": (
+                "app_secret",
+                "app_secret_enc",
+                "SMS app secret",
+                4_096,
+            ),
+        }.get(key)
+        if secret_spec is not None and secret_spec[0] in selected:
+            public_name, stored_name, label, maximum = secret_spec
+            secret = _secret_value(
+                selected.pop(public_name),
+                label,
+                maximum=maximum,
+            )
+            if key == "wecom":
+                _validate_wecom_webhook(secret.get_secret_value())
             try:
-                selected["password_enc"] = cipher.encrypt(password)
+                selected[stored_name] = cipher.encrypt(secret)
             except CredentialError as exc:
                 raise SystemDataError("credential encryption failed") from exc
         merged[key].update(selected)
@@ -686,6 +697,12 @@ def public_system_settings(
     ems = public["ems"]
     configured = bool(ems.pop("password_enc"))
     ems["password_configured"] = configured
+    wecom = public["wecom"]
+    wecom["webhook_configured"] = bool(wecom.pop("webhook_url"))
+    smtp = public["smtp"]
+    smtp["password_configured"] = bool(smtp.pop("password_enc"))
+    sms = public["sms"]
+    sms["app_secret_configured"] = bool(sms.pop("app_secret_enc"))
     return public
 
 
@@ -946,6 +963,79 @@ def _validated_settings(
             ),
             "allowed_ports": ports,
         }
+
+        wecom_raw = _mapping(raw["wecom"], "wecom")
+        _exact_keys(wecom_raw, {"mode", "webhook_url"}, "wecom")
+        if wecom_raw.get("mode") != "group_robot":
+            raise SystemDataError("wecom mode is unsupported")
+        wecom = {
+            "mode": "group_robot",
+            "webhook_url": _plain_text(
+                wecom_raw.get("webhook_url"),
+                "wecom.webhook_url",
+                maximum=4_096,
+                allow_empty=True,
+            ),
+        }
+
+        smtp_raw = _mapping(raw["smtp"], "smtp")
+        _exact_keys(
+            smtp_raw,
+            {"host", "port", "user", "password_enc", "from"},
+            "smtp",
+        )
+        smtp = {
+            "host": _host(smtp_raw.get("host"), "smtp.host"),
+            "port": _integer(
+                smtp_raw.get("port"),
+                "smtp.port",
+                1,
+                65_535,
+            ),
+            "user": _plain_text(
+                smtp_raw.get("user"),
+                "smtp.user",
+                maximum=256,
+                allow_empty=True,
+            ),
+            "password_enc": _plain_text(
+                smtp_raw.get("password_enc"),
+                "smtp.password_enc",
+                maximum=8_192,
+                allow_empty=True,
+            ),
+            "from": _email_address(
+                smtp_raw.get("from"),
+                "smtp.from",
+                allow_empty=True,
+            ),
+        }
+
+        sms_raw = _mapping(raw["sms"], "sms")
+        _exact_keys(
+            sms_raw,
+            {"base_url", "app_key", "app_secret_enc"},
+            "sms",
+        )
+        sms = {
+            "base_url": _http_url(
+                sms_raw.get("base_url"),
+                "sms.base_url",
+                allow_empty=True,
+            ),
+            "app_key": _plain_text(
+                sms_raw.get("app_key"),
+                "sms.app_key",
+                maximum=256,
+                allow_empty=True,
+            ),
+            "app_secret_enc": _plain_text(
+                sms_raw.get("app_secret_enc"),
+                "sms.app_secret_enc",
+                maximum=8_192,
+                allow_empty=True,
+            ),
+        }
     except InvalidSystemRequestError:
         raise
     except SystemDataError:
@@ -964,6 +1054,9 @@ def _validated_settings(
         "reconcile": reconcile,
         "voice": voice,
         "webhook": webhook,
+        "wecom": wecom,
+        "smtp": smtp,
+        "sms": sms,
     }
 
 
@@ -1006,8 +1099,50 @@ def _allowed_setting_fields(key: str) -> frozenset[str]:
         "reconcile": frozenset({"daily_at"}),
         "voice": frozenset({"provider", "fallback"}),
         "webhook": frozenset({"allowed_cidrs", "allowed_ports"}),
+        "wecom": frozenset({"mode", "webhook_url"}),
+        "smtp": frozenset({"host", "port", "user", "password", "from"}),
+        "sms": frozenset({"base_url", "app_key", "app_secret"}),
     }
     return fields[key]
+
+
+def _secret_changed(
+    key: str,
+    patch: Mapping[str, Any],
+) -> str | None:
+    value = patch.get(key)
+    if not isinstance(value, Mapping):
+        return None
+    fields = {
+        "ems": "password",
+        "wecom": "webhook_url",
+        "smtp": "password",
+        "sms": "app_secret",
+    }
+    field = fields.get(key)
+    return field if field is not None and field in value else None
+
+
+def _secret_value(
+    raw: Any,
+    field: str,
+    *,
+    maximum: int,
+) -> SecretStr:
+    if isinstance(raw, SecretStr):
+        secret = raw
+    elif isinstance(raw, str):
+        secret = SecretStr(raw)
+    else:
+        raise InvalidSystemRequestError(f"invalid {field}")
+    plaintext = secret.get_secret_value()
+    if (
+        not 1 <= len(plaintext) <= maximum
+        or plaintext != plaintext.strip()
+        or any(ord(character) < 32 for character in plaintext)
+    ):
+        raise InvalidSystemRequestError(f"invalid {field}")
+    return secret
 
 
 def _health_payload(**values: Any) -> dict[str, Any]:
@@ -1479,6 +1614,93 @@ def _base_url(raw: Any) -> str:
     ):
         raise SystemDataError("EMS base URL is invalid")
     return value.rstrip("/")
+
+
+def _http_url(
+    raw: Any,
+    field: str,
+    *,
+    allow_empty: bool = False,
+) -> str:
+    value = _plain_text(
+        raw,
+        field,
+        maximum=2_048,
+        allow_empty=allow_empty,
+    )
+    if not value:
+        return ""
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as exc:
+        raise SystemDataError(f"{field} is invalid") from exc
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or port is not None
+        and not 1 <= port <= 65_535
+    ):
+        raise SystemDataError(f"{field} is invalid")
+    return value
+
+
+def _validate_wecom_webhook(value: str) -> None:
+    try:
+        parsed = urlsplit(value)
+        query = parse_qsl(
+            parsed.query,
+            keep_blank_values=True,
+            strict_parsing=True,
+        )
+        port = parsed.port
+    except ValueError as exc:
+        raise InvalidSystemRequestError(
+            "invalid WeCom webhook"
+        ) from exc
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != "qyapi.weixin.qq.com"
+        or port not in {None, 443}
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path != "/cgi-bin/webhook/send"
+        or parsed.fragment
+        or len(query) != 1
+        or query[0][0] != "key"
+        or not query[0][1]
+        or len(query[0][1]) > 256
+    ):
+        raise InvalidSystemRequestError("invalid WeCom webhook")
+
+
+def _email_address(
+    raw: Any,
+    field: str,
+    *,
+    allow_empty: bool = False,
+) -> str:
+    value = _plain_text(
+        raw,
+        field,
+        maximum=320,
+        allow_empty=allow_empty,
+    )
+    if not value:
+        return ""
+    display_name, address = parseaddr(value)
+    if (
+        display_name
+        or address != value
+        or address.count("@") != 1
+        or not all(address.split("@"))
+    ):
+        raise SystemDataError(f"{field} is invalid")
+    return value
 
 
 def _host(raw: Any, field: str) -> str:

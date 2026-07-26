@@ -1964,8 +1964,8 @@ components:
     SystemSettings:
       type: object
       additionalProperties: false
-      description: 只返回系统控制台白名单键；EMS password 仅以 password_configured 表示，通知/Webhook 密钥不在此接口返回。
-      required: [ems, heartbeat, debounce, storm, remind, recover_notice, freshness, backfill, reconcile, voice, webhook]
+      description: 只返回系统控制台白名单键；EMS 与通知渠道凭据均仅返回 configured 状态，绝不返回密文或明文。
+      required: [ems, heartbeat, debounce, storm, remind, recover_notice, freshness, backfill, reconcile, voice, webhook, wecom, smtp, sms]
       properties:
         ems: { $ref: '#/components/schemas/EmsSystemSettings' }
         heartbeat:
@@ -2061,12 +2061,37 @@ components:
               maxItems: 64
               uniqueItems: true
               items: { type: integer, minimum: 1, maximum: 65535 }
+        wecom:
+          type: object
+          additionalProperties: false
+          required: [mode, webhook_configured]
+          properties:
+            mode: { type: string, enum: [group_robot] }
+            webhook_configured: { type: boolean }
+        smtp:
+          type: object
+          additionalProperties: false
+          required: [host, port, user, password_configured, from]
+          properties:
+            host: { type: string, maxLength: 253 }
+            port: { type: integer, minimum: 1, maximum: 65535 }
+            user: { type: string, maxLength: 256 }
+            password_configured: { type: boolean }
+            from: { type: string, maxLength: 320 }
+        sms:
+          type: object
+          additionalProperties: false
+          required: [base_url, app_key, app_secret_configured]
+          properties:
+            base_url: { type: string, maxLength: 2048 }
+            app_key: { type: string, maxLength: 256 }
+            app_secret_configured: { type: boolean }
 
     SystemSettingsPatch:
       type: object
       additionalProperties: false
       minProperties: 1
-      description: 顶层和嵌套对象均为部分提交；password 仅写入，password_enc/password_configured 均拒绝。
+      description: 顶层和嵌套对象均为部分提交；password、webhook_url、app_secret 仅写入，所有 *_enc 与 *_configured 字段均拒绝。
       properties:
         ems:
           type: object
@@ -2182,6 +2207,31 @@ components:
               maxItems: 64
               uniqueItems: true
               items: { type: integer, minimum: 1, maximum: 65535 }
+        wecom:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            mode: { type: string, enum: [group_robot] }
+            webhook_url: { type: string, format: password, minLength: 1, maxLength: 2048, writeOnly: true }
+        smtp:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            host: { type: string, minLength: 1, maxLength: 253 }
+            port: { type: integer, minimum: 1, maximum: 65535 }
+            user: { type: string, minLength: 1, maxLength: 256 }
+            password: { type: string, format: password, minLength: 1, maxLength: 4096, writeOnly: true }
+            from: { type: string, minLength: 3, maxLength: 320 }
+        sms:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            base_url: { type: string, minLength: 1, maxLength: 2048 }
+            app_key: { type: string, minLength: 1, maxLength: 256 }
+            app_secret: { type: string, format: password, minLength: 1, maxLength: 4096, writeOnly: true }
 
     AuditLog:
       type: object

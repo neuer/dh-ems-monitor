@@ -33,15 +33,19 @@ from app.services.system_console import (
 NOW = datetime(2026, 7, 26, 8, 0, tzinfo=UTC)
 
 
-def settings() -> Settings:
-    return Settings(
-        database_url=(
+def settings(**overrides: Any) -> Settings:
+    values: dict[str, Any] = {
+        "database_url": (
             "postgresql+asyncpg://tester:testpass@database:5432/testdb"
         ),
-        redis_url="redis://cache:6379/3",
-        secret_key=Fernet.generate_key().decode(),
-        jwt_secret="test-jwt-secret-with-enough-entropy",
-        mock_ad_users="tong:admin:devpass,viewer1:viewer:devpass",
+        "redis_url": "redis://cache:6379/3",
+        "secret_key": Fernet.generate_key().decode(),
+        "jwt_secret": "test-jwt-secret-with-enough-entropy",
+        "mock_ad_users": "tong:admin:devpass,viewer1:viewer:devpass",
+    }
+    values.update(overrides)
+    return Settings(
+        **values,
         _env_file=None,
     )
 
@@ -85,6 +89,29 @@ def stored_settings(cipher: CredentialCipher) -> dict[str, dict[str, Any]]:
         "webhook": {
             "allowed_cidrs": ["10.0.0.0/8"],
             "allowed_ports": [80, 443],
+        },
+        "wecom": {
+            "mode": "group_robot",
+            "webhook_url": cipher.encrypt(
+                SecretStr(
+                    "https://qyapi.weixin.qq.com/cgi-bin/webhook/send"
+                    "?key=wecom-secret"
+                )
+            ),
+        },
+        "smtp": {
+            "host": "smtp.internal",
+            "port": 465,
+            "user": "dcm",
+            "password_enc": cipher.encrypt(SecretStr("smtp-secret")),
+            "from": "dcm@example.com",
+        },
+        "sms": {
+            "base_url": "http://sms.internal:8080/send",
+            "app_key": "dcm",
+            "app_secret_enc": cipher.encrypt(
+                SecretStr("sms-secret")
+            ),
         },
     }
 
@@ -416,7 +443,13 @@ def test_settings_are_strict_and_credentials_are_write_only() -> None:
 
     public = public_system_settings(original)
     assert public["ems"]["password_configured"] is True
+    assert public["wecom"]["webhook_configured"] is True
+    assert public["smtp"]["password_configured"] is True
+    assert public["sms"]["app_secret_configured"] is True
     assert "password_enc" not in repr(public)
+    assert "wecom-secret" not in repr(public)
+    assert "smtp-secret" not in repr(public)
+    assert "sms-secret" not in repr(public)
     updated = merge_system_settings(
         original,
         {
@@ -425,6 +458,14 @@ def test_settings_are_strict_and_credentials_are_write_only() -> None:
                 "password": "new-secret",
             },
             "debounce": {"window_min": 8},
+            "wecom": {
+                "webhook_url": (
+                    "https://qyapi.weixin.qq.com/cgi-bin/webhook/send"
+                    "?key=changed-wecom"
+                )
+            },
+            "smtp": {"password": "changed-smtp"},
+            "sms": {"app_secret": "changed-sms"},
         },
         cipher,
     )
@@ -435,6 +476,15 @@ def test_settings_are_strict_and_credentials_are_write_only() -> None:
         "new-secret"
     )
     assert updated["debounce"] == {"window_min": 8}
+    assert cipher.decrypt(
+        updated["wecom"]["webhook_url"]
+    ).get_secret_value().endswith("changed-wecom")
+    assert cipher.decrypt(
+        updated["smtp"]["password_enc"]
+    ).get_secret_value() == "changed-smtp"
+    assert cipher.decrypt(
+        updated["sms"]["app_secret_enc"]
+    ).get_secret_value() == "changed-sms"
     assert original["ems"]["username"] == "admin"
 
 
@@ -470,6 +520,10 @@ def test_fresh_install_can_read_unconfigured_ems_settings() -> None:
         {"ems": {"allowed_sources": ["not-a-cidr"]}},
         {"recover_notice": {"channels": ["sms"]}},
         {"voice": {"provider": "vendor"}},
+        {"wecom": {"webhook_url": "https://example.invalid/hook"}},
+        {"smtp": {"host": "bad/host"}},
+        {"sms": {"base_url": "file:///etc/passwd"}},
+        {"sms": {"app_secret_enc": "ciphertext"}},
         {"unknown": {"enabled": True}},
     ],
 )
@@ -681,6 +735,118 @@ async def test_system_api_enforces_viewer_and_admin_boundaries() -> None:
         "tong",
         "127.0.0.1",
     ) in service.calls
+
+
+@pytest.mark.asyncio
+async def test_system_api_accepts_write_only_notification_credentials() -> None:
+    service = FakeSystemService()
+    app = create_app(settings=settings(), system_service=service)
+
+    async def admin() -> AuthenticatedPrincipal:
+        return AuthenticatedPrincipal(username="tong", role="admin")
+
+    app.dependency_overrides[require_admin] = admin
+    payload = {
+        "wecom": {
+            "mode": "group_robot",
+            "webhook_url": (
+                "https://qyapi.weixin.qq.com/cgi-bin/webhook/send"
+                "?key=secret"
+            ),
+        },
+        "smtp": {
+            "host": "smtp.internal",
+            "port": 465,
+            "user": "dcm",
+            "password": "mail-secret",
+            "from": "dcm@example.com",
+        },
+        "sms": {
+            "base_url": "http://sms.internal:8080/send",
+            "app_key": "dcm",
+            "app_secret": "sms-secret",
+        },
+    }
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            response = await client.put("/api/v1/settings", json=payload)
+
+    assert response.status_code == 200
+    call = next(item for item in service.calls if item[0] == "update")
+    assert call[1]["wecom"]["webhook_url"].get_secret_value().endswith(
+        "key=secret"
+    )
+    assert call[1]["smtp"]["password"].get_secret_value() == "mail-secret"
+    assert call[1]["smtp"]["from"] == "dcm@example.com"
+    assert call[1]["sms"]["app_secret"].get_secret_value() == "sms-secret"
+    assert "mail-secret" not in repr(response.json())
+    assert "sms-secret" not in repr(response.json())
+
+
+@pytest.mark.asyncio
+async def test_audit_client_ip_only_trusts_configured_reverse_proxy() -> None:
+    service = FakeSystemService()
+    app = create_app(
+        settings=settings(api_trusted_proxies="127.0.0.1/32"),
+        system_service=service,
+    )
+
+    async def admin() -> AuthenticatedPrincipal:
+        return AuthenticatedPrincipal(username="tong", role="admin")
+
+    app.dependency_overrides[require_admin] = admin
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(
+            transport=ASGITransport(
+                app=app,
+                client=("127.0.0.1", 123),
+            ),
+            base_url="http://test",
+        ) as client:
+            response = await client.put(
+                "/api/v1/settings",
+                json={"debounce": {"window_min": 8}},
+                headers={
+                    "X-Forwarded-For": "198.51.100.77, 127.0.0.1"
+                },
+            )
+    assert response.status_code == 200
+    assert (
+        "update",
+        {"debounce": {"window_min": 8.0}},
+        "tong",
+        "198.51.100.77",
+    ) in service.calls
+
+    direct_service = FakeSystemService()
+    direct_app = create_app(
+        settings=settings(api_trusted_proxies="192.0.2.0/24"),
+        system_service=direct_service,
+    )
+    direct_app.dependency_overrides[require_admin] = admin
+    async with direct_app.router.lifespan_context(direct_app):
+        async with AsyncClient(
+            transport=ASGITransport(
+                app=direct_app,
+                client=("127.0.0.1", 123),
+            ),
+            base_url="http://test",
+        ) as client:
+            direct = await client.put(
+                "/api/v1/settings",
+                json={"debounce": {"window_min": 8}},
+                headers={"X-Forwarded-For": "203.0.113.9"},
+            )
+    assert direct.status_code == 200
+    assert (
+        "update",
+        {"debounce": {"window_min": 8.0}},
+        "tong",
+        "127.0.0.1",
+    ) in direct_service.calls
 
 
 @pytest.mark.asyncio

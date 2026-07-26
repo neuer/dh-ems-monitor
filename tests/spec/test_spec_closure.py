@@ -175,9 +175,15 @@ class SpecClosureTests(unittest.TestCase):
         self.assertIn("package-lock.json", tasks)
 
     def test_document_inventory_matches_current_contract(self) -> None:
-        self.assertIn("20 表", read("README.md"))
+        self.assertIn("25 表", read("README.md"))
+        self.assertIn("40 路径 / 65 schema", read("README.md"))
         self.assertIn("§9.1 八项", read("TASKS.md"))
         self.assertIsNone(re.search(r"§9\.1 七项", read("TASKS.md")))
+
+    def test_agent_instruction_mirrors_do_not_drift(self) -> None:
+        agents = read("AGENTS.md").splitlines()
+        claude = read("CLAUDE.md").splitlines()
+        self.assertEqual(agents[1:], claude[1:])
 
     def test_ui_handoff_files_are_preserved_byte_for_byte(self) -> None:
         handoff = ROOT / "docs/design_handoff_dcim_monitoring"

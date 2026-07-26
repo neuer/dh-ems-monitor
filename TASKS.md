@@ -95,8 +95,9 @@
 - [x] T6-04 监控大屏：按原型交付固定 1920×1080 深色画布，使用 `min(vw/1920, vh/1080)` 等比缩放且不重排；保留房间热力图、子系统状态、实时告警流、事件 ticker 与断流 / 数据陈旧提示；全屏只读展示，绝不出现确认、静默、规则编辑或设备控制入口
 - [x] T6-05 e2e 固化：`tests/e2e/` 覆盖 A1–A8、A10–A12 与 A14（映射 PRD §12.5；时间敏感场景将 remind/debounce 参数调小执行），纳入 CI；A6 用 compose restart 实现；按 `docs/UI_BASELINE.md` 固化 desktop / mobile / bigscreen 浏览器视觉与交互回归；`A13-smoke` 用 `MOCK_DEVICES=500 MOCK_POINTS=10000` 短时执行并进入开发 DoD；`A13-soak` 同规模连续 ≥24h，单独脚本人工/夜间触发
 - [x] T6-06 交付物：`deploy/docker-compose.prod.yml`（无 mock、无 vite，nginx 静态+反代+内部 CA HTTPS）、与原型相同字体族 / 已用字重的自托管静态资产（断网 + CSP `font-src 'self'` 验证无外连 / 回退）、备份脚本（每日全备+WAL 归档）、`docs/OPS.md` 运维手册（部署/备份恢复/常见故障）
+- [x] T6-07 全过程审计整改：通知供应商只写配置与可信审计 IP；生产 secrets / 非 root / 只读 / 健康检查 / 重启 / 日志 / digest 固定；迁移 checksum 账本；本地备份隔离恢复演练；CI + Trivy 门禁；1366×768 Chromium、393×852 WebKit 与可选真实 Edge；字体资产瘦身及 README / DEV-SPEC / OPS / 决策 / 任务状态漂移收口
 
-**DoD**：PRD §11 A1–A8、A10–A12、A14 与 A13-smoke 通过；prod 编排可用占位内网 CA 证书完成静态配置与隔离验证。A9、A13-soak、真实内网 CA 证书和真机联调属于人工发布门禁，不得伪报为无人值守开发结果。
+**DoD**：PRD §11 A1–A8、A10–A12、A14 与 A13-smoke 通过；prod 编排用占位 CA 完成 TLS / 隔离 / 迁移 / 本地备份恢复验证，生产镜像漏洞门禁通过。按用户决定，异地备份不属于本期要求。A9、A13-soak、真实内网 CA 证书、真实 Edge / Safari 终端和真机联调属于人工发布门禁，不得伪报为无人值守开发结果。
 
 ---
 

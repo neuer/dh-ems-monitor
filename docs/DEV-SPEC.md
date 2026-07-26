@@ -49,7 +49,7 @@ backend 同一镜像三入口：`python -m app.entry.api` / `app.entry.collector
 
 **backend（requirements.txt）**：fastapi~=0.115 · uvicorn[standard] · sqlalchemy[asyncio]~=2.0 · asyncpg · redis~=5.0 · httpx · pydantic-settings~=2.0 · **ldap3**（纯 Python，禁用 python-ldap——需编译原生库）· cryptography（Fernet）· openpyxl · loguru · apscheduler~=3.10（AsyncIOScheduler；**不引入 Celery**）· websockets
 **frontend（package.json）**：vue@3 · vite@5 · pinia · vue-router@4 · echarts@5 · axios；浏览器验收 devDependency 固定 `@playwright/test@1.62.0`
-**镜像**：python:3.12-slim · node:20-alpine · timescale/timescaledb:2.17.2-pg16 · redis:7-alpine · nginx:1.27-alpine
+**镜像**：python:3.12-slim · node:20-alpine · timescale/timescaledb:2.17.2-pg16 · redis:7-alpine · nginx:1.30.4-alpine
 
 主版本约束用于表达维护边界，实际构建必须同时提交精确解析结果：后端 `requirements.lock`、前端 `package-lock.json`。CI / Docker 构建只从锁文件安装（Python 使用锁定安装，Node 使用 `npm ci`）；任何依赖更新必须显式更新锁文件并单独审查。
 
@@ -169,7 +169,7 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 - Redis subscribe / get / close 单次操作限 2s；监听异常按 1→60s 退避，仅连续稳定 60s 后重置退避，并关闭全部已订阅客户端 1012，让 desktop / mobile / bigscreen 显式进入断流 / 数据陈旧状态。退避期间新客户端在完成鉴权与订阅校验后关闭 1012，不能由连接请求打断退避或让新连接假在线；listener 的启动、停止与重建必须串行，应用停机后不得由新连接隐式复活。Pub/Sub 不提供历史重放：客户端首次连接或重连必须先提交订阅并等 ready，从此开始缓冲增量，再通过 REST 取得快照，最后按 save_time / 告警生命周期时间合并缓冲事件；不得采用“先快照、后订阅”的丢事件顺序。应用停机同样关闭 1012。
 
 - `/api/v1/system/health` 对 admin / viewer 开放，以 Asia/Shanghai 自然日聚合当天测点行数与告警产生 / 恢复，以 Redis 读取 active token 是否存在、会话建立、最后健康心跳、连续健康次数、数据 / 告警推送、补数后对账、两条入口 Stream 积压、新鲜度与备份标记，并读取通知熔断、Webhook 连续失败和导出卷磁盘占用。响应只返回 token 是否形成有效在线会话，绝不返回 token 本身或凭据；5s 状态页轮询用带当日 TTL 的 Redis max 记录“今日观测峰值”，该可选指标写失败不得令健康读取失败。worker 以同一 `EXPORT_DIR` 每 60s 检查持久卷，使用率严格 `>85%` 时产生 level=1 的 `platform:disk_usage`，降至 85% 或以下恢复；探测失败仅记录异常类型并继续下轮，不泄漏挂载路径或令 worker 退出。`/api/v1/system/jobs` 对两种角色返回最近各 100 条同步 / 补数任务，严格校验状态、时间、进度与有限错误文本。
-- `/api/v1/settings` 仅限 admin，固定完整读取和部分更新 `ems / heartbeat / debounce / storm / remind / recover_notice / freshness / backfill / reconcile / voice / webhook` 十一组；未知、缺失存量、额外字段、非有限值、非法 URL / IP / CIDR / 端口均 fail closed。EMS `password_enc` 永不进入响应，响应只含 `password_configured`；更新仅接受明文 `password` 写入并即时 Fernet 加密，省略时保留原密文。心跳固定 15s / 2 次，补数固定每批 100 点且间隔 ≥2s，提醒固定 1–2 级、恢复通知固定 1–3 级企微、voice 固定 none→sms，其余范围按 OpenAPI；每个受影响设置行 `FOR UPDATE`，更新与包含 socket peer IP、before / after 的 `config_change` 审计同事务提交，密码审计只记录 `password_changed` 布尔值。该 API 只改变平台本地 `app_settings`，不得调用 `/north/setting`、`set_event_rules` 或任何 EMS 写接口。
+- `/api/v1/settings` 仅限 admin，固定完整读取和部分更新 `ems / heartbeat / debounce / storm / remind / recover_notice / freshness / backfill / reconcile / voice / webhook / wecom / smtp / sms` 十四组；未知、缺失存量、额外字段、非有限值、非法 URL / IP / CIDR / 端口均 fail closed。EMS 密码、企微群机器人 webhook、SMTP 密码和短信 app secret 永不进入响应，响应仅含各自 `*_configured`；更新只接受对应明文并即时 Fernet 加密，省略时保留原密文。企微 URL 必须精确匹配官方 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...`，SMTP 和短信基础参数按 OpenAPI 严格校验。心跳固定 15s / 2 次，补数固定每批 100 点且间隔 ≥2s，提醒固定 1–2 级、恢复通知固定 1–3 级企微、voice 固定 none→sms，其余范围按 OpenAPI；每个受影响设置行 `FOR UPDATE`，更新与包含可信客户端 IP、before / after 的 `config_change` 审计同事务提交，凭据审计只记录对应 `*_changed` 布尔值。只有 socket peer 命中 `API_TRUSTED_PROXIES` 才解析最多 32 跳的 X-Forwarded-For，并从右向左跳过可信代理；直连请求携带的伪造头一律忽略。该 API 只改变平台本地 `app_settings`，不得调用 `/north/setting`、`set_event_rules` 或任何 EMS 写接口。
 - `/api/v1/audit` 仅限 admin，默认 `[now-30d,now)`、最长 365 天、page_size≤100；username 使用大小写不敏感精确匹配，action 精确匹配，全部筛选与分页下推数据库并按 `created_at DESC,id DESC` 稳定排序。响应递归遮蔽 password / secret / token / auth / credential / webhook URL / app key 等敏感键，JSON 大小、深度、数组与文本均有界，损坏存量令查询 fail closed。系统状态页沿用 handoff 的双列白卡、连接 / heart / 会话与 V2.23 错误码信息密度，但不展示 token、重登 / 登出和无事实源请求日志，改为真实同步 / 补数任务表；设置与审计页复用 desktop shell / tokens / 卡片 / 筛选 / 高密度表格，mobile“更多”只提示桌面端功能，bigscreen 不增加管理入口。
 
 ## 10. e2e 执行细节
@@ -216,7 +216,7 @@ vite proxy：`/api` 与 `/api/v1/ws`(ws:true) → `http://api:8000`。UI 唯一�
 
 ## 13. 生产 TLS 输入
 
-prod 编排只挂载外部提供的内部 CA 证书与私钥，路径由 `TLS_CERT_PATH` / `TLS_KEY_PATH` 指定，仓库不生成、不提交生产私钥。无人值守开发阶段允许用临时测试证书验证 nginx 配置、HTTPS 与服务隔离；真实内网 CA 签发、主机名匹配和终端信任链验证属于发布门禁。
+prod 编排只挂载外部提供的内部 CA 证书与私钥，路径由 `TLS_CERT_PATH` / `TLS_KEY_PATH` 指定，仓库不生成、不提交生产私钥。后端的 `SSL_CERT_FILE` 固定指向 `OUTBOUND_CA_BUNDLE_PATH` 对应的 Compose secret；该 PEM 必须同时包含系统公有根与企业内部根，以严格校验 LDAPS、EMS 和通知 HTTPS，不允许关闭证书校验。无人值守开发阶段允许用临时测试证书验证 nginx 配置、HTTPS 与服务隔离；真实内网 CA 签发、主机名匹配和终端信任链验证属于发布门禁。
 
 ## 14. 生产静态交付与备份
 
@@ -231,9 +231,26 @@ prod 编排只挂载外部提供的内部 CA 证书与私钥，路径由 `TLS_CE
 - PostgreSQL 固定 `archive_mode=on`，WAL 写入 `backup-data`；backup
   服务启动立即执行一次 `pg_basebackup`，成功前必须通过
   `pg_verifybackup` 与 `backup_manifest` 校验，之后默认每 86400 秒执行。
-  基线默认保留 7 天、WAL 默认 14 天，生产可显式延长但不得把 Docker 卷
-  当作唯一灾备副本。
+  基线默认保留 7 天、WAL 默认 14 天，生产可显式延长；本期只验收该本地
+  卷的恢复链，不据此承诺站点级灾备。
+- 按用户决定，异地备份不属于本期要求。`make restore-drill` 从显式
+  `BACKUP_PATH` 只读加载本地备份副本，在无网络临时容器和临时卷中恢复
+  最新基线 / WAL，检查迁移账本、表、最新测点与活动告警并输出 RTO
+  报告；该证据只证明本地恢复链，不得称为异地灾备。
+- 生产凭据只通过 Compose secrets 与 `*_FILE` 进入容器；后端镜像以
+  UID/GID 10001 非 root 运行，Nginx 以 101 非 root 监听容器内 8443，
+  业务容器默认只读文件系统、drop ALL capabilities、
+  `no-new-privileges`、进程上限、健康检查、`restart: always` 和有界
+  `local` 日志轮转。Nginx 在固定 edge IP 上作为 API 唯一可信代理。
+- `migrate` 服务在后端前串行应用编号 SQL；`schema_migrations` 保存版本、
+  SHA-256、应用时间和用户，同版本内容发生漂移即停止发布。发布镜像与
+  基础服务固定 digest，GitHub Actions 固定 commit SHA；
+  `make security-scan` 用 digest 固定的 Trivy 对后端和 Nginx 镜像执行
+  HIGH / CRITICAL 全量报告，并对供应商已有修复版本的 HIGH / CRITICAL
+  执行失败门禁；`affected` / `fix_deferred` 等未修复上游项保留在日志，
+  由后续基础镜像 digest 更新消化，不得把它们伪报为已修复。
 - `make prod-verify` 使用独立 Compose 项目和一次性占位 CA，验证 TLS、
-  CSP、静态字体零外连、真实宿主端口映射、WAL 切换和可校验全备，退出时
-  无条件删除临时容器与卷。该命令不能替代真实内部 CA、真机 EMS 与
-  A13-soak 人工发布门禁。
+  CSP、静态字体零外连、真实宿主端口映射、迁移账本、WAL 切换、本地
+  全备和隔离恢复，退出时无条件删除临时容器与卷。`make release-ci`
+  组合开发 CI、生产恢复验收与镜像漏洞门禁；这些命令不能替代真实内部
+  CA、真机 EMS、A9 与 A13-soak 人工发布门禁。

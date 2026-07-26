@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -25,9 +26,13 @@ class Settings(BaseSettings):
 
     env: Literal["dev", "test", "prod"] = "dev"
     database_url: SecretStr
+    database_url_file: Path | None = None
     redis_url: SecretStr
+    redis_url_file: Path | None = None
     secret_key: SecretStr
+    secret_key_file: Path | None = None
     jwt_secret: SecretStr
+    jwt_secret_file: Path | None = None
     jwt_expire_hours: int = 8
     mock_ad: bool = True
     mock_ad_users: SecretStr = SecretStr("")
@@ -35,11 +40,58 @@ class Settings(BaseSettings):
     ad_base_dn: str = ""
     ad_bind_user: str = ""
     ad_bind_password: SecretStr = SecretStr("")
+    ad_bind_password_file: Path | None = None
     ad_group_admin: str = "GRP-DCM-Admin"
     ad_group_viewer: str = "GRP-DCM-Viewer"
     notify_mode: Literal["fake", "real"] = "fake"
     tz_display: str = "Asia/Shanghai"
     export_dir: Path = Path("/var/lib/dcm/exports")
+    api_trusted_proxies: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def load_secret_files(cls, raw: object) -> object:
+        if not isinstance(raw, dict):
+            return raw
+        values = dict(raw)
+        for field in (
+            "database_url",
+            "redis_url",
+            "secret_key",
+            "jwt_secret",
+            "ad_bind_password",
+        ):
+            path_value = values.get(f"{field}_file")
+            direct_value = values.get(field)
+            if path_value is None or path_value == "":
+                continue
+            if direct_value is not None and direct_value != "":
+                raise ValueError(
+                    f"{field.upper()} and {field.upper()}_FILE "
+                    "cannot both be set"
+                )
+            try:
+                path = Path(str(path_value))
+                if not path.is_absolute() or not path.is_file():
+                    raise ValueError
+                if path.stat().st_size > 16_384:
+                    raise ValueError
+                content = path.read_text(encoding="utf-8").rstrip("\r\n")
+            except (OSError, UnicodeError, ValueError) as exc:
+                raise ValueError(
+                    f"{field.upper()}_FILE is unavailable"
+                ) from exc
+            if (
+                not content
+                or "\r" in content
+                or "\n" in content
+                or "\x00" in content
+            ):
+                raise ValueError(
+                    f"{field.upper()}_FILE is invalid"
+                )
+            values[field] = content
+        return values
 
     @field_validator("jwt_expire_hours")
     @classmethod
@@ -57,6 +109,33 @@ class Settings(BaseSettings):
                 "EXPORT_DIR must be an absolute subdirectory"
             )
         return path
+
+    @field_validator("api_trusted_proxies")
+    @classmethod
+    def validate_api_trusted_proxies(cls, value: str) -> str:
+        if not isinstance(value, str):
+            raise ValueError("API_TRUSTED_PROXIES must be a CSV string")
+        entries = [
+            item.strip()
+            for item in value.split(",")
+            if item.strip()
+        ]
+        if len(entries) > 16:
+            raise ValueError("API_TRUSTED_PROXIES has too many entries")
+        normalized: list[str] = []
+        for item in entries:
+            try:
+                network = str(ipaddress.ip_network(item, strict=False))
+            except ValueError as exc:
+                raise ValueError(
+                    "API_TRUSTED_PROXIES contains an invalid network"
+                ) from exc
+            if network in normalized:
+                raise ValueError(
+                    "API_TRUSTED_PROXIES contains duplicates"
+                )
+            normalized.append(network)
+        return ",".join(normalized)
 
     @model_validator(mode="after")
     def validate_production_authentication(self) -> Settings:

@@ -19,16 +19,20 @@
 ### 2. 生产环境文件
 
 复制 `.env.prod.example` 到仓库外的受控路径，例如
-`/etc/dcm/dcm.prod.env`，权限设为 `0600`。分别生成数据库、Redis、
-JWT 与 AD 服务账号凭据；URL 中的密码必须百分号编码后再写入
-`DATABASE_URL` / `REDIS_URL`。Fernet 密钥使用：
+`/etc/dcm/dcm.prod.env`，权限设为 `0600`。该文件只保存非敏感参数和
+敏感文件的绝对路径。分别创建数据库、Redis、Fernet、JWT 与 AD 密钥
+文件，目录权限 `0700`、文件权限 `0400` 或 `0600`；每个文件只含一个值
+和可选的末尾换行。`database_url` / `redis_url` 文件中的密码必须百分号
+编码。Fernet 密钥使用：
 
 ```sh
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-禁止复用 `.env.example` 中的开发凭据。EMS 连接参数不放环境变量，
-部署完成后由系统设置页写入 `app_settings`，密文落库。
+禁止复用 `.env.example` 中的开发凭据，也不要把敏感值直接写入生产
+Compose 环境。EMS 连接参数和企微、SMTP、短信渠道配置不放环境变量，
+部署完成后由系统设置页写入 `app_settings`；EMS 密码、企微 webhook、
+SMTP 密码和短信密钥均只写不读并加密落库。
 
 ### 3. 内部 CA 与 HTTPS
 
@@ -36,10 +40,16 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 将证书链与私钥放在宿主机受控目录，私钥权限 `0600`，并把绝对路径写入
 `TLS_CERT_PATH`、`TLS_KEY_PATH`。仓库与镜像均不包含生产私钥。
 
-占位 CA 只用于 `make prod-verify` 的静态编排验收；脚本生成一次性根 CA
-和证书，完成后销毁对应 Compose 卷。正式上线必须由客户端信任企业根
-CA，并用浏览器和 `curl --cacert` 复验。Nginx 只接受 TLS 1.2/1.3，
-CSP 将字体限制为 `font-src 'self'`。
+另生成后端出站组合信任包，内容必须同时包含系统公有根 CA 和企业内部
+根 CA，将其绝对路径写入 `OUTBOUND_CA_BUNDLE_PATH`。该组合包用于严格
+校验 LDAPS、EMS HTTPS、企微和短信 HTTPS；只提供企业根会导致公网通知
+证书校验失败，只提供系统公有根会导致企业内部服务校验失败。不得使用
+跳过证书校验的临时参数。
+
+占位 CA 只用于 `make prod-verify` 的编排验收；脚本生成一次性根 CA 和
+证书，完成后销毁。正式上线必须由终端信任企业根 CA，并用浏览器和
+`curl --cacert` 复验。Nginx 只接受 TLS 1.2/1.3，CSP 将字体限制为
+`font-src 'self'`。
 
 ### 4. 首次启动与升级
 
@@ -47,12 +57,17 @@ CSP 将字体限制为 `font-src 'self'`。
 docker compose --env-file /etc/dcm/dcm.prod.env \
   -f deploy/docker-compose.prod.yml config --quiet
 docker compose --env-file /etc/dcm/dcm.prod.env \
-  -f deploy/docker-compose.prod.yml up -d --build
+  -f deploy/docker-compose.prod.yml up -d --build \
+  timescaledb redis migrate api collector nginx backup
 ```
 
-首次空库由 `schema.sql` 初始化，绝不使用 ORM `create_all`。已有库升级时，
-先备份，再按文件名顺序执行尚未应用的 `deploy/migrations/*.sql`，并记录
-变更编号。启动后检查：
+首次空库由 `schema.sql` 初始化，绝不使用 ORM `create_all`。`migrate`
+一次性服务会在后端启动前按文件名顺序执行
+`deploy/migrations/[0-9][0-9][0-9]_*.sql`，并将版本与 SHA-256 写入
+`schema_migrations`。已记录脚本被改写时升级立即失败；禁止修改已发布
+迁移，应新增下一个编号。升级前先手动全备，再执行同一 `up` 命令。
+
+启动后检查：
 
 ```sh
 curl --cacert /etc/dcm/tls/internal-ca.crt https://dcm.example/healthz
@@ -61,7 +76,31 @@ docker compose --env-file /etc/dcm/dcm.prod.env \
 ```
 
 健康响应必须是 HTTP 200 且包含 `{"status":"ok"}`。随后配置 EMS 只读
-连接、推送目标和应用层来源 IP 白名单，验证登录、订阅、心跳和推送 ACK。
+连接、推送目标、应用层来源 IP 白名单及企微 / SMTP / 短信凭据，验证
+登录、订阅、心跳和推送 ACK。通知渠道配置完整后再启动 worker：
+
+```sh
+docker compose --env-file /etc/dcm/dcm.prod.env \
+  -f deploy/docker-compose.prod.yml up -d worker
+```
+
+生产 `NOTIFY_MODE=real` 会在配置缺失或密文不可解时令 worker fail-fast；
+不得用 fake 模式绕过。确认 `api`、`collector`、`worker` 和 Nginx 均为
+healthy，`migrate` 为 exited(0)，backup 日志存在最近一次成功校验。
+
+### 5. 发布前自动门禁
+
+```sh
+make release-ci
+```
+
+该命令依次执行全量代码 / Mock / 浏览器 / A13-smoke 回归、生产 Compose
+与本地隔离恢复演练，以及生产镜像可修复 HIGH / CRITICAL 漏洞门禁。
+扫描日志仍完整列出供应商暂未提供修复的上游风险；发现已有修复版本却未
+采用时立即失败。CI 工作流已提交
+到 `.github/workflows/ci.yml`；仓库接入远端后必须把该工作流设为受保护
+分支的必需检查。镜像基础层和 CI action 均固定到 digest / commit SHA。
+任何一项失败都不得制作发布包。
 
 ## 备份
 
@@ -79,13 +118,28 @@ docker compose --env-file /etc/dcm/dcm.prod.env \
   --entrypoint /opt/dcm/backup/basebackup.sh backup
 ```
 
-每天检查最新基线目录、`backup_manifest.sha256`、WAL 持续增长和备份服务
-日志。`backup-data` 必须再复制到独立介质或远端备份库；单个 Docker 卷
-不是灾备。
+每天检查最新基线目录、`backup_manifest`、`pg_verifybackup`、WAL 持续增长和备份
+服务日志。锁目录只在超过配置的陈旧阈值后自动接管，仍活跃的并发任务会
+以退出码 75 拒绝。按用户决定，异地备份不属于本期要求；当前方案只提供
+本地恢复链，不得把单个 Docker 卷称为异地灾备。
 
 ## 恢复
 
-恢复必须在隔离主机演练，目标 PostgreSQL 主版本保持 16：
+季度恢复演练首选：
+
+```sh
+mkdir -p /var/tmp/dcm-restore-source
+docker cp dcm-prod-backup-1:/backups/. /var/tmp/dcm-restore-source
+BACKUP_PATH=/var/tmp/dcm-restore-source make restore-drill
+```
+
+容器名应以实际 `docker compose ps` 结果为准。先把 `backup-data` 的只读
+副本导出到独立临时目录，再显式传入该目录。
+脚本只读挂载本地备份副本，在无网络临时容器和临时卷中校验
+`pg_verifybackup`、回放 WAL，并检查表、迁移账本、最新测点和活动告警；
+报告写入 `artifacts/restore-drills/`，目标 RTO 小于 2 小时。脚本不会修改
+生产卷。人工冷备恢复仍必须在隔离主机进行，目标 PostgreSQL 主版本保持
+16：
 
 1. 停止 `api`、`collector`、`worker` 和 `backup`，保全现有数据卷。
 2. 创建全新的空 PGDATA，复制选定且已通过 `pg_verifybackup` 的基线内容。
@@ -99,6 +153,14 @@ docker compose --env-file /etc/dcm/dcm.prod.env \
 
 不得把旧 Redis Stream 当作数据库恢复依据。恢复演练至少每季度进行一次，
 并记录恢复点、RPO、RTO 与校验结果。
+
+## 日志与留存
+
+所有生产服务使用 Docker `local` 日志驱动，单文件上限 20 MiB、保留 30
+个轮转文件，避免单容器日志耗尽磁盘。每天检查宿主磁盘使用率、最旧可查
+日志时间和自监控告警；现场按实际日志速率配置独立日志采集 / 归档，保证
+PRD 要求的 30 天可检索留存。轮转文件数不是“必然 30 天”，上线容量验收
+必须以最旧时间戳实测，不得只看配置数字。
 
 ## 常见故障
 
@@ -115,6 +177,12 @@ docker compose --env-file /etc/dcm/dcm.prod.env \
 - **WAL 不增长或备份失败**：检查 `/backups` 所有权、卷空间、
   `archive_command`、`backup` 日志和 `pg_verifybackup` 结果；校验失败的
   基线不可用于恢复。
+- **worker 重启循环**：生产渠道配置不完整或 `SECRET_KEY` 不匹配时会
+  fail-fast；先在系统设置页补齐只写凭据，再重启 worker。不得把密钥写入
+  日志或通过 API 读回验证。
+- **审计来源 IP 异常**：仅 `API_TRUSTED_PROXIES` 中的固定 Nginx 地址可
+  提供转发链；不要信任用户可直连的代理网段，也不要为了取
+  `X-Forwarded-For` 放宽为整个 Docker 子网。
 - **磁盘空间不足**：优先检查时序保留策略、导出文件、基线和 WAL；
   不得直接删除 PGDATA 或当前恢复链所需 WAL。
 
@@ -122,7 +190,7 @@ docker compose --env-file /etc/dcm/dcm.prod.env \
 
 以下项目不属于无人值守开发完成证明，全部通过后才能正式上线：
 
-- A9：现场断网期间 10 分钟以上、恢复后的完整补数验收；
+- A9：停用 EMS 客户端日常使用一周，确认运维没有必须回 EMS 操作的场景；
 - A13-soak：500 台设备、10000 测点连续运行至少 24 小时；
 - 企业真实内部 CA 证书、终端信任链和正式域名验收；
 - 真实共济 EMS 的 M0 差异核实、双向网络/防火墙与 A1/A5/A6/A9 真机复跑；

@@ -1,19 +1,19 @@
 #!/bin/sh
 set -eu
 
-ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+ROOT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 PROJECT_NAME=${E2E_PROJECT_NAME:-dcm-e2e}
 
 export COMPOSE_PROJECT_NAME="$PROJECT_NAME"
-export DB_PORT=${E2E_DB_PORT:-35432}
-export REDIS_PORT=${E2E_REDIS_PORT:-36379}
-export MOCK_EMS_PORT=${E2E_MOCK_PORT:-39000}
-export API_PORT=${E2E_API_PORT:-38000}
-export COLLECTOR_RECV_PORT=${E2E_COLLECTOR_PORT:-38800}
-export FRONTEND_PORT=${E2E_FRONTEND_PORT:-35173}
-export MOCK_DEVICES=${E2E_MOCK_DEVICES:-16}
-export MOCK_POINTS=${E2E_MOCK_POINTS:-100}
-export MOCK_PUSH_INTERVAL_S=${E2E_MOCK_PUSH_INTERVAL_S:-1}
+export DB_PORT="${E2E_DB_PORT:-35432}"
+export REDIS_PORT="${E2E_REDIS_PORT:-36379}"
+export MOCK_EMS_PORT="${E2E_MOCK_PORT:-39000}"
+export API_PORT="${E2E_API_PORT:-38000}"
+export COLLECTOR_RECV_PORT="${E2E_COLLECTOR_PORT:-38800}"
+export FRONTEND_PORT="${E2E_FRONTEND_PORT:-35173}"
+export MOCK_DEVICES="${E2E_MOCK_DEVICES:-16}"
+export MOCK_POINTS="${E2E_MOCK_POINTS:-100}"
+export MOCK_PUSH_INTERVAL_S="${E2E_MOCK_PUSH_INTERVAL_S:-1}"
 export E2E_API_URL="http://127.0.0.1:${API_PORT}"
 export E2E_MOCK_URL="http://127.0.0.1:${MOCK_EMS_PORT}"
 export E2E_FRONTEND_URL="http://127.0.0.1:${FRONTEND_PORT}"
@@ -73,7 +73,12 @@ if [ "${E2E_SKIP_ACCEPTANCE:-0}" != "1" ]; then
 fi
 
 if [ "${E2E_SKIP_BROWSER_INSTALL:-0}" != "1" ]; then
-  npm exec --prefix "${ROOT_DIR}/frontend" -- playwright install chromium
+  npm exec --prefix "${ROOT_DIR}/frontend" -- \
+    playwright install chromium webkit
+  if [ "${E2E_EDGE_CHANNEL:-0}" = "1" ]; then
+    npm exec --prefix "${ROOT_DIR}/frontend" -- \
+      playwright install msedge
+  fi
 fi
 if [ "${E2E_UPDATE_SNAPSHOTS:-0}" = "1" ]; then
   npm run --prefix "${ROOT_DIR}/frontend" test:e2e -- --update-snapshots

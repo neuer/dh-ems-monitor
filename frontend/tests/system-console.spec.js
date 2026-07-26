@@ -99,6 +99,22 @@ const settingsPayload = {
     allowed_cidrs: ["10.0.0.0/8"],
     allowed_ports: [80, 443],
   },
+  wecom: {
+    mode: "group_robot",
+    webhook_configured: true,
+  },
+  smtp: {
+    host: "smtp.internal",
+    port: 465,
+    user: "dcm",
+    password_configured: true,
+    from: "dcm@example.com",
+  },
+  sms: {
+    base_url: "http://sms.internal:8080/send",
+    app_key: "dcm",
+    app_secret_configured: true,
+  },
 };
 
 const jobs = {
@@ -195,6 +211,7 @@ describe("system console transport", () => {
     const updated = await updateSystemSettings({
       ems: { username: "operator", password: "new-secret" },
       debounce: { window_min: 8 },
+      smtp: { password: "mail-secret" },
     });
     const audits = await fetchAuditLogs({
       username: "tong",
@@ -209,6 +226,7 @@ describe("system console transport", () => {
     expect(put).toHaveBeenCalledWith("/settings", {
       ems: { username: "operator", password: "new-secret" },
       debounce: { window_min: 8 },
+      smtp: { password: "mail-secret" },
     });
     expect(get).toHaveBeenCalledWith("/audit", {
       params: {
@@ -224,6 +242,11 @@ describe("system console transport", () => {
     expect(() =>
       updateSystemSettings({
         ems: { password_enc: "ciphertext" },
+      }),
+    ).toThrow(/settings/i);
+    expect(() =>
+      updateSystemSettings({
+        sms: { app_secret_enc: "ciphertext" },
       }),
     ).toThrow(/settings/i);
   });
@@ -313,6 +336,9 @@ describe("system status, settings, and audit views", () => {
     const password = wrapper.get("input[name='ems-password']");
     expect(password.attributes("type")).toBe("password");
     expect(password.element.value).toBe("");
+    expect(wrapper.get("input[name='wecom-webhook-url']").element.value).toBe("");
+    expect(wrapper.get("input[name='smtp-password']").element.value).toBe("");
+    expect(wrapper.get("input[name='sms-app-secret']").element.value).toBe("");
     expect(wrapper.text()).toContain("已配置");
     expect(wrapper.text()).toContain("一期只读");
     expect(wrapper.text()).toContain("15 秒 · 连续 2 次失败");
@@ -321,6 +347,9 @@ describe("system status, settings, and audit views", () => {
     await flushPromises();
     expect(save).toHaveBeenCalledOnce();
     expect(save.mock.calls[0][0].ems).not.toHaveProperty("password");
+    expect(save.mock.calls[0][0].smtp).not.toHaveProperty("password");
+    expect(save.mock.calls[0][0].sms).not.toHaveProperty("app_secret");
+    expect(save.mock.calls[0][0]).not.toHaveProperty("wecom");
   });
 
   it("renders server-filtered audit rows without revealing secrets", async () => {

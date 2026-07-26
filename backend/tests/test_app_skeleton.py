@@ -69,6 +69,49 @@ def test_settings_read_environment_and_mask_secrets(monkeypatch: pytest.MonkeyPa
     assert "invalid-db-password" not in error_text
 
 
+def test_settings_load_production_secrets_from_files(tmp_path: Path) -> None:
+    config = importlib.import_module("app.core.config")
+    values = {
+        "database_url": (
+            "postgresql+asyncpg://tester:testpass@database:5432/testdb"
+        ),
+        "redis_url": "redis://:redis-password@cache:6379/3",
+        "secret_key": "test-fernet-key",
+        "jwt_secret": "test-jwt-secret-with-enough-entropy",
+        "ad_bind_password": "directory-secret",
+    }
+    paths: dict[str, Path] = {}
+    for name, value in values.items():
+        path = tmp_path / name
+        path.write_text(f"{value}\n", encoding="utf-8")
+        paths[f"{name}_file"] = path
+
+    settings = config.Settings(
+        **paths,
+        _env_file=None,
+    )
+
+    assert settings.database_url.get_secret_value() == values["database_url"]
+    assert settings.redis_url.get_secret_value() == values["redis_url"]
+    assert settings.secret_key.get_secret_value() == values["secret_key"]
+    assert settings.jwt_secret.get_secret_value() == values["jwt_secret"]
+    assert (
+        settings.ad_bind_password.get_secret_value()
+        == values["ad_bind_password"]
+    )
+    assert "directory-secret" not in repr(settings)
+
+    with pytest.raises(ValidationError):
+        config.Settings(
+            database_url=values["database_url"],
+            database_url_file=paths["database_url_file"],
+            redis_url_file=paths["redis_url_file"],
+            secret_key_file=paths["secret_key_file"],
+            jwt_secret_file=paths["jwt_secret_file"],
+            _env_file=None,
+        )
+
+
 @pytest.mark.asyncio
 async def test_application_factory_exposes_public_health_probe() -> None:
     application = importlib.import_module("app.api.application")

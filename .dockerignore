@@ -9,5 +9,7 @@ tmp
 backend/.venv
 frontend/node_modules
 frontend/dist
+frontend/e2e
+frontend/tests
 frontend/test-results
 frontend/playwright-report

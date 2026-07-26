@@ -58,11 +58,34 @@ class T605E2EDeliveryContract(unittest.TestCase):
         suite = (
             ROOT / "frontend/e2e/a14.spec.mjs"
         ).read_text(encoding="utf-8")
-        for viewport in ("393", "852", "430", "932", "1920", "1080"):
+        for viewport in (
+            "393",
+            "852",
+            "430",
+            "932",
+            "1366",
+            "768",
+            "1920",
+            "1080",
+        ):
             self.assertIn(viewport, config + suite)
+        self.assertIn('browserName: "webkit"', config)
+        self.assertIn('channel: "msedge"', config)
         self.assertIn("toHaveScreenshot", suite)
         self.assertIn("FORBIDDEN_EMS_WRITES", suite)
         self.assertIn("rejectEmsWrites", suite)
+        for project, screenshot in (
+            ("desktop-1366x768", "overview.png"),
+            ("mobile-webkit-393x852", "overview.png"),
+        ):
+            self.assertTrue(
+                (
+                    ROOT
+                    / "frontend/e2e/__screenshots__"
+                    / project
+                    / screenshot
+                ).is_file()
+            )
 
     def test_capacity_smoke_and_manual_soak_are_separate(self) -> None:
         smoke = (ROOT / "tests/perf/smoke.sh").read_text(encoding="utf-8")

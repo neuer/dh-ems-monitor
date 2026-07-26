@@ -1,4 +1,4 @@
-FROM node:20-alpine AS frontend-build
+FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS frontend-build
 
 WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json ./
@@ -12,7 +12,7 @@ RUN mkdir -p /font-licenses \
     && cp node_modules/@fontsource/jetbrains-mono/LICENSE /font-licenses/JetBrains-Mono-OFL.txt \
     && cp node_modules/@fontsource/noto-sans-sc/LICENSE /font-licenses/Noto-Sans-SC-OFL.txt
 
-FROM nginx:1.27-alpine
+FROM nginx:1.30.4-alpine@sha256:97d490c12ba55b4946b01546d1c3ed324e8d41ab1c9fcb2a616aa470620e5b46
 
 COPY deploy/nginx/nginx.conf /etc/nginx/nginx.conf
 COPY --from=frontend-build /build/frontend/dist /usr/share/nginx/html

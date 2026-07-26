@@ -16,7 +16,9 @@ class DevelopmentComposeTests(unittest.TestCase):
         self.assertIn("FROM python:3.12-slim", dockerfile)
         self.assertIn("COPY requirements.lock", dockerfile)
         self.assertIn("-r requirements.lock", dockerfile)
-        self.assertIn("COPY app", dockerfile)
+        self.assertIn("COPY --chown=10001:10001 app", dockerfile)
+        self.assertIn("USER 10001:10001", dockerfile)
+        self.assertIn("@sha256:", dockerfile)
 
     def test_mock_image_uses_the_pinned_runtime_and_port(self) -> None:
         dockerfile_path = ROOT / "mock-ems/Dockerfile"

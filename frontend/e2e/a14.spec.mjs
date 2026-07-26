@@ -119,6 +119,11 @@ test("@desktop desktop handoff routes keep the dense shell and visual baseline",
   for (const [name, path] of routes) {
     await navigateStable(page, path);
     await expect(page.locator(".desktop-shell")).toBeVisible();
+    if (name === "alarms") {
+      await expect(page.locator(".alarm-row").first()).toBeVisible({
+        timeout: 30_000,
+      });
+    }
     await assertNoOverflow(page);
     await expect(page).toHaveScreenshot(`${name}.png`, {
       fullPage: false,
@@ -149,6 +154,11 @@ test("@mobile both prototype viewports cover six screens and gestures", async ({
   for (const [name, path] of routes) {
     await navigateStable(page, path);
     await expect(page.locator(".mobile-shell")).toBeVisible();
+    if (name === "alarms") {
+      await expect(page.locator(".alarm-row").first()).toBeVisible({
+        timeout: 30_000,
+      });
+    }
     await assertNoOverflow(page);
     await expect(page).toHaveScreenshot(`${name}.png`, {
       fullPage: false,

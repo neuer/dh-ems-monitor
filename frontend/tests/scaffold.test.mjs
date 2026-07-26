@@ -50,6 +50,12 @@ test("route views are split away from the initial application bundle", () => {
   assert.doesNotMatch(router, /^import .*FoundationView/m);
 });
 
+test("the lazy ECharts budget remains explicit and bounded", () => {
+  const config = readFileSync(join(frontendRoot, "vite.config.js"), "utf8");
+  assert.match(config, /chunkSizeWarningLimit:\s*550/);
+  assert.doesNotMatch(config, /chunkSizeWarningLimit:\s*(?:[6-9]\d\d|\d{4,})/);
+});
+
 test("prototype color, type, radius, shadow, and shell tokens are preserved", () => {
   const tokens = source("styles/tokens.css");
   const expectedTokens = [

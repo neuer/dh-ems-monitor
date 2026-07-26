@@ -30,6 +30,9 @@ const SETTING_KEYS = [
   "reconcile",
   "voice",
   "webhook",
+  "wecom",
+  "smtp",
+  "sms",
 ];
 const PATCH_FIELDS = {
   ems: new Set([
@@ -61,6 +64,9 @@ const PATCH_FIELDS = {
   reconcile: new Set(["daily_at"]),
   voice: new Set(["provider", "fallback"]),
   webhook: new Set(["allowed_cidrs", "allowed_ports"]),
+  wecom: new Set(["mode", "webhook_url"]),
+  smtp: new Set(["host", "port", "user", "password", "from"]),
+  sms: new Set(["base_url", "app_key", "app_secret"]),
 };
 
 
@@ -483,6 +489,29 @@ export function normalizeSystemSettings(payload) {
   }
   payload.webhook.allowed_ports.forEach((port) =>
     integer(port, "allowed port", 1, 65_535));
+  settingObject(payload.wecom, ["mode", "webhook_configured"], "wecom");
+  if (payload.wecom.mode !== "group_robot") {
+    throw new TypeError("invalid system settings");
+  }
+  bool(payload.wecom.webhook_configured, "wecom webhook configured");
+  settingObject(
+    payload.smtp,
+    ["host", "port", "user", "password_configured", "from"],
+    "smtp",
+  );
+  string(payload.smtp.host, "SMTP host", 0, 253);
+  integer(payload.smtp.port, "SMTP port", 1, 65_535);
+  string(payload.smtp.user, "SMTP user", 0, 256);
+  bool(payload.smtp.password_configured, "SMTP password configured");
+  string(payload.smtp.from, "SMTP from", 0, 320);
+  settingObject(
+    payload.sms,
+    ["base_url", "app_key", "app_secret_configured"],
+    "sms",
+  );
+  string(payload.sms.base_url, "SMS URL", 0, 2_048);
+  string(payload.sms.app_key, "SMS app key", 0, 256);
+  bool(payload.sms.app_secret_configured, "SMS secret configured");
   return structuredClone(payload);
 }
 

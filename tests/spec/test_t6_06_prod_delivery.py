@@ -22,13 +22,22 @@ class T606ProductionDeliveryContract(unittest.TestCase):
             "worker",
             "nginx",
             "backup",
+            "migrate",
         ):
             self.assertRegex(source, rf"(?m)^  {service}:$")
         self.assertNotIn("mock-ems", source)
         self.assertNotIn("vite", source.lower())
         self.assertIn("internal: true", source)
         self.assertIn("archive_mode=on", source)
-        self.assertIn("nginx:1.27-alpine", source)
+        self.assertIn("nginx:1.30.4-alpine", source)
+        self.assertIn("read_only: true", source)
+        self.assertIn("cap_drop: [ALL]", source)
+        self.assertIn("no-new-privileges:true", source)
+        self.assertIn("restart: always", source)
+        self.assertIn("driver: local", source)
+        self.assertIn("DATABASE_URL_FILE: /run/secrets/database_url", source)
+        self.assertIn("OUTBOUND_CA_BUNDLE_PATH", source)
+        self.assertIn("API_TRUSTED_PROXIES", source)
         self.assertNotRegex(source, r"(?m)^\s+DB_PORT:")
         self.assertNotRegex(source, r"(?m)^\s+REDIS_PORT:")
 
@@ -37,7 +46,7 @@ class T606ProductionDeliveryContract(unittest.TestCase):
             ROOT / "deploy/nginx/nginx.conf"
         ).read_text(encoding="utf-8")
         for contract in (
-            "listen 443 ssl",
+            "listen 8443 ssl",
             "ssl_protocols TLSv1.2 TLSv1.3",
             "Content-Security-Policy",
             "font-src 'self'",
@@ -49,7 +58,8 @@ class T606ProductionDeliveryContract(unittest.TestCase):
             ROOT / "deploy/nginx/Dockerfile"
         ).read_text(encoding="utf-8")
         self.assertIn("FROM node:20-alpine", dockerfile)
-        self.assertIn("FROM nginx:1.27-alpine", dockerfile)
+        self.assertIn("FROM nginx:1.30.4-alpine", dockerfile)
+        self.assertIn("@sha256:", dockerfile)
         self.assertIn("npm ci", dockerfile)
         self.assertIn("npm run build", dockerfile)
 
@@ -71,19 +81,19 @@ class T606ProductionDeliveryContract(unittest.TestCase):
             ROOT / "frontend/src/styles/fonts.css"
         ).read_text(encoding="utf-8")
         for family in (
-            "barlow/400.css",
-            "barlow/500.css",
-            "barlow/600.css",
-            "barlow/700.css",
-            "barlow-semi-condensed/500.css",
-            "barlow-semi-condensed/600.css",
-            "barlow-semi-condensed/700.css",
-            "jetbrains-mono/400.css",
-            "jetbrains-mono/500.css",
-            "jetbrains-mono/600.css",
-            "noto-sans-sc/400.css",
-            "noto-sans-sc/500.css",
-            "noto-sans-sc/700.css",
+            "barlow-latin-400-normal.woff2",
+            "barlow-latin-500-normal.woff2",
+            "barlow-latin-600-normal.woff2",
+            "barlow-latin-700-normal.woff2",
+            "barlow-semi-condensed-latin-500-normal.woff2",
+            "barlow-semi-condensed-latin-600-normal.woff2",
+            "barlow-semi-condensed-latin-700-normal.woff2",
+            "jetbrains-mono-latin-400-normal.woff2",
+            "jetbrains-mono-latin-500-normal.woff2",
+            "jetbrains-mono-latin-600-normal.woff2",
+            "noto-sans-sc-chinese-simplified-400-normal.woff2",
+            "noto-sans-sc-chinese-simplified-500-normal.woff2",
+            "noto-sans-sc-chinese-simplified-700-normal.woff2",
         ):
             self.assertIn(family, fonts)
 
@@ -102,6 +112,7 @@ class T606ProductionDeliveryContract(unittest.TestCase):
             "backup_manifest",
             "BACKUP_RETENTION_DAYS",
             "WAL_RETENTION_DAYS",
+            "20??????T??????Z",
         ):
             self.assertIn(contract, basebackup)
         self.assertIn("86400", scheduler)
@@ -111,6 +122,12 @@ class T606ProductionDeliveryContract(unittest.TestCase):
         self.assertTrue(
             os.access(ROOT / "deploy/backup/scheduler.sh", os.X_OK)
         )
+        migration = (
+            ROOT / "deploy/migrations/apply.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("schema_migrations", migration)
+        self.assertIn("sha256sum", migration)
+        self.assertIn("pg_advisory_xact_lock", migration)
 
     def test_ops_and_isolation_verifier_close_delivery_boundary(self) -> None:
         ops = (ROOT / "docs/OPS.md").read_text(encoding="utf-8")
@@ -143,6 +160,18 @@ class T606ProductionDeliveryContract(unittest.TestCase):
         )
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         self.assertRegex(makefile, r"(?m)^prod-verify:")
+        self.assertRegex(makefile, r"(?m)^security-scan:")
+        self.assertRegex(makefile, r"(?m)^restore-drill:")
+        self.assertRegex(makefile, r"(?m)^release-ci:")
+        self.assertTrue((ROOT / ".github/workflows/ci.yml").is_file())
+        self.assertTrue((ROOT / "tests/prod/security-scan.sh").is_file())
+        restore = ROOT / "tests/prod/restore-drill.sh"
+        self.assertTrue(restore.is_file())
+        restore_source = restore.read_text(encoding="utf-8")
+        self.assertIn("pg_verifybackup", restore_source)
+        self.assertIn("--network none", restore_source)
+        self.assertIn("schema_migrations", restore_source)
+        self.assertIn("MIGRATION_MIN_COUNT", restore_source)
 
 
 if __name__ == "__main__":

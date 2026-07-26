@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+ROOT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 PROJECT_NAME=${PROD_VERIFY_PROJECT_NAME:-dcm-prod-verify}
 mkdir -p "$ROOT_DIR/tmp"
 VERIFY_DIR=$(mktemp -d "$ROOT_DIR/tmp/prod-verify.XXXXXX")
@@ -31,8 +31,8 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-mkdir -p "$VERIFY_DIR/tls"
-chmod 700 "$VERIFY_DIR" "$VERIFY_DIR/tls"
+mkdir -p "$VERIFY_DIR/tls" "$VERIFY_DIR/secrets"
+chmod 700 "$VERIFY_DIR" "$VERIFY_DIR/tls" "$VERIFY_DIR/secrets"
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
   -subj "/CN=DCM Prod Verify Root" \
@@ -58,6 +58,18 @@ fernet_key=$(
   "$ROOT_DIR/.venv/bin/python" -c \
     'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
 )
+ad_password=$(openssl rand -hex 24)
+
+printf '%s\n' "$db_password" > "$VERIFY_DIR/secrets/postgres_password"
+printf '%s\n' "$redis_password" > "$VERIFY_DIR/secrets/redis_password"
+printf 'postgresql+asyncpg://dcm:%s@timescaledb:5432/dcm\n' \
+  "$db_password" > "$VERIFY_DIR/secrets/database_url"
+printf 'redis://:%s@redis:6379/0\n' \
+  "$redis_password" > "$VERIFY_DIR/secrets/redis_url"
+printf '%s\n' "$fernet_key" > "$VERIFY_DIR/secrets/secret_key"
+printf '%s\n' "$jwt_secret" > "$VERIFY_DIR/secrets/jwt_secret"
+printf '%s\n' "$ad_password" > "$VERIFY_DIR/secrets/ad_bind_password"
+chmod 600 "$VERIFY_DIR"/secrets/*
 
 {
   printf 'COMPOSE_PROJECT_NAME=%s\n' "$PROJECT_NAME"
@@ -66,21 +78,27 @@ fernet_key=$(
   printf 'COLLECTOR_RECV_PORT=%s\n' "$COLLECTOR_PORT"
   printf 'POSTGRES_DB=dcm\n'
   printf 'POSTGRES_USER=dcm\n'
-  printf 'POSTGRES_PASSWORD=%s\n' "$db_password"
-  printf 'REDIS_PASSWORD=%s\n' "$redis_password"
-  printf 'DATABASE_URL=postgresql+asyncpg://dcm:%s@timescaledb:5432/dcm\n' "$db_password"
-  printf 'REDIS_URL=redis://:%s@redis:6379/0\n' "$redis_password"
-  printf 'SECRET_KEY=%s\n' "$fernet_key"
-  printf 'JWT_SECRET=%s\n' "$jwt_secret"
+  printf 'POSTGRES_PASSWORD_SECRET_FILE=%s\n' "$VERIFY_DIR/secrets/postgres_password"
+  printf 'REDIS_PASSWORD_SECRET_FILE=%s\n' "$VERIFY_DIR/secrets/redis_password"
+  printf 'DATABASE_URL_SECRET_FILE=%s\n' "$VERIFY_DIR/secrets/database_url"
+  printf 'REDIS_URL_SECRET_FILE=%s\n' "$VERIFY_DIR/secrets/redis_url"
+  printf 'SECRET_KEY_SECRET_FILE=%s\n' "$VERIFY_DIR/secrets/secret_key"
+  printf 'JWT_SECRET_SECRET_FILE=%s\n' "$VERIFY_DIR/secrets/jwt_secret"
   printf 'AD_URL=ldaps://dc01.xtc.com\n'
   printf 'AD_BASE_DN=DC=xtc,DC=com\n'
   printf 'AD_BIND_USER=CN=svc-dcm,OU=Service,DC=xtc,DC=com\n'
-  printf 'AD_BIND_PASSWORD=%s\n' "$(openssl rand -hex 24)"
+  printf 'AD_BIND_PASSWORD_SECRET_FILE=%s\n' "$VERIFY_DIR/secrets/ad_bind_password"
   printf 'TLS_CERT_PATH=%s\n' "$VERIFY_DIR/tls/server.crt"
   printf 'TLS_KEY_PATH=%s\n' "$VERIFY_DIR/tls/server.key"
+  printf 'OUTBOUND_CA_BUNDLE_PATH=%s\n' "$VERIFY_DIR/tls/ca.crt"
+  printf 'DCM_EDGE_SUBNET=172.31.251.0/24\n'
+  printf 'DCM_NGINX_EDGE_IP=172.31.251.10\n'
+  printf 'DCM_API_EDGE_IP=172.31.251.11\n'
+  printf 'API_TRUSTED_PROXIES=172.31.251.10/32\n'
   printf 'BACKUP_INTERVAL_SECONDS=86400\n'
   printf 'BACKUP_RETENTION_DAYS=7\n'
   printf 'WAL_RETENTION_DAYS=14\n'
+  printf 'BACKUP_LOCK_STALE_SECONDS=60\n'
 } > "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 
@@ -117,7 +135,7 @@ fi
 
 nginx_id=$(compose ps -q nginx)
 collector_id=$(compose ps -q collector)
-test -n "$(docker port "$nginx_id" 443/tcp)"
+test -n "$(docker port "$nginx_id" 8443/tcp)"
 test -n "$(docker port "$collector_id" 8800/tcp)"
 for service in timescaledb redis api; do
   container_id=$(compose ps -q "$service")
@@ -137,9 +155,24 @@ compose exec -T timescaledb \
   -c "SELECT pg_switch_wal();" >/dev/null
 compose exec -T backup sh -ec \
   'while [ -d /backups/.basebackup.lock ]; do sleep 1; done'
+compose exec -T backup sh -ec \
+  'mkdir /backups/.basebackup.lock; printf "1\n" > /backups/.basebackup.lock/started_at; printf "stale\n" > /backups/.basebackup.lock/owner'
 compose run --rm --no-deps \
   --entrypoint /opt/dcm/backup/basebackup.sh backup
+# shellcheck disable=SC2016 # 在 backup 容器内展开，不在宿主展开。
 compose exec -T backup sh -ec \
   'test "$(find /backups/base -mindepth 1 -maxdepth 1 -type d | wc -l)" -ge 1; test "$(find /backups/wal -type f | wc -l)" -ge 1'
 
-echo "production compose, TLS, isolation, fonts and backup verified"
+if [ "${PROD_VERIFY_RESTORE_DRILL:-1}" = "1" ]; then
+  backup_id=$(compose ps -q backup)
+  docker cp "$backup_id:/backups" "$VERIFY_DIR/restore-source"
+  restore_source="$VERIFY_DIR/restore-source"
+  if [ -d "$restore_source/backups/base" ]; then
+    restore_source="$restore_source/backups"
+  fi
+  BACKUP_PATH="$restore_source" \
+  RESTORE_REPORT_DIR="$VERIFY_DIR/restore-reports" \
+    "$ROOT_DIR/tests/prod/restore-drill.sh"
+fi
+
+echo "production compose, TLS, isolation, fonts, migration, backup and restore verified"

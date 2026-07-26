@@ -71,6 +71,9 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass
 NOTIFY_MODE=fake       # dev 渠道不外发（DEV-SPEC §6）；生产 real
 ENV=dev                # dev 时首启自动种子 EMS 连接参数指向 mock（DEV-SPEC §3）
 TZ_DISPLAY=Asia/Shanghai
+API_TRUSTED_PROXIES=   # 仅生产固定 Nginx 地址；dev 直连保持空
+# 生产敏感值改用 DATABASE_URL_FILE / REDIS_URL_FILE / SECRET_KEY_FILE /
+# JWT_SECRET_FILE / AD_BIND_PASSWORD_FILE 指向 Compose secret
 # EMS 连接参数不进环境变量，走 app_settings（界面可改，密文落库）
 ```
 

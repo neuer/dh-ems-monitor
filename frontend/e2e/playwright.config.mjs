@@ -2,6 +2,19 @@ import { defineConfig } from "@playwright/test";
 
 const baseURL =
   process.env.E2E_FRONTEND_URL || "http://127.0.0.1:35173";
+const optionalEdgeProject = process.env.E2E_EDGE_CHANNEL === "1"
+  ? [
+      {
+        name: "desktop-edge-1440x900",
+        grep: /@desktop/,
+        use: {
+          browserName: "chromium",
+          channel: "msedge",
+          viewport: { width: 1440, height: 900 },
+        },
+      },
+    ]
+  : [];
 
 export default defineConfig({
   testDir: ".",
@@ -22,7 +35,6 @@ export default defineConfig({
   },
   use: {
     baseURL,
-    browserName: "chromium",
     colorScheme: "light",
     locale: "zh-CN",
     timezoneId: "Asia/Shanghai",
@@ -32,12 +44,24 @@ export default defineConfig({
     {
       name: "desktop-1440x900",
       grep: /@desktop/,
-      use: { viewport: { width: 1440, height: 900 } },
+      use: {
+        browserName: "chromium",
+        viewport: { width: 1440, height: 900 },
+      },
+    },
+    {
+      name: "desktop-1366x768",
+      grep: /@desktop/,
+      use: {
+        browserName: "chromium",
+        viewport: { width: 1366, height: 768 },
+      },
     },
     {
       name: "mobile-393x852",
       grep: /@mobile/,
       use: {
+        browserName: "chromium",
         viewport: { width: 393, height: 852 },
         hasTouch: true,
         isMobile: true,
@@ -47,7 +71,18 @@ export default defineConfig({
       name: "mobile-430x932",
       grep: /@mobile/,
       use: {
+        browserName: "chromium",
         viewport: { width: 430, height: 932 },
+        hasTouch: true,
+        isMobile: true,
+      },
+    },
+    {
+      name: "mobile-webkit-393x852",
+      grep: /@mobile/,
+      use: {
+        browserName: "webkit",
+        viewport: { width: 393, height: 852 },
         hasTouch: true,
         isMobile: true,
       },
@@ -55,12 +90,19 @@ export default defineConfig({
     {
       name: "bigscreen-1920x1080",
       grep: /@bigscreen/,
-      use: { viewport: { width: 1920, height: 1080 } },
+      use: {
+        browserName: "chromium",
+        viewport: { width: 1920, height: 1080 },
+      },
     },
     {
       name: "bigscreen-1280x720",
       grep: /@bigscreen/,
-      use: { viewport: { width: 1280, height: 720 } },
+      use: {
+        browserName: "chromium",
+        viewport: { width: 1280, height: 720 },
+      },
     },
+    ...optionalEdgeProject,
   ],
 });

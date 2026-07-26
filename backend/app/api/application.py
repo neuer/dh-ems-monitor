@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -615,6 +616,48 @@ class WebhookSettingsPatch(BaseModel):
     )
 
 
+class WecomSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["group_robot"] | None = None
+    webhook_url: SecretStr | None = Field(
+        default=None,
+        min_length=1,
+        max_length=2_048,
+    )
+
+
+class SmtpSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    host: str | None = Field(default=None, min_length=1, max_length=253)
+    port: int | None = Field(default=None, ge=1, le=65_535)
+    user: str | None = Field(default=None, min_length=1, max_length=256)
+    password: SecretStr | None = Field(
+        default=None,
+        min_length=1,
+        max_length=4_096,
+    )
+    from_address: str | None = Field(
+        default=None,
+        alias="from",
+        min_length=3,
+        max_length=320,
+    )
+
+
+class SmsSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str | None = Field(default=None, min_length=1, max_length=2_048)
+    app_key: str | None = Field(default=None, min_length=1, max_length=256)
+    app_secret: SecretStr | None = Field(
+        default=None,
+        min_length=1,
+        max_length=4_096,
+    )
+
+
 class SystemSettingsPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -629,10 +672,13 @@ class SystemSettingsPatch(BaseModel):
     reconcile: ReconcileSettingsPatch | None = None
     voice: VoiceSettingsPatch | None = None
     webhook: WebhookSettingsPatch | None = None
+    wecom: WecomSettingsPatch | None = None
+    smtp: SmtpSettingsPatch | None = None
+    sms: SmsSettingsPatch | None = None
 
     @model_validator(mode="after")
     def require_patch(self) -> SystemSettingsPatch:
-        selected = self.model_dump(exclude_unset=True)
+        selected = self.model_dump(exclude_unset=True, by_alias=True)
         if not selected or any(not value for value in selected.values()):
             raise ValueError("settings patch must not be empty")
         return self
@@ -1092,6 +1138,9 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
+    app.state.api_trusted_proxy_networks = _proxy_networks(
+        resolved_settings.api_trusted_proxies
+    )
     app.state.database = resolved_database
     app.state.sync_dispatcher = resolved_dispatcher
     app.state.backfill_dispatcher = resolved_backfill_dispatcher
@@ -1884,7 +1933,10 @@ def create_app(
     ) -> dict[str, Any]:
         return await _system_response(
             app.state.system_service.update_settings(
-                patch=payload.model_dump(exclude_unset=True),
+                patch=payload.model_dump(
+                    exclude_unset=True,
+                    by_alias=True,
+                ),
                 username=principal.username,
                 client_ip=_client_ip(request),
             ),
@@ -1990,7 +2042,60 @@ def _user_payload(
 
 def _client_ip(request: Request) -> str:
     client = request.client
-    return "" if client is None else client.host
+    if client is None:
+        return ""
+    try:
+        peer = ipaddress.ip_address(client.host)
+    except ValueError:
+        return ""
+    trusted = getattr(
+        request.app.state,
+        "api_trusted_proxy_networks",
+        (),
+    )
+    if not _address_is_trusted(peer, trusted):
+        return str(peer)
+    forwarded = request.headers.get("x-forwarded-for")
+    if not forwarded:
+        return str(peer)
+    try:
+        chain = [
+            ipaddress.ip_address(item.strip())
+            for item in forwarded.split(",")
+            if item.strip()
+        ]
+    except ValueError:
+        return str(peer)
+    if not chain or len(chain) > 32:
+        return str(peer)
+    for address in reversed(chain):
+        if not _address_is_trusted(address, trusted):
+            return str(address)
+    return str(peer)
+
+
+def _proxy_networks(
+    raw: str,
+) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    if not raw:
+        return ()
+    return tuple(
+        ipaddress.ip_network(item, strict=False)
+        for item in raw.split(",")
+    )
+
+
+def _address_is_trusted(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    networks: tuple[
+        ipaddress.IPv4Network | ipaddress.IPv6Network,
+        ...,
+    ],
+) -> bool:
+    return any(
+        address.version == network.version and address in network
+        for network in networks
+    )
 
 
 async def _asset_response(operation: Awaitable[Any]) -> Any:

@@ -2,41 +2,64 @@
 # 用法见 docs/OPS.md；本文件不读取开发环境文件，也不包含模拟服务或开发服务器。
 name: ${COMPOSE_PROJECT_NAME:-dcm-prod}
 
+x-json-logging: &json-logging
+  driver: local
+  options:
+    max-size: "20m"
+    max-file: "30"
+
 x-backend-environment: &backend-environment
   ENV: prod
-  DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
-  REDIS_URL: ${REDIS_URL:?REDIS_URL is required}
-  SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
-  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+  DATABASE_URL_FILE: /run/secrets/database_url
+  REDIS_URL_FILE: /run/secrets/redis_url
+  SECRET_KEY_FILE: /run/secrets/secret_key
+  JWT_SECRET_FILE: /run/secrets/jwt_secret
   JWT_EXPIRE_HOURS: "8"
   MOCK_AD: "0"
   MOCK_AD_USERS: ""
   AD_URL: ${AD_URL:?AD_URL is required}
   AD_BASE_DN: ${AD_BASE_DN:?AD_BASE_DN is required}
   AD_BIND_USER: ${AD_BIND_USER:?AD_BIND_USER is required}
-  AD_BIND_PASSWORD: ${AD_BIND_PASSWORD:?AD_BIND_PASSWORD is required}
+  AD_BIND_PASSWORD_FILE: /run/secrets/ad_bind_password
   AD_GROUP_ADMIN: ${AD_GROUP_ADMIN:-GRP-DCM-Admin}
   AD_GROUP_VIEWER: ${AD_GROUP_VIEWER:-GRP-DCM-Viewer}
   NOTIFY_MODE: real
   TZ_DISPLAY: Asia/Shanghai
   EXPORT_DIR: /var/lib/dcm/exports
+  SSL_CERT_FILE: /run/secrets/outbound_ca_bundle
+  API_TRUSTED_PROXIES: ${API_TRUSTED_PROXIES:-172.31.250.10/32}
 
 x-backend-service: &backend-service
   build:
     context: ../backend
   environment: *backend-environment
-  restart: unless-stopped
+  restart: always
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  cap_drop: [ALL]
+  pids_limit: 256
   security_opt:
     - no-new-privileges:true
+  logging: *json-logging
+  secrets:
+    - database_url
+    - redis_url
+    - secret_key
+    - jwt_secret
+    - ad_bind_password
+    - outbound_ca_bundle
   depends_on:
     timescaledb:
       condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
     redis:
       condition: service_healthy
 
 services:
   backup-init:
-    image: timescale/timescaledb:2.17.2-pg16
+    image: timescale/timescaledb:2.17.2-pg16@sha256:4e459e217f00cbb09920c34d245501e63427e6767a495de57ce76823ff280f12
     user: "0:0"
     entrypoint: ["/bin/sh", "-ec"]
     command:
@@ -46,13 +69,14 @@ services:
     volumes:
       - backup-data:/backups
     restart: "no"
+    logging: *json-logging
 
   timescaledb:
-    image: timescale/timescaledb:2.17.2-pg16
+    image: timescale/timescaledb:2.17.2-pg16@sha256:4e459e217f00cbb09920c34d245501e63427e6767a495de57ce76823ff280f12
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-dcm}
       POSTGRES_USER: ${POSTGRES_USER:-dcm}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
     command:
       - postgres
       - -c
@@ -61,12 +85,16 @@ services:
       - archive_command=test ! -f /backups/wal/%f && cp %p /backups/wal/%f
       - -c
       - archive_timeout=300s
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
     volumes:
-      - ./postgres/00-replication-hba.sh:/docker-entrypoint-initdb.d/00-replication-hba.sh:ro
+      - ./postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
       - ../schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - tsdb-data:/var/lib/postgresql/data
       - backup-data:/backups
     networks: [core]
+    secrets:
+      - postgres_password
     depends_on:
       backup-init:
         condition: service_completed_successfully
@@ -77,40 +105,86 @@ services:
       interval: 5s
       timeout: 3s
       retries: 30
-    restart: unless-stopped
+    restart: always
     security_opt:
       - no-new-privileges:true
+    logging: *json-logging
+
+  migrate:
+    image: timescale/timescaledb:2.17.2-pg16@sha256:4e459e217f00cbb09920c34d245501e63427e6767a495de57ce76823ff280f12
+    user: "70:70"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - >-
+        export PGPASSWORD="$$(cat /run/secrets/postgres_password)";
+        exec /opt/dcm/migrations/apply.sh
+    environment:
+      BACKUP_DB_HOST: timescaledb
+      BACKUP_DB_PORT: "5432"
+      BACKUP_DB_NAME: ${POSTGRES_DB:-dcm}
+      BACKUP_DB_USER: ${POSTGRES_USER:-dcm}
+      MIGRATIONS_DIR: /opt/dcm/migrations
+    volumes:
+      - ./migrations:/opt/dcm/migrations:ro
+    networks: [core]
+    secrets:
+      - postgres_password
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: [ALL]
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
+    logging: *json-logging
 
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2
+    entrypoint: ["/bin/sh", "-ec"]
     command:
-      - redis-server
-      - --appendonly
-      - "yes"
-      - --requirepass
-      - ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      - >-
+        exec redis-server
+        --appendonly yes
+        --requirepass "$$(cat /run/secrets/redis_password)"
     volumes:
       - redis-data:/data
     networks: [core]
     healthcheck:
       test:
         - CMD-SHELL
-        - redis-cli --no-auth-warning -a "$${REDIS_PASSWORD}" ping
+        - >-
+          redis-cli --no-auth-warning
+          -a "$$(cat /run/secrets/redis_password)" ping
       interval: 5s
       timeout: 3s
       retries: 30
-    environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
-    restart: unless-stopped
+    secrets:
+      - redis_password
+    restart: always
     security_opt:
       - no-new-privileges:true
+    logging: *json-logging
 
   api:
     <<: *backend-service
     command: ["python", "-m", "app.entry.api"]
     volumes:
       - export-files:/var/lib/dcm/exports
-    networks: [core, edge, egress]
+    networks:
+      core:
+      edge:
+        ipv4_address: ${DCM_API_EDGE_IP:-172.31.250.11}
+      egress:
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.entry.healthcheck", "api"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
 
   collector:
     # 同一 EMS 账号登录会互踢：生产全局只允许一个 collector 副本。
@@ -119,6 +193,12 @@ services:
     ports:
       - "${COLLECTOR_RECV_PORT:-8800}:8800"
     networks: [core, egress]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.entry.healthcheck", "collector"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
 
   worker:
     # 持久 cursor 为单 consumer 契约：生产全局只允许一个 worker 副本。
@@ -127,72 +207,91 @@ services:
     volumes:
       - export-files:/var/lib/dcm/exports
     networks: [core, egress]
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.entry.healthcheck", "worker"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 45s
 
   nginx:
-    # 构建后的运行时基座固定为 nginx:1.27-alpine。
+    # 构建后的运行时基座固定为 nginx:1.30.4-alpine。
     build:
       context: ..
       dockerfile: deploy/nginx/Dockerfile
     image: dcm-nginx:${IMAGE_TAG:-local}
     ports:
-      - "${HTTPS_PORT:-443}:443"
-    volumes:
-      - type: bind
-        source: ${TLS_CERT_PATH:?TLS_CERT_PATH is required}
-        target: /etc/nginx/tls/tls.crt
-        read_only: true
-      - type: bind
-        source: ${TLS_KEY_PATH:?TLS_KEY_PATH is required}
-        target: /etc/nginx/tls/tls.key
-        read_only: true
-    networks: [edge]
+      - "${HTTPS_PORT:-443}:8443"
+    user: "101:101"
+    secrets:
+      - server_cert
+      - server_key
+    networks:
+      edge:
+        ipv4_address: ${DCM_NGINX_EDGE_IP:-172.31.250.10}
     depends_on:
       api:
-        condition: service_started
+        condition: service_healthy
     read_only: true
     tmpfs:
-      - /var/cache/nginx
-      - /var/run
+      - /var/cache/nginx:uid=101,gid=101,mode=0700
+      - /var/run:uid=101,gid=101,mode=0755
     healthcheck:
       test:
         - CMD-SHELL
-        - wget --no-check-certificate --spider --quiet https://127.0.0.1/
+        - wget --no-check-certificate --spider --quiet https://127.0.0.1:8443/
       interval: 10s
       timeout: 5s
       retries: 18
-    restart: unless-stopped
+    restart: always
     security_opt:
       - no-new-privileges:true
+    cap_drop: [ALL]
+    pids_limit: 128
+    logging: *json-logging
 
   backup:
-    image: timescale/timescaledb:2.17.2-pg16
+    image: timescale/timescaledb:2.17.2-pg16@sha256:4e459e217f00cbb09920c34d245501e63427e6767a495de57ce76823ff280f12
     user: "70:70"
-    entrypoint: ["/opt/dcm/backup/scheduler.sh"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - >-
+        export PGPASSWORD="$$(cat /run/secrets/postgres_password)";
+        exec /opt/dcm/backup/scheduler.sh
     environment:
       BACKUP_DB_HOST: timescaledb
       BACKUP_DB_PORT: "5432"
       BACKUP_DB_NAME: ${POSTGRES_DB:-dcm}
       BACKUP_DB_USER: ${POSTGRES_USER:-dcm}
-      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      PGPASSWORD_FILE: /run/secrets/postgres_password
       BACKUP_ROOT: /backups
       BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
       WAL_RETENTION_DAYS: ${WAL_RETENTION_DAYS:-14}
+      BACKUP_LOCK_STALE_SECONDS: ${BACKUP_LOCK_STALE_SECONDS:-21600}
     volumes:
       - ./backup:/opt/dcm/backup:ro
       - backup-data:/backups
     networks: [core]
+    secrets:
+      - postgres_password
     depends_on:
       timescaledb:
         condition: service_healthy
-    restart: unless-stopped
+    restart: always
     security_opt:
       - no-new-privileges:true
+    cap_drop: [ALL]
+    pids_limit: 128
+    logging: *json-logging
 
 networks:
   core:
     internal: true
   edge:
+    ipam:
+      config:
+        - subnet: ${DCM_EDGE_SUBNET:-172.31.250.0/24}
   egress:
 
 volumes:
@@ -200,3 +299,25 @@ volumes:
   redis-data:
   export-files:
   backup-data:
+
+secrets:
+  database_url:
+    file: ${DATABASE_URL_SECRET_FILE:?DATABASE_URL_SECRET_FILE is required}
+  redis_url:
+    file: ${REDIS_URL_SECRET_FILE:?REDIS_URL_SECRET_FILE is required}
+  postgres_password:
+    file: ${POSTGRES_PASSWORD_SECRET_FILE:?POSTGRES_PASSWORD_SECRET_FILE is required}
+  redis_password:
+    file: ${REDIS_PASSWORD_SECRET_FILE:?REDIS_PASSWORD_SECRET_FILE is required}
+  secret_key:
+    file: ${SECRET_KEY_SECRET_FILE:?SECRET_KEY_SECRET_FILE is required}
+  jwt_secret:
+    file: ${JWT_SECRET_SECRET_FILE:?JWT_SECRET_SECRET_FILE is required}
+  ad_bind_password:
+    file: ${AD_BIND_PASSWORD_SECRET_FILE:?AD_BIND_PASSWORD_SECRET_FILE is required}
+  outbound_ca_bundle:
+    file: ${OUTBOUND_CA_BUNDLE_PATH:?OUTBOUND_CA_BUNDLE_PATH is required}
+  server_cert:
+    file: ${TLS_CERT_PATH:?TLS_CERT_PATH is required}
+  server_key:
+    file: ${TLS_KEY_PATH:?TLS_KEY_PATH is required}

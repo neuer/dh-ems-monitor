@@ -6,13 +6,20 @@
 
 - 状态：`DONE`
 - 原因：Sprint 0–6 的无人值守开发 DoD 已全部完成；人工发布门禁保持未完成、未伪报
-- 最近完成：T6-06 生产交付物
+- 最近完成：T6-07 全过程审计整改
 - 当前任务：无
 - `IN_PROGRESS`：无
+- T6-07 基线提交：`4990391`；完成时间：2026-07-26T22:01:30+08:00
+- T6-07 通知与审计：系统设置补齐企微群机器人、SMTP、短信供应商；凭据只写、Fernet 密文保存、响应只返回 configured 状态，配置变更审计不含秘密。审计来源 IP 仅接受固定 Nginx 地址的有界转发链，直连伪造 `X-Forwarded-For` 不再生效
+- T6-07 生产加固：运行密钥改由 Compose secrets / `*_FILE` 注入；后端 UID/GID 10001、Nginx UID 101，服务只读、最小 capability、`no-new-privileges`、pids / tmpfs / 日志轮转 / 健康检查 / always restart 齐备。镜像均锁定 digest，Nginx 升至 1.30.4 Alpine；内部 CA 通过组合 CA 文件提供给出站调用
+- T6-07 数据与恢复：编号迁移统一由 checksum 账本和 advisory lock 应用，首次初始化及后续升级同一路径；本地基线备份补陈旧锁恢复、partial 清理和官方 manifest 校验。隔离恢复必须显式指定备份、再次 `pg_verifybackup`、无网络临时卷回放 WAL，并核对 25 张表、13 条迁移、测点 / 活动告警和两小时 RTO。按用户决定，异地备份不属于本期要求
+- T6-07 供应链与 UI：GitHub Actions 固定 action SHA，CI 增加生产验证和 Trivy 0.72.0 镜像门禁；Nginx HIGH / CRITICAL 为 0，后端应用依赖为 0，Debian 13.6 基础层 23 项均为上游无可用修复项，可修复 HIGH / CRITICAL 为 0。浏览器矩阵补 1366×768 Chromium、393×852 WebKit 和可选真实 Edge；告警截图强制等待真实高密度数据态。字体从全字符集收敛为 13 份实际族 / 字重 / 简体中文资产，ECharts 懒加载 chunk 固定在 550 KiB 预算内
+- T6-07 最终门禁：`make release-ci` 退出 0 → Python pytest 640/640、前端源码契约 13/13 + Vitest/jsdom 99/99、Vite production build 738 modules、黑盒 10/10 + 三进程重启 1/1、Playwright 七项目 7/7、Ruff、规格 40/40、Compose / diff check 全绿；500 设备 / 10,000 测点 smoke 为 930.53 rows/s、队列 9→0、三类失败均为 0。生产 TLS / 隔离 / 迁移 / 本地备份恢复通过，隔离恢复耗时 2s
+- T6-07 外部边界：A9 一周停用 EMS 客户端日常使用观察、A13-soak ≥24h、现场 EMS M0 / R-01 / R-02、企业真实 CA、真实 Edge / Safari 与真机联调仍是人工发布门禁，不属于无人值守代码缺陷，未标记完成
 - T6-06 开始时间：2026-07-26T19:15:08+08:00；基线提交：`9052a1a`
 - T6-06 完成时间：2026-07-26T19:52:51+08:00
 - T6-06 RED：生产交付规格先以缺少 prod Compose、TLS Nginx、离线字体、全备 / WAL、运维手册与验证入口产生 5 项失败；全量 CI 首轮再抓到规格测试未使用 import，次轮复现 A3 风暴详情与摘要跨异步快照比较的竞态。提交前复审继续用失败契约固定一次性 CA 必须退出清理，以及手动全备必须覆盖 scheduler entrypoint
-- T6-06 编排与边界：新增无 Mock / 无 Vite 的生产 Compose；Nginx 1.27 只发布 HTTPS，collector 只发布 EMS 推送接收端口，PostgreSQL / Redis / API 均不发布；core 为 internal 网络，三后端按需接入 egress，collector / worker 保持单实例。Nginx 只启用 TLS 1.2 / 1.3，CSP 固定 `font-src 'self'`，REST / WebSocket 反代、SPA fallback、安全头和只读运行边界齐备
+- T6-06 编排与边界：新增无 Mock / 无 Vite 的生产 Compose；Nginx 只发布 HTTPS，collector 只发布 EMS 推送接收端口，PostgreSQL / Redis / API 均不发布；core 为 internal 网络，三后端按需接入 egress，collector / worker 保持单实例。Nginx 只启用 TLS 1.2 / 1.3，CSP 固定 `font-src 'self'`，REST / WebSocket 反代、SPA fallback、安全头和只读运行边界齐备；运行时版本后由 T6-07 安全门禁升级
 - T6-06 字体与镜像：精确锁定 Fontsource 5.3.0 的 Barlow 400–700、Barlow Semi Condensed 500–700、JetBrains Mono 400–600、Noto Sans SC 400 / 500 / 700；移除 Google Fonts，字体先于 tokens 引入，由 Vite 打入静态镜像并保留四份 OFL。真实无外网浏览器拦截下九组字体 probe 全部 loaded，页面未产生任何外部请求
 - T6-06 备份与运维：TimescaleDB 开启 `archive_mode`、WAL 归档与 SCRAM 复制连接；backup 服务默认每日执行 `pg_basebackup`，先写 partial、校验 `backup_manifest` / `pg_verifybackup` 后原子落位，基线 / WAL 分别保留 7 / 14 天。`docs/OPS.md` 覆盖部署、内部 CA、升级、备份、PITR 恢复、常见故障与人工发布门禁；手动全备用显式 entrypoint 保证一次性退出
 - T6-06 生产验证：`make prod-verify` 以一次性 CA 和随机凭据真实构建 / 启动生产 Compose，HTTPS health、CSP、宿主端口隔离、九组断网字体、WAL switch、完整基线与 `pg_verifybackup` 全绿；最终基线 `/backups/base/20260726T115210Z` 校验成功。退出后生产验证容器、网络、卷与临时证书目录全部清除；旧版验证器遗留的 `tmp/prod-verify` 也已按精确路径清理，常规 dev Compose 未中断
@@ -379,6 +386,7 @@
 
 ## 最近验证（2026-07-26）
 
+- T6-07 / 发布收口 → `make release-ci` 全绿：Python 640/640、前端 13/13 + 99/99、黑盒 10/10 + 重启 1/1、Playwright 7/7、规格 40/40、容量 smoke、生产 TLS / 网络隔离 / checksum 迁移、本地全备 / WAL / 无网络恢复和 Trivy 可修复 HIGH / CRITICAL 门禁全部通过。
 - T4-01 回归 → Python pytest 439/439（backend + Mock）、告警定向 17/17、API 134/134、前端 12 项源码契约 + 47 项 Vitest/jsdom、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
 - 实际 API / Timescale → active / history / detail 读取当前 2 条活动告警均 200，非法过滤 422、未认证 401、原始报文 / 通知 PII 不出响应；`004_alarm_detail_indexes.sql` 的两个索引已应用。
 - T3-08 / Sprint 3 回归 → Python pytest 422/422（backend + Mock）、前端 12 项源码契约 + 47 项 Vitest/jsdom 运行时回归、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
@@ -405,6 +413,6 @@
 | Sprint 3 | DONE | T3-08 | desktop / mobile 看数、Mock WebSocket、双桌面与双移动视口、完整手势和全量 CI 通过 |
 | Sprint 4 | DONE | T4-06 | 活动 / 历史 desktop + mobile、A4 / A12、真实 Mock / API / DB 与全量 CI 通过；浏览器真实视口按入口安全策略留待 T6-05 / A14 |
 | Sprint 5 | DONE | T5-05 | 通知矩阵 / 组 / 模板 / 指定成员测试 / 脱敏流水、真实 API / DB / Redis 与全量 CI 通过 |
-| Sprint 6 | DONE | T6-06 | A1–A12 黑盒、A6 重启、A14 五视口、A13-smoke、生产 TLS / 隔离 / 离线字体 / 全备验证和统一 CI 全绿；人工发布门禁保持分离 |
+| Sprint 6 | DONE | T6-07 | A1–A12 黑盒、A6 重启、A14 七项目、A13-smoke、生产 TLS / 隔离 / checksum 迁移 / 本地恢复 / 镜像门禁和统一发布 CI 全绿；异地备份按用户决定不要求，人工发布门禁保持分离 |
 
 执行时只允许出现一个 `IN_PROGRESS` 任务。每项提交后更新：任务号、commit、测试命令与结果；中断恢复必须以本文件、Git 和新鲜测试结果三者交叉确认。

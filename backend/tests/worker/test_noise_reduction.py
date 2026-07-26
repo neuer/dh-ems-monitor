@@ -240,8 +240,6 @@ async def test_debounce_points_child_to_first_guid_and_increments_only_parent() 
     assert decision == NoiseDecision(dedup_parent_guid="alarm-root")
     dedup_sql, dedup_params = session.calls[2]
     assert "dedup_parent_guid IS NULL" in dedup_sql
-    assert "NOT a.recovered" in dedup_sql
-    assert "NOT a.manual_closed" in dedup_sql
     assert "a.event_time > :window_start" in dedup_sql
     assert "a.event_type IS NOT DISTINCT FROM :event_type" in dedup_sql
     assert dedup_params["window_start"] == NOW - timedelta(minutes=5)

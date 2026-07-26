@@ -148,8 +148,6 @@ class DatabaseNoiseReducer:
                   AND a.event_type IS NOT DISTINCT FROM :event_type
                   AND NOT a.silenced
                   AND NOT a.masked
-                  AND NOT a.recovered
-                  AND NOT a.manual_closed
                   AND a.dedup_parent_guid IS NULL
                   AND a.event_time > :window_start
                   AND a.event_time <= :occurred_at

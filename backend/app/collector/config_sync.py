@@ -900,22 +900,28 @@ class ConfigSyncCommandConsumer:
                     count=25,
                     block=1_000,
                 )
-                blocked = False
                 for _stream_name, entries in batches:
                     for message_id, fields in entries:
                         next_cursor = _redis_text(message_id)
-                        handled = await self.process_entry(
-                            next_cursor,
-                            fields,
-                        )
+                        try:
+                            handled = await self.process_entry(
+                                next_cursor,
+                                fields,
+                            )
+                        except ValueError as exc:
+                            await self._dead_letter(
+                                next_cursor,
+                                type(exc).__name__,
+                            )
+                            await self._advance_cursor(next_cursor)
+                            handled = True
                         if not handled:
-                            blocked = True
-                            break
+                            await self._dead_letter(
+                                next_cursor,
+                                "unsupported_command",
+                            )
+                            await self._advance_cursor(next_cursor)
                         cursor = next_cursor
-                    if blocked:
-                        break
-                if blocked:
-                    await self._sleep(1)
                 failure_delay = 1
             except asyncio.CancelledError:
                 raise
@@ -971,7 +977,7 @@ class ConfigSyncCommandConsumer:
                     event_time=event_time,
                     description=reason,
                 )
-            await self._redis.set(self._cursor_key, message_id)
+            await self._advance_cursor(message_id)
             return True
         if entry_type == "self_monitor":
             if self._platform_alarm_publisher is not None:
@@ -1000,7 +1006,7 @@ class ConfigSyncCommandConsumer:
                     level=int(raw_level),
                     event_time=event_time,
                 )
-            await self._redis.set(self._cursor_key, message_id)
+            await self._advance_cursor(message_id)
             return True
         if entry_type == "backfill":
             if self._backfill_service is None:
@@ -1035,7 +1041,7 @@ class ConfigSyncCommandConsumer:
                     window_end=window_end,
                     request_key=f"collector-stream:{message_id}",
                 )
-            await self._redis.set(self._cursor_key, message_id)
+            await self._advance_cursor(message_id)
             return True
         if entry_type != "config_compare":
             return False
@@ -1052,8 +1058,37 @@ class ConfigSyncCommandConsumer:
             else None
         )
         await self._service.sync(trigger, job_id=job_id)
-        await self._redis.set(self._cursor_key, message_id)
+        await self._advance_cursor(message_id)
         return True
+
+    async def _advance_cursor(self, message_id: str) -> None:
+        await self._redis.set(self._cursor_key, message_id)
+        try:
+            await self._redis.xtrim(
+                self._stream,
+                minid=message_id,
+                approximate=False,
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "collector command stream trim failed: %s",
+                type(exc).__name__,
+            )
+
+    async def _dead_letter(
+        self,
+        message_id: str,
+        error_type: str,
+    ) -> None:
+        await self._redis.xadd(
+            "dcm:collector:jobs-dead-letter",
+            {
+                "source_id": message_id,
+                "error_type": error_type,
+            },
+            maxlen=1_000,
+            approximate=True,
+        )
 
 
 def _positive_integer_list(raw: str, name: str) -> list[int]:

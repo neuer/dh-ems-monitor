@@ -734,6 +734,36 @@ async def test_requested_unknown_point_fails_instead_of_false_success() -> None:
 
 
 @pytest.mark.asyncio
+async def test_terminal_job_does_not_skip_later_jobs_in_command() -> None:
+    repository = FakeBackfillRepository(
+        jobs={
+            14: data_job(14, kind="invalid"),
+            15: data_job(15),
+        },
+        point_ids=(),
+    )
+    service = BackfillService(
+        session_manager=FakeBackfillSession(snapshot=object()),
+        client=FakeBackfillClient(),
+        repository=repository,
+        redis=object(),
+    )
+
+    with pytest.raises(ValueError, match="invalid backfill job kind"):
+        await service.run_jobs([14, 15])
+
+    assert repository.events == [
+        "14:failed:ValueError: backfill failed",
+        "15:running:0",
+        (
+            "refresh:2026-07-20T00:00:00+00:00:"
+            "2026-07-21T00:00:00+00:00"
+        ),
+        "15:success:None",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_subsecond_checkpoint_accepts_ems_integer_second_value() -> None:
     job = data_job(9)
     job = BackfillJob(

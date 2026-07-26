@@ -174,6 +174,7 @@ class FakeRedis:
     history: list[tuple[str, dict[str, str]]] = field(
         default_factory=list
     )
+    trimmed: list[tuple[str, str, bool]] = field(default_factory=list)
 
     async def get(self, key: str) -> str | None:
         return self.values.get(key)
@@ -191,9 +192,20 @@ class FakeRedis:
         self,
         stream: str,
         fields: dict[str, str],
+        **_kwargs: Any,
     ) -> str:
         self.entries.append((stream, fields))
         return "55-0"
+
+    async def xtrim(
+        self,
+        stream: str,
+        *,
+        minid: str,
+        approximate: bool,
+    ) -> int:
+        self.trimmed.append((stream, minid, approximate))
+        return 0
 
     async def xrevrange(
         self,
@@ -242,6 +254,10 @@ async def test_consumer_maps_persistent_commands_and_reuses_manual_job() -> None
         ("manual", 91),
     ]
     assert redis.values["dcm:collector:config-sync-cursor"] == "2-0"
+    assert redis.trimmed == [
+        ("dcm:collector:jobs", "1-0", False),
+        ("dcm:collector:jobs", "2-0", False),
+    ]
 
 
 @pytest.mark.asyncio
@@ -423,7 +439,29 @@ async def test_new_consumer_starts_after_historical_stream_tail() -> None:
 
 
 @pytest.mark.asyncio
-async def test_backfill_blocks_later_compare_in_same_stream_batch() -> None:
+async def test_terminal_commands_do_not_block_later_stream_entries() -> None:
+    class RejectingBackfillService:
+        async def run_jobs(
+            self,
+            job_ids: list[int],
+            *,
+            point_ids: list[str],
+        ) -> None:
+            assert job_ids == [7]
+            assert point_ids == []
+            raise ValueError("requested backfill point is not active")
+
+        async def run_reconnect(
+            self,
+            *,
+            window_start: datetime,
+            window_end: datetime,
+            request_key: str,
+        ) -> None:
+            raise AssertionError(
+                (window_start, window_end, request_key)
+            )
+
     class OrderedRedis(FakeRedis):
         reads = 0
 
@@ -434,16 +472,27 @@ async def test_backfill_blocks_later_compare_in_same_stream_batch() -> None:
             count: int,
             block: int,
         ) -> list[tuple[str, list[tuple[str, dict[str, str]]]]]:
-            assert streams == {"dcm:collector:jobs": "0-0"}
             self.reads += 1
             if self.reads == 1:
+                assert streams == {"dcm:collector:jobs": "0-0"}
                 return [
                     (
                         "dcm:collector:jobs",
                         [
-                            ("1-0", {"type": "backfill"}),
+                            (
+                                "1-0",
+                                {
+                                    "type": "backfill",
+                                    "job_ids": "[7]",
+                                    "point_ids": "[]",
+                                },
+                            ),
                             (
                                 "2-0",
+                                {"type": "removed_command"},
+                            ),
+                            (
+                                "3-0",
                                 {
                                     "type": "config_compare",
                                     "trigger": "reconnect",
@@ -452,6 +501,7 @@ async def test_backfill_blocks_later_compare_in_same_stream_batch() -> None:
                         ],
                     )
                 ]
+            assert streams == {"dcm:collector:jobs": "3-0"}
             raise asyncio.CancelledError
 
     async def no_wait(_delay: float) -> None:
@@ -464,14 +514,33 @@ async def test_backfill_blocks_later_compare_in_same_stream_batch() -> None:
     consumer = ConfigSyncCommandConsumer(
         redis=redis,
         service=service,
+        backfill_service=RejectingBackfillService(),
         sleep=no_wait,
     )
 
     with pytest.raises(asyncio.CancelledError):
         await consumer.run()
 
-    assert service.calls == []
-    assert redis.values["dcm:collector:config-sync-cursor"] == "0-0"
+    assert service.calls == [("schedule", None)]
+    assert redis.values["dcm:collector:config-sync-cursor"] == "3-0"
+    assert redis.entries == [
+        (
+            "dcm:collector:jobs-dead-letter",
+            {"source_id": "1-0", "error_type": "ValueError"},
+        ),
+        (
+            "dcm:collector:jobs-dead-letter",
+            {
+                "source_id": "2-0",
+                "error_type": "unsupported_command",
+            },
+        ),
+    ]
+    assert redis.trimmed == [
+        ("dcm:collector:jobs", "1-0", False),
+        ("dcm:collector:jobs", "2-0", False),
+        ("dcm:collector:jobs", "3-0", False),
+    ]
 
 
 @pytest.mark.asyncio

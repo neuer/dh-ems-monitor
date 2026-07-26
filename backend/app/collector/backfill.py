@@ -878,9 +878,15 @@ class BackfillService:
     ) -> None:
         if not job_ids:
             raise ValueError("backfill command has no jobs")
+        terminal_error: ValueError | None = None
         async with self._execution_lock:
             for job_id in job_ids:
-                await self._run_job(job_id, point_ids=point_ids)
+                try:
+                    await self._run_job(job_id, point_ids=point_ids)
+                except ValueError as exc:
+                    terminal_error = terminal_error or exc
+        if terminal_error is not None:
+            raise terminal_error
         if self._reconcile is not None:
             await self._reconcile("backfill")
 

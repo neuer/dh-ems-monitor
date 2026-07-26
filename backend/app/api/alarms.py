@@ -40,6 +40,8 @@ class ActiveAlarmQuery:
     q: str | None = None
     page: int = 1
     page_size: int = 20
+    sort: Literal["level", "time", "status"] = "level"
+    order: Literal["asc", "desc"] = "asc"
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,7 +154,17 @@ class DatabaseAlarmRepository:
                     "NOT a.manual_closed",
                 ]
             )
+            direction = query.order.upper()
+            primary_order = {
+                "level": f"a.level {direction} NULLS LAST",
+                "time": (
+                    "COALESCE(a.last_occur_at, a.event_time) "
+                    f"{direction} NULLS LAST"
+                ),
+                "status": f"a.acked {direction}",
+            }[query.sort]
             order = (
+                f"{primary_order}, "
                 "a.level ASC NULLS LAST, "
                 "COALESCE(a.last_occur_at, a.event_time) DESC "
                 "NULLS LAST, a.guid"
@@ -589,6 +601,8 @@ class AlarmQueryService:
         q: str | None = None,
         page: int = 1,
         page_size: int = 20,
+        sort: str = "level",
+        order: str = "asc",
     ) -> dict[str, Any]:
         query = ActiveAlarmQuery(
             levels=_integers(
@@ -605,6 +619,16 @@ class AlarmQueryService:
                 field="page_size",
                 minimum=1,
                 maximum=200,
+            ),
+            sort=_enum_value(
+                sort,
+                field="sort",
+                values={"level", "time", "status"},
+            ),
+            order=_enum_value(
+                order,
+                field="order",
+                values={"asc", "desc"},
             ),
         )
         return await self._page(query)
@@ -1408,6 +1432,17 @@ def _optional_query(value: str | None) -> str | None:
     if len(normalized) > 256 or _has_control(normalized):
         raise InvalidAlarmQueryError("invalid query")
     return normalized
+
+
+def _enum_value(
+    value: object,
+    *,
+    field: str,
+    values: set[str],
+) -> Any:
+    if not isinstance(value, str) or value not in values:
+        raise InvalidAlarmQueryError(f"invalid {field}")
+    return value
 
 
 def _identifier(value: str, *, field: str) -> str:

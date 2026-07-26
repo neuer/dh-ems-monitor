@@ -61,7 +61,7 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 ```
 账号名按 trim + Unicode casefold 归一；角色只接受 admin / viewer，重复账号、空口令或格式错误令 API fail-fast。比较口令使用常量时间比较，明文只存在于该环境变量和认证调用栈，绝不进入 users、audit_logs、日志、异常或响应。
 
-登录成功后照常 upsert users 表（无密码列）并签发 JWT（HS256）：固定 issuer=`dh-ems`、audience=`dh-ems-api`，必含 sub / role / iat / exp / jti，`JWT_EXPIRE_HOURS` 默认且生产固定为 8，解码只允许 HS256。JWT codec 拒绝短于 16 bytes 的密钥；`ENV=prod` 还必须同时满足 `MOCK_AD=0`、密钥至少 32 bytes 且具备足够字符多样性，并拒绝任意位置含 dev / test / change / default / example / placeholder 的占位值，否则进程启动失败。`/api/v1/auth/me` 与所有受保护 API 只接受 `Authorization: Bearer <JWT>`；缺失、格式错误、签名 / issuer / audience / 时间 / 角色异常统一 401，管理员端点对有效 viewer 返回 403。所有请求校验 422 响应只返回 type / loc / msg，不得包含 Pydantic 的 input / ctx，避免把登录密码回显给客户端。
+登录成功后照常 upsert users 表（无密码列）并签发 JWT（HS256）：固定 issuer=`dh-ems`、audience=`dh-ems-api`，必含 sub / role / iat / exp / jti，`JWT_EXPIRE_HOURS` 默认且生产固定为 8，解码只允许 HS256。JWT codec 在全部环境统一拒绝短于 32 bytes 的密钥；`ENV=prod` 还必须同时满足 `MOCK_AD=0`、密钥具备足够字符多样性，并拒绝任意位置含 dev / test / change / default / example / placeholder 的占位值，否则进程启动失败。`/api/v1/auth/me` 与所有受保护 API 只接受 `Authorization: Bearer <JWT>`；缺失、格式错误、签名 / issuer / audience / 时间 / 角色异常统一 401，管理员端点对有效 viewer 返回 403。所有请求校验 422 响应只返回 type / loc / msg，不得包含 Pydantic 的 input / ctx，避免把登录密码回显给客户端。
 
 `MOCK_AD=0` 时只允许 `ldaps://`：先用 AD_BIND_USER / AD_BIND_PASSWORD 服务账号 bind，在 AD_BASE_DN 以转义后的 sAMAccountName 精确查唯一用户及 memberOf；命中 AD_GROUP_ADMIN 时映射 admin，否则命中 AD_GROUP_VIEWER 映射 viewer，均不命中则拒绝；随后以用户 DN + 用户口令第二次 bind 完成凭据验证。使用系统 CA 严格校验证书，不允许明文 LDAP、URL 内嵌凭据、重定向或把 LDAP 异常细节返回客户端；服务 bind / 查询依赖故障统一 503；用户 bind 只有 LDAP result=49 invalidCredentials 映射为错误口令，serverDown / unavailable / 协议异常等均返回 503 且不计失败；错误用户 / 口令 / 无授权组统一 401。
 
@@ -143,6 +143,7 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 ```
 
 - 平台本地告警确认 / 人工关闭绝不调用 EMS：ack 原始请求最多 100 个 guid，按首次出现去重并在一个数据库事务中 `FOR UPDATE`；未知 / `occurred=false` / 已人工关闭令整批失败，已确认项幂等跳过且不重复审计，已恢复未确认项仍允许确认。close 只接受未恢复、未人工关闭的 occurred 告警且备注 trim 后 2–4096 字符。每个实际变化与包含 socket peer IP 的前后值审计使用同一 UTC 时间原子提交；随后向 `dcm:ws:events` 发布 `alarms/update`。提交后的 Pub/Sub 失败仅记录 error type 并停止本批后续发布，不把已提交事实返回为失败；客户端沿用 ready→缓冲→REST 快照对账恢复。
+- 活动告警页固定每页 10 条。级别 / 末次发生时间 / 平台确认状态排序通过 active API 的 `sort=level|time|status` 与 `order=asc|desc` 在数据库全结果集执行，禁止只对当前页局部排序；级别和确认状态的筛选计数分别以 `page_size=1` 的有界 active 查询读取 total，不以当前页条目推算。页面复用 AppShell 的 alarms 订阅，收到 alarm / update 后 300ms 静默重取列表和计数，另每 30s 对账；admin 显示本页选择、批量 / 行内确认，viewer 不渲染操作入口。`silenced=true` 行按原型降灰；T4-05 前快速静默入口必须禁用并明确未接入，禁止伪造成功或发送任何 EMS 写请求。
 - 握手后必须在 5s 内用**首条文本消息**提交唯一字段 `token`；query string / Cookie 出现 `token` / `access_token` / `jwt`，或握手带 Authorization header，一律关闭 4401，防止客户端误把 JWT 留在访问日志。首帧验签失败或超时同样关闭 4401。随后 5s 内提交唯一字段 `sub`，必须是 1–100 个无重复合法频道；格式 / 频道错误关闭 4400。只有 API 已读取并校验 Redis `subscribe` 确认帧后，服务端才发送 `{"type":"ready","sub":["实际频道"]}`，不得仅以 redis-py `subscribe()` 返回作为就绪；后续 `sub` 原子替换频道集合并再次发送 ready。合法频道仅 `overview`、`alarms`、`system`、`device:<resource_id>`；admin / viewer 均只有平台只读订阅能力。
 - 单个入站 frame 与应用层消息上限均为 8 KiB；Uvicorn 队列 32、ping interval / timeout 均为 20s。全局最多 500 条连接，计数包含尚未鉴权 / 订阅的连接，防止用 10s 握手窗口绕过上限。
 - API 进程只建立一条惰性 Redis `dcm:ws:events` pub/sub 订阅并按频道扇出；Redis 消息必须恰含 `ch/type/data`，`data` 为对象、总长 ≤1 MiB、JSON 嵌套 ≤64 层，重复键 / NaN / Inf / 超深或损坏消息直接丢弃且不得记录 payload。每客户端出站队列固定 32，单次发送 2s；队满或发送超时移除客户端并关闭 1013，任何慢客户端不得阻塞 pub/sub。

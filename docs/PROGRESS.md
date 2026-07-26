@@ -5,10 +5,20 @@
 ## 当前状态
 
 - 状态：`READY`
-- 原因：T4-02 已完成并通过最终门禁，下一项按顺序执行 T4-03
-- 最近完成：T4-02 告警确认 / 人工关闭与审计（本提交）
-- 当前任务：T4-03（下一项，尚未开始）
+- 原因：T4-03 已完成并通过全量门禁，下一项为 T4-04
+- 最近完成：T4-03 活动告警页
+- 当前任务：—
 - `IN_PROGRESS`：无
+- T4-03 开始时间：2026-07-26T10:51:00+08:00；基线提交：`352a120`
+- T4-03 完成时间：2026-07-26T11:14:28+08:00
+- T4-03 RED：前端先因告警 API / store / 页面不存在而失败，后端排序契约先以 5 条失败证明 fixed-order API 无法支撑原型的全局排序；真实 admin 确认又触发概览 Pinia 响应式快照 `structuredClone` 的 `DataCloneError`，补充回归后稳定复现；终审再以失败用例证明确认已提交后详情刷新失败会被错误报告为确认失败
+- T4-03 GREEN：活动告警页按 handoff 保留两行级别 / 状态筛选、级别色条、10 条分页、表格密度、360px 详情与有序生命周期；全局筛选计数取有界 total，级别 / 时间 / 平台确认状态在服务端排序；admin 支持本页选择、批量与行内确认，viewer 不渲染任何处置入口，静默行降灰。快速静默菜单按原型保留但在 T4-05 真实 API 前明确禁用，不伪造成功
+- T4-03 实时与降级：复用 AppShell alarms 订阅，alarm / update 经 300ms 静默重取列表和计数、30s 对账；概览事件合并改为显式复制响应式快照结构，真实确认后不再产生 DataCloneError；平台确认已提交后即使详情 / 列表刷新失败也返回成功事实并提示刷新降级，避免诱导重复操作
+- T4-03 契约与安全：active API 增加 `sort=level|time|status` / `order=asc|desc` 白名单并在数据库全结果集排序，OpenAPI / DEV-SPEC / DEC-036 同步；前端严格校验分页、生命周期、nullable event_type / content、时间线与 ack 响应。顺带修正 DEV-SPEC 遗留的 JWT 最小长度 16→32 bytes，使其与已生效 JwtCodec 一致；生产源码仍未实现或调用 `set_event_rules` / `/north/setting`
+- T4-03 真实验收：API 镜像 `d3efc54ccc34...`；admin 行内确认返回并显示已确认，数据库状态 / 用户 / 备注与单条审计一致，WS 后列表和概览无新日志；未确认筛选只剩目标集合，时间升 / 降序跨全结果集正确。viewer 的批量按钮、行菜单和 checkbox 均为 0；1366×768 / 1440×900 desktop 与 393×852 / 430×932 mobile 均无横向溢出，移动分页点击区 44px
+- T4-03 数据清理：3 条专用告警探针及确认期间产生的 3 条专用操作审计均按 guid 精确删除，alarm / audit 残留为 0；既有 2 条 T2-03 活动告警保持未确认未改动
+- T4-03 最终验证：`make ci` → Python pytest 456/456（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 54/54、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿；告警后端定向 34/34、告警 / 概览前端定向 19/19
+- T4-03 复审：原型布局、全局排序 / 计数、分页竞态、角色权限、确认提交后降级、实时事件、响应式移动边界、nullable 契约和一期禁写边界逐项复核；最终 Critical / Important / Minor = 0 / 0 / 0
 - T4-02 开始时间：2026-07-26T10:31:30+08:00；基线提交：`e59c4eb`
 - T4-02 完成时间：2026-07-26T10:49:21+08:00
 - T4-02 RED：新操作测试先因 `AlarmMutation` 等领域边界不存在而 collection 失败；实现后终审测试继续准确复现批量 `FOR UPDATE` 未按 guid 固定锁顺序，交叠批次存在死锁风险
@@ -242,7 +252,7 @@
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
 | Sprint 2 | DONE | T2-07 | A5 断线恢复、补数 / 对账、自监控恢复、真实 Compose 与终审通过 |
 | Sprint 3 | DONE | T3-08 | desktop / mobile 看数、Mock WebSocket、双桌面与双移动视口、完整手势和全量 CI 通过 |
-| Sprint 4 | IN_PROGRESS | T4-02 | admin 批量确认、人工关闭、事务审计、实时 update、真实并发与全量 CI 通过；下一项 T4-03 |
+| Sprint 4 | IN_PROGRESS | T4-03 | 活动告警筛选 / 全局排序、批量与行内确认、详情、静默降灰、真实浏览器与全量 CI 通过；下一项 T4-04 |
 | Sprint 5 | NOT_STARTED | — | — |
 | Sprint 6 | NOT_STARTED | — | — |
 

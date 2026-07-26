@@ -119,6 +119,8 @@ async def test_active_alarm_service_normalizes_filters_and_serializes_page() -> 
         q="  温度%_  ",
         page=2,
         page_size=10,
+        sort="time",
+        order="asc",
     )
 
     query = repository.list_queries[0]
@@ -128,6 +130,8 @@ async def test_active_alarm_service_normalizes_filters_and_serializes_page() -> 
         q="温度%_",
         page=2,
         page_size=10,
+        sort="time",
+        order="asc",
     )
     assert result == {
         "total": 1,
@@ -189,6 +193,8 @@ async def test_history_alarm_service_uses_utc_half_open_window_and_all_filters()
         ({"page": 0}, "page"),
         ({"page_size": 201}, "page_size"),
         ({"q": "x" * 257}, "query"),
+        ({"sort": "source"}, "sort"),
+        ({"order": "sideways"}, "order"),
     ],
 )
 async def test_alarm_service_rejects_unbounded_or_invalid_filters(
@@ -523,6 +529,8 @@ async def test_database_active_query_is_grouped_bounded_and_safely_escaped() -> 
         q=r"temp%_\\",
         page=3,
         page_size=10,
+        sort="time",
+        order="asc",
     )
 
     total, rows = await repository.list_alarms(query)
@@ -539,8 +547,9 @@ async def test_database_active_query_is_grouped_bounded_and_safely_escaped() -> 
         assert "a.level = ANY(CAST(:levels AS smallint[]))" in sql
         assert "a.acked = :acked" in sql
         assert "ILIKE :query ESCAPE" in sql
-    assert "ORDER BY a.level ASC NULLS LAST" in list_sql
-    assert "COALESCE(a.last_occur_at, a.event_time) DESC" in list_sql
+    assert "ORDER BY COALESCE(a.last_occur_at, a.event_time) ASC NULLS LAST" in (
+        list_sql
+    )
     assert "LIMIT :limit OFFSET :offset" in list_sql
     assert count_params["query"] == r"%temp\%\_\\\\%"
     assert count_params["levels"] == [1, 3]
@@ -718,6 +727,8 @@ async def test_alarm_routes_require_jwt_accept_csv_filters_and_allow_viewer() ->
                     "q": "温度",
                     "page": 2,
                     "page_size": 10,
+                    "sort": "status",
+                    "order": "desc",
                 },
                 headers=headers,
             )
@@ -757,6 +768,8 @@ async def test_alarm_routes_require_jwt_accept_csv_filters_and_allow_viewer() ->
             "q": "温度",
             "page": 2,
             "page_size": 10,
+            "sort": "status",
+            "order": "desc",
         },
     )
     assert service.calls[1] == (

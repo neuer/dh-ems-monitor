@@ -1,0 +1,289 @@
+import { defineStore } from "pinia";
+
+import {
+  acknowledgeAlarms,
+  fetchActiveAlarms,
+  fetchAlarmDetail,
+} from "../api/alarms.js";
+import { REALTIME_EVENT } from "../api/realtime.js";
+
+const REALTIME_REFRESH_MS = 300;
+const SNAPSHOT_POLL_MS = 30_000;
+
+export const useAlarmStore = defineStore("alarms", {
+  state: () => ({
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 10,
+    levels: [],
+    acked: null,
+    sort: "level",
+    order: "asc",
+    counts: emptyCounts(),
+    selectedGuid: null,
+    detail: null,
+    initialized: false,
+    loading: false,
+    detailLoading: false,
+    mutating: false,
+    error: "",
+    actionError: "",
+    stopped: true,
+    requestGeneration: 0,
+    pageRequestId: 0,
+    detailRequestId: 0,
+    realtimeTimer: null,
+    pollTimer: null,
+    eventHandler: null,
+  }),
+  getters: {
+    pageCount(state) {
+      return Math.max(1, Math.ceil(state.total / state.pageSize));
+    },
+    selectedAlarm(state) {
+      return state.items.find(
+        (item) => item.guid === state.selectedGuid,
+      ) || state.detail;
+    },
+  },
+  actions: {
+    async start() {
+      this.stop();
+      this.stopped = false;
+      const generation = this.requestGeneration;
+      this.eventHandler = (event) => this.onRealtimeEvent(event);
+      window.addEventListener(REALTIME_EVENT, this.eventHandler);
+      this.pollTimer = window.setInterval(() => {
+        void this.load(generation);
+      }, SNAPSHOT_POLL_MS);
+      await this.load(generation);
+      if (generation === this.requestGeneration && !this.stopped) {
+        this.initialized = true;
+      }
+    },
+    stop() {
+      this.stopped = true;
+      this.requestGeneration += 1;
+      this.pageRequestId += 1;
+      this.detailRequestId += 1;
+      window.clearTimeout(this.realtimeTimer);
+      window.clearInterval(this.pollTimer);
+      this.realtimeTimer = null;
+      this.pollTimer = null;
+      if (this.eventHandler) {
+        window.removeEventListener(REALTIME_EVENT, this.eventHandler);
+      }
+      this.eventHandler = null;
+      this.loading = false;
+      this.detailLoading = false;
+    },
+    async load(generation = this.requestGeneration) {
+      if (generation !== this.requestGeneration || this.stopped) return;
+      const requestId = this.pageRequestId + 1;
+      this.pageRequestId = requestId;
+      this.loading = true;
+      try {
+        const [page, counts] = await Promise.all([
+          fetchActiveAlarms({
+            levels: this.levels,
+            acked: this.acked,
+            page: this.page,
+            pageSize: this.pageSize,
+            sort: this.sort,
+            order: this.order,
+          }),
+          fetchAlarmCounts(),
+        ]);
+        if (
+          generation !== this.requestGeneration ||
+          requestId !== this.pageRequestId ||
+          this.stopped
+        ) {
+          return;
+        }
+        const lastPage = Math.max(
+          1,
+          Math.ceil(page.total / page.page_size),
+        );
+        if (page.page > lastPage) {
+          this.page = lastPage;
+          await this.load(generation);
+          return;
+        }
+        this.items = page.items;
+        this.total = page.total;
+        this.page = page.page;
+        this.pageSize = page.page_size;
+        this.counts = counts;
+        this.error = "";
+        if (
+          this.selectedGuid &&
+          !page.items.some((item) => item.guid === this.selectedGuid)
+        ) {
+          this.clearSelection();
+        }
+      } catch {
+        if (
+          generation === this.requestGeneration &&
+          requestId === this.pageRequestId &&
+          !this.stopped
+        ) {
+          this.error = "活动告警暂时不可用";
+        }
+      } finally {
+        if (
+          generation === this.requestGeneration &&
+          requestId === this.pageRequestId &&
+          !this.stopped
+        ) {
+          this.loading = false;
+        }
+      }
+    },
+    async setLevel(level) {
+      this.levels = level === null ? [] : [level];
+      this.page = 1;
+      await this.load();
+    },
+    async setStatus(acked) {
+      this.acked = acked;
+      this.page = 1;
+      await this.load();
+    },
+    async setSort(sort) {
+      if (this.sort === sort) {
+        this.order = this.order === "asc" ? "desc" : "asc";
+      } else {
+        this.sort = sort;
+        this.order = sort === "time" ? "desc" : "asc";
+      }
+      this.page = 1;
+      await this.load();
+    },
+    async goToPage(page) {
+      if (
+        !Number.isInteger(page) ||
+        page < 1 ||
+        page > this.pageCount ||
+        page === this.page
+      ) {
+        return;
+      }
+      this.page = page;
+      await this.load();
+    },
+    async selectAlarm(guid) {
+      if (this.selectedGuid === guid && this.detail) return;
+      this.selectedGuid = guid;
+      this.detail = null;
+      const requestId = this.detailRequestId + 1;
+      this.detailRequestId = requestId;
+      this.detailLoading = true;
+      try {
+        const detail = await fetchAlarmDetail(guid);
+        if (
+          requestId !== this.detailRequestId ||
+          this.selectedGuid !== guid ||
+          this.stopped
+        ) {
+          return;
+        }
+        this.detail = detail;
+      } catch {
+        if (
+          requestId === this.detailRequestId &&
+          this.selectedGuid === guid &&
+          !this.stopped
+        ) {
+          this.actionError = "告警详情暂时不可用";
+        }
+      } finally {
+        if (requestId === this.detailRequestId) {
+          this.detailLoading = false;
+        }
+      }
+    },
+    clearSelection() {
+      this.selectedGuid = null;
+      this.detail = null;
+      this.detailRequestId += 1;
+      this.detailLoading = false;
+    },
+    async acknowledge(guids, note) {
+      this.mutating = true;
+      this.actionError = "";
+      let result;
+      try {
+        result = await acknowledgeAlarms(guids, note);
+      } catch {
+        this.actionError = "确认失败，请刷新后重试";
+        this.mutating = false;
+        throw new Error("alarm acknowledgement failed");
+      }
+      const selectedGuid = this.selectedGuid;
+      try {
+        await this.load();
+        if (selectedGuid && this.selectedGuid === selectedGuid) {
+          try {
+            this.detail = await fetchAlarmDetail(selectedGuid);
+          } catch {
+            this.actionError = "确认已提交，详情刷新失败，请稍后重试";
+          }
+        }
+      } catch {
+        this.actionError = "确认已提交，列表刷新失败，请稍后重试";
+      } finally {
+        this.mutating = false;
+      }
+      return result.count;
+    },
+    onRealtimeEvent(event) {
+      const message = event?.detail;
+      if (
+        message?.ch !== "alarms" ||
+        !["alarm", "update"].includes(message?.type) ||
+        typeof message?.data?.guid !== "string"
+      ) {
+        return;
+      }
+      window.clearTimeout(this.realtimeTimer);
+      const generation = this.requestGeneration;
+      this.realtimeTimer = window.setTimeout(() => {
+        void this.load(generation);
+      }, REALTIME_REFRESH_MS);
+    },
+  },
+});
+
+async function fetchAlarmCounts() {
+  const requests = [
+    fetchCount(),
+    fetchCount({ acked: false }),
+    fetchCount({ acked: true }),
+    ...[1, 2, 3, 4, 5].map((level) => fetchCount({ levels: [level] })),
+  ];
+  const [all, unacked, acked, ...levels] = await Promise.all(requests);
+  return {
+    status: { all, unacked, acked },
+    level: Object.fromEntries(
+      levels.map((count, index) => [index + 1, count]),
+    ),
+  };
+}
+
+async function fetchCount(filters = {}) {
+  const page = await fetchActiveAlarms({
+    ...filters,
+    page: 1,
+    pageSize: 1,
+  });
+  return page.total;
+}
+
+function emptyCounts() {
+  return {
+    status: { all: 0, unacked: 0, acked: 0 },
+    level: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 },
+  };
+}

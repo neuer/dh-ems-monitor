@@ -144,7 +144,18 @@ export function createOverviewSocket({
 }
 
 export function mergeOverviewEvents(snapshot, events) {
-  const merged = structuredClone(snapshot);
+  const merged = {
+    ...snapshot,
+    alarm_by_level: { ...snapshot.alarm_by_level },
+    devices: {
+      ...snapshot.devices,
+      offline_list: [...snapshot.devices.offline_list],
+    },
+    subsystems: snapshot.subsystems.map((item) => ({ ...item })),
+    link: { ...snapshot.link },
+    recent_alarms: snapshot.recent_alarms.map((alarm) => ({ ...alarm })),
+    trend_24h: snapshot.trend_24h.map((item) => ({ ...item })),
+  };
   const alarms = new Map(
     merged.recent_alarms.map((alarm) => [alarm.guid, alarm]),
   );

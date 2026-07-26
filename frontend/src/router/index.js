@@ -6,6 +6,7 @@ const OverviewView = () => import("../views/OverviewView.vue");
 const AssetView = () => import("../views/AssetView.vue");
 const RealtimeView = () => import("../views/RealtimeView.vue");
 const TrendView = () => import("../views/TrendView.vue");
+const AlarmView = () => import("../views/AlarmView.vue");
 
 const routes = [
   {
@@ -17,7 +18,7 @@ const routes = [
   {
     path: "/alarms",
     name: "alarms",
-    component: FoundationView,
+    component: AlarmView,
     meta: { title: "告警中心", titleEn: "ALARM CENTER", section: "monitor" },
   },
   {

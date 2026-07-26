@@ -595,6 +595,8 @@ def create_app(
         q: str | None = Query(default=None, max_length=256),
         page: int = Query(default=1, ge=1, le=1_000_000),
         page_size: int = Query(default=20, ge=1, le=200),
+        sort: Literal["level", "time", "status"] = Query(default="level"),
+        order: Literal["asc", "desc"] = Query(default="asc"),
         _principal: AuthenticatedPrincipal = Depends(require_authenticated),
     ) -> dict[str, Any]:
         parsed_levels = _alarm_csv(
@@ -610,6 +612,8 @@ def create_app(
                 q=q,
                 page=page,
                 page_size=page_size,
+                sort=sort,
+                order=order,
             )
         )
 

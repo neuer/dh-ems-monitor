@@ -1,6 +1,6 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import { nextTick } from "vue";
+import { nextTick, reactive } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 import {
   afterEach,
@@ -212,6 +212,22 @@ describe("overview transport contract", () => {
 
     expect(merged.recent_alarms[0].content).toBe("已更新");
     expect(merged.recent_alarms[0].acked).toBe(true);
+  });
+
+  it("merges lifecycle events from the reactive Pinia snapshot", () => {
+    const reactiveSnapshot = reactive(structuredClone(snapshot));
+    const updated = {
+      ...snapshot.recent_alarms[0],
+      acked: true,
+      ack_by: "tong",
+      ack_time: "2026-07-24T02:31:00+00:00",
+    };
+
+    expect(() =>
+      mergeOverviewEvents(reactiveSnapshot, [
+        { ch: "alarms", type: "update", data: updated },
+      ]),
+    ).not.toThrow();
   });
 });
 

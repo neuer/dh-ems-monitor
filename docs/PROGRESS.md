@@ -5,10 +5,20 @@
 ## 当前状态
 
 - 状态：`READY`
-- 原因：T4-01 已通过全量门禁，下一项按顺序执行 T4-02
-- 最近完成：T4-01 告警查询 API（本提交）
-- 当前任务：T4-02（下一项，尚未开始）
+- 原因：T4-02 已完成并通过最终门禁，下一项按顺序执行 T4-03
+- 最近完成：T4-02 告警确认 / 人工关闭与审计（本提交）
+- 当前任务：T4-03（下一项，尚未开始）
 - `IN_PROGRESS`：无
+- T4-02 开始时间：2026-07-26T10:31:30+08:00；基线提交：`e59c4eb`
+- T4-02 完成时间：2026-07-26T10:49:21+08:00
+- T4-02 RED：新操作测试先因 `AlarmMutation` 等领域边界不存在而 collection 失败；实现后终审测试继续准确复现批量 `FOR UPDATE` 未按 guid 固定锁顺序，交叠批次存在死锁风险
+- T4-02 GREEN：新增 admin-only 批量 ack 与必填备注 close；ack 原始批次 ≤100、按首次出现去重并整批行锁，未知 / 骨架 / 已人工关闭原子失败，已确认项幂等不重复审计，已恢复未确认仍可确认；close 只允许未恢复且未关闭的 occurred 告警；锁行按 guid 排序
+- T4-02 审计与实时：每个实际变化的状态与 action=ack / close、逐 guid 前后值、JWT 用户和 socket peer IP 使用同一 UTC 时间在一个数据库事务提交；成功后发布有界 `alarms/update`。提交后的 Redis 故障最多等待 2s、只记录 error type 并停止该批后续发布，REST 快照负责对账
+- T4-02 契约与安全：OpenAPI 补齐 strict body、guid / note / batch 上限及 401 / 403 / 404 / 409 / 422 / 503；非法 / 脏状态 fail closed，依赖错误不回显；DEC-035 与 DEV-SPEC 锁定并发、幂等和 Pub/Sub 降级语义；生产源码未实现或调用 `set_event_rules` / `/north/setting`
+- T4-02 真实验收：最终 API 镜像 / 容器 `12d8e9dd1b0a...`；admin 批量确认返回 count=2 并收到 2 条 WS ack update，人工关闭收到 1 条 close update；缺失整批 404 且零半提交，恢复态 close=409、骨架=404、viewer=403。反序交叠的两个真实并发批次均 200、count 为 2 / 0，最终仅 2 条状态与 2 条审计
+- T4-02 数据清理：首轮 7 条功能探针 + 3 条操作审计、终轮 2 条并发探针 + 2 条操作审计均精确删除，alarm / audit 残留为 0；API 最近日志无 ERROR / FATAL / PANIC / traceback
+- T4-02 最终验证：告警定向 pytest 32/32（`-W error`）与 Ruff 全绿；`make ci` → Python pytest 454/454（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 47/47、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿
+- T4-02 复审：权限、输入上限、批量原子性、行锁顺序、状态竞态、幂等审计、分发降级、错误脱敏与一期禁写边界逐项复核；最终 Critical / Important / Minor = 0 / 0 / 0
 - T3-01 认证运行时回归补丁完成时间：2026-07-26T10:30:53+08:00
 - T3-01 认证运行时回归 RED：T4-01 真实 API 验收发现 `.env.example` 的 29-byte HS256 开发密钥会在签发与解码时触发 PyJWT `InsecureKeyLengthWarning`；新增边界测试先证明 31-byte 密钥仍被 `JwtCodec` 接受
 - T3-01 认证运行时回归 GREEN：`JwtCodec` 统一要求 UTF-8 密钥至少 32 bytes，32-byte 边界通过；`.env.example` 同步安全开发占位值，本地 dev `.env` 已轮换且未纳入版本控制，既有生产占位值拒绝与 8h 约束保持不变
@@ -232,7 +242,7 @@
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
 | Sprint 2 | DONE | T2-07 | A5 断线恢复、补数 / 对账、自监控恢复、真实 Compose 与终审通过 |
 | Sprint 3 | DONE | T3-08 | desktop / mobile 看数、Mock WebSocket、双桌面与双移动视口、完整手势和全量 CI 通过 |
-| Sprint 4 | IN_PROGRESS | T4-01 | active / history 组合查询、详情四源时间线、真实 Timescale、迁移索引与全量 CI 通过；下一项 T4-02 |
+| Sprint 4 | IN_PROGRESS | T4-02 | admin 批量确认、人工关闭、事务审计、实时 update、真实并发与全量 CI 通过；下一项 T4-03 |
 | Sprint 5 | NOT_STARTED | — | — |
 | Sprint 6 | NOT_STARTED | — | — |
 

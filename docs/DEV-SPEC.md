@@ -142,6 +142,7 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 {"ch":"system","type":"health","data":{/* LinkBrief */}}
 ```
 
+- 平台本地告警确认 / 人工关闭绝不调用 EMS：ack 原始请求最多 100 个 guid，按首次出现去重并在一个数据库事务中 `FOR UPDATE`；未知 / `occurred=false` / 已人工关闭令整批失败，已确认项幂等跳过且不重复审计，已恢复未确认项仍允许确认。close 只接受未恢复、未人工关闭的 occurred 告警且备注 trim 后 2–4096 字符。每个实际变化与包含 socket peer IP 的前后值审计使用同一 UTC 时间原子提交；随后向 `dcm:ws:events` 发布 `alarms/update`。提交后的 Pub/Sub 失败仅记录 error type 并停止本批后续发布，不把已提交事实返回为失败；客户端沿用 ready→缓冲→REST 快照对账恢复。
 - 握手后必须在 5s 内用**首条文本消息**提交唯一字段 `token`；query string / Cookie 出现 `token` / `access_token` / `jwt`，或握手带 Authorization header，一律关闭 4401，防止客户端误把 JWT 留在访问日志。首帧验签失败或超时同样关闭 4401。随后 5s 内提交唯一字段 `sub`，必须是 1–100 个无重复合法频道；格式 / 频道错误关闭 4400。只有 API 已读取并校验 Redis `subscribe` 确认帧后，服务端才发送 `{"type":"ready","sub":["实际频道"]}`，不得仅以 redis-py `subscribe()` 返回作为就绪；后续 `sub` 原子替换频道集合并再次发送 ready。合法频道仅 `overview`、`alarms`、`system`、`device:<resource_id>`；admin / viewer 均只有平台只读订阅能力。
 - 单个入站 frame 与应用层消息上限均为 8 KiB；Uvicorn 队列 32、ping interval / timeout 均为 20s。全局最多 500 条连接，计数包含尚未鉴权 / 订阅的连接，防止用 10s 握手窗口绕过上限。
 - API 进程只建立一条惰性 Redis `dcm:ws:events` pub/sub 订阅并按频道扇出；Redis 消息必须恰含 `ch/type/data`，`data` 为对象、总长 ≤1 MiB、JSON 嵌套 ≤64 层，重复键 / NaN / Inf / 超深或损坏消息直接丢弃且不得记录 payload。每客户端出站队列固定 32，单次发送 2s；队满或发送超时移除客户端并关闭 1013，任何慢客户端不得阻塞 pub/sub。

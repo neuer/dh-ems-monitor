@@ -1,19 +1,32 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import asyncio
+import json
+import logging
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
 from sqlalchemy import text
 
+LOGGER = logging.getLogger(__name__)
+
 
 class InvalidAlarmQueryError(ValueError):
     """An alarm query is outside the supported read contract."""
 
 
+class InvalidAlarmOperationError(ValueError):
+    """An alarm mutation is outside the supported local contract."""
+
+
 class AlarmNotFoundError(LookupError):
     """An occurred alarm does not exist."""
+
+
+class AlarmStateConflictError(RuntimeError):
+    """An alarm cannot make the requested local state transition."""
 
 
 class AlarmDataError(RuntimeError):
@@ -55,6 +68,13 @@ class AlarmDetailRecords:
     deduplicates: tuple[dict[str, Any], ...]
 
 
+@dataclass(frozen=True, slots=True)
+class AlarmMutation:
+    action: Literal["ack", "close"]
+    guid: str
+    data: dict[str, Any]
+
+
 class AlarmRepository(Protocol):
     async def list_alarms(
         self,
@@ -65,6 +85,30 @@ class AlarmRepository(Protocol):
         self,
         guid: str,
     ) -> AlarmDetailRecords | None: ...
+
+    async def acknowledge(
+        self,
+        guids: tuple[str, ...],
+        *,
+        username: str,
+        note: str | None,
+        client_ip: str,
+        occurred_at: datetime,
+    ) -> tuple[AlarmMutation, ...]: ...
+
+    async def close(
+        self,
+        guid: str,
+        *,
+        username: str,
+        note: str,
+        client_ip: str,
+        occurred_at: datetime,
+    ) -> AlarmMutation: ...
+
+
+class AlarmEventPublisher(Protocol):
+    async def publish(self, mutation: AlarmMutation) -> None: ...
 
 
 class DatabaseProvider(Protocol):
@@ -262,10 +306,280 @@ class DatabaseAlarmRepository:
             deduplicates=_mapping_rows(dedup_result),
         )
 
+    async def acknowledge(
+        self,
+        guids: tuple[str, ...],
+        *,
+        username: str,
+        note: str | None,
+        client_ip: str,
+        occurred_at: datetime,
+    ) -> tuple[AlarmMutation, ...]:
+        params = {"guids": list(guids)}
+        async with self._database.session() as session:
+            selected_result = await session.execute(
+                text(
+                    """
+                    SELECT
+                      a.guid, a.acked, a.ack_by, a.ack_time, a.ack_note,
+                      a.recovered, a.manual_closed,
+                      a.closed_by, a.closed_time, a.closed_note
+                    FROM alarms AS a
+                    WHERE a.guid = ANY(CAST(:guids AS text[]))
+                      AND a.occurred
+                    ORDER BY a.guid
+                    FOR UPDATE
+                    """
+                ),
+                params,
+            )
+            selected = {
+                str(row["guid"]): dict(row)
+                for row in selected_result.mappings().all()
+            }
+            if set(selected) != set(guids):
+                raise AlarmNotFoundError
+            for row in selected.values():
+                _validate_selected_operation_state(row)
+            if any(bool(row["manual_closed"]) for row in selected.values()):
+                raise AlarmStateConflictError
+            changed = tuple(guid for guid in guids if not bool(selected[guid]["acked"]))
+            if not changed:
+                return ()
+            update_result = await session.execute(
+                text(
+                    """
+                    UPDATE alarms
+                    SET
+                      acked = true,
+                      ack_by = :username,
+                      ack_time = :occurred_at,
+                      ack_note = :note,
+                      updated_at = :occurred_at
+                    WHERE guid = ANY(CAST(:guids AS text[]))
+                      AND occurred
+                      AND NOT manual_closed
+                      AND NOT acked
+                    RETURNING guid
+                    """
+                ),
+                {
+                    "guids": list(changed),
+                    "username": username,
+                    "occurred_at": occurred_at,
+                    "note": note,
+                },
+            )
+            updated = {
+                str(row["guid"]) for row in update_result.mappings().all()
+            }
+            if updated != set(changed):
+                raise AlarmStateConflictError
+            audit_params = [
+                {
+                    "username": username,
+                    "object_id": guid,
+                    "before": _audit_state(
+                        state="acked",
+                        enabled=False,
+                        actor=None,
+                        occurred_at=None,
+                        note=None,
+                    ),
+                    "after": _audit_state(
+                        state="acked",
+                        enabled=True,
+                        actor=username,
+                        occurred_at=occurred_at,
+                        note=note,
+                    ),
+                    "client_ip": client_ip,
+                    "occurred_at": occurred_at,
+                }
+                for guid in changed
+            ]
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO audit_logs (
+                      created_at, username, action, object_type, object_id,
+                      before, after, client_ip
+                    )
+                    VALUES (
+                      :occurred_at, :username, 'ack', 'alarm', :object_id,
+                      CAST(:before AS jsonb), CAST(:after AS jsonb),
+                      :client_ip
+                    )
+                    """
+                ),
+                audit_params,
+            )
+            await session.commit()
+        timestamp = occurred_at.isoformat()
+        return tuple(
+            AlarmMutation(
+                action="ack",
+                guid=guid,
+                data={
+                    "guid": guid,
+                    "acked": True,
+                    "ack_by": username,
+                    "ack_time": timestamp,
+                    "ack_note": note,
+                },
+            )
+            for guid in changed
+        )
+
+    async def close(
+        self,
+        guid: str,
+        *,
+        username: str,
+        note: str,
+        client_ip: str,
+        occurred_at: datetime,
+    ) -> AlarmMutation:
+        async with self._database.session() as session:
+            selected_result = await session.execute(
+                text(
+                    """
+                    SELECT
+                      a.guid, a.acked, a.ack_by, a.ack_time, a.ack_note,
+                      a.recovered, a.manual_closed,
+                      a.closed_by, a.closed_time, a.closed_note
+                    FROM alarms AS a
+                    WHERE a.guid = :guid
+                      AND a.occurred
+                    FOR UPDATE
+                    """
+                ),
+                {"guid": guid},
+            )
+            selected_rows = selected_result.mappings().all()
+            if not selected_rows:
+                raise AlarmNotFoundError
+            if len(selected_rows) != 1:
+                raise AlarmDataError("duplicate alarm state")
+            selected = dict(selected_rows[0])
+            _validate_selected_operation_state(selected)
+            if bool(selected["recovered"]) or bool(selected["manual_closed"]):
+                raise AlarmStateConflictError
+            update_result = await session.execute(
+                text(
+                    """
+                    UPDATE alarms
+                    SET
+                      manual_closed = true,
+                      closed_by = :username,
+                      closed_time = :occurred_at,
+                      closed_note = :closed_note,
+                      updated_at = :occurred_at
+                    WHERE guid = :guid
+                      AND occurred
+                      AND NOT recovered
+                      AND NOT manual_closed
+                    RETURNING guid
+                    """
+                ),
+                {
+                    "guid": guid,
+                    "username": username,
+                    "occurred_at": occurred_at,
+                    "closed_note": note,
+                },
+            )
+            updated = update_result.mappings().all()
+            if len(updated) != 1 or str(updated[0]["guid"]) != guid:
+                raise AlarmStateConflictError
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO audit_logs (
+                      created_at, username, action, object_type, object_id,
+                      before, after, client_ip
+                    )
+                    VALUES (
+                      :occurred_at, :username, 'close', 'alarm', :object_id,
+                      CAST(:before AS jsonb), CAST(:after AS jsonb),
+                      :client_ip
+                    )
+                    """
+                ),
+                {
+                    "username": username,
+                    "object_id": guid,
+                    "before": _audit_state(
+                        state="manual_closed",
+                        enabled=False,
+                        actor=None,
+                        occurred_at=None,
+                        note=None,
+                    ),
+                    "after": _audit_state(
+                        state="manual_closed",
+                        enabled=True,
+                        actor=username,
+                        occurred_at=occurred_at,
+                        note=note,
+                    ),
+                    "client_ip": client_ip,
+                    "occurred_at": occurred_at,
+                },
+            )
+            await session.commit()
+        timestamp = occurred_at.isoformat()
+        return AlarmMutation(
+            action="close",
+            guid=guid,
+            data={
+                "guid": guid,
+                "manual_closed": True,
+                "closed_by": username,
+                "closed_time": timestamp,
+                "closed_note": note,
+            },
+        )
+
+
+class RedisAlarmEventPublisher:
+    """Publish committed local alarm changes to the existing WS fan-out."""
+
+    def __init__(self, redis: Any, *, timeout: float = 2.0) -> None:
+        self._redis = redis
+        self._timeout = timeout
+
+    async def publish(self, mutation: AlarmMutation) -> None:
+        _validate_mutation(mutation)
+        payload = json.dumps(
+            {
+                "ch": "alarms",
+                "type": "update",
+                "data": mutation.data,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        if len(payload.encode("utf-8")) > 1_048_576:
+            raise ValueError("alarm update is too large")
+        await asyncio.wait_for(
+            self._redis.publish("dcm:ws:events", payload),
+            timeout=self._timeout,
+        )
+
 
 class AlarmQueryService:
-    def __init__(self, *, repository: AlarmRepository) -> None:
+    def __init__(
+        self,
+        *,
+        repository: AlarmRepository,
+        publisher: AlarmEventPublisher | None = None,
+        wall_clock: Callable[[], datetime] | None = None,
+    ) -> None:
         self._repository = repository
+        self._publisher = publisher
+        self._wall_clock = wall_clock or (lambda: datetime.now(UTC))
 
     async def active(
         self,
@@ -356,6 +670,88 @@ class AlarmQueryService:
         alarm = _serialize_alarm(records.alarm)
         alarm["timeline"] = _timeline(records, alarm)
         return alarm
+
+    async def acknowledge(
+        self,
+        guids: Iterable[str],
+        *,
+        username: str,
+        note: str | None,
+        client_ip: str,
+    ) -> dict[str, Any]:
+        normalized_guids = _operation_guids(guids)
+        normalized_username = _operation_identity(
+            username,
+            field="username",
+            maximum=128,
+        )
+        normalized_note = _operation_note(note, required=False)
+        normalized_client_ip = _operation_identity(
+            client_ip,
+            field="client_ip",
+            maximum=256,
+        )
+        occurred_at = _operation_time(self._wall_clock())
+        mutations = await self._repository.acknowledge(
+            normalized_guids,
+            username=normalized_username,
+            note=normalized_note,
+            client_ip=normalized_client_ip,
+            occurred_at=occurred_at,
+        )
+        for mutation in mutations:
+            _validate_mutation(mutation, expected_action="ack")
+        await self._publish(mutations)
+        return {"ok": True, "count": len(mutations)}
+
+    async def close(
+        self,
+        guid: str,
+        *,
+        username: str,
+        note: str,
+        client_ip: str,
+    ) -> dict[str, bool]:
+        normalized_guid = _operation_identifier(guid, field="alarm guid")
+        normalized_username = _operation_identity(
+            username,
+            field="username",
+            maximum=128,
+        )
+        normalized_note = _operation_note(note, required=True)
+        assert normalized_note is not None
+        normalized_client_ip = _operation_identity(
+            client_ip,
+            field="client_ip",
+            maximum=256,
+        )
+        occurred_at = _operation_time(self._wall_clock())
+        mutation = await self._repository.close(
+            normalized_guid,
+            username=normalized_username,
+            note=normalized_note,
+            client_ip=normalized_client_ip,
+            occurred_at=occurred_at,
+        )
+        _validate_mutation(mutation, expected_action="close")
+        await self._publish((mutation,))
+        return {"ok": True}
+
+    async def _publish(
+        self,
+        mutations: Iterable[AlarmMutation],
+    ) -> None:
+        if self._publisher is None:
+            return
+        for mutation in mutations:
+            try:
+                await self._publisher.publish(mutation)
+            except Exception as exc:
+                LOGGER.warning(
+                    "committed alarm update publish failed: %s",
+                    type(exc).__name__,
+                )
+                break
 
     async def _page(
         self,
@@ -763,6 +1159,191 @@ def _serialize_alarm(row: Mapping[str, Any]) -> dict[str, Any]:
             _optional_stored_datetime(row.get("ems_confirm_time"))
         ),
     }
+
+
+def _audit_state(
+    *,
+    state: Literal["acked", "manual_closed"],
+    enabled: bool,
+    actor: str | None,
+    occurred_at: datetime | None,
+    note: str | None,
+) -> str:
+    return json.dumps(
+        {
+            state: enabled,
+            "by": actor,
+            "time": None if occurred_at is None else occurred_at.isoformat(),
+            "note": note,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def _operation_guids(values: Iterable[str]) -> tuple[str, ...]:
+    if isinstance(values, (str, bytes)):
+        raise InvalidAlarmOperationError("invalid alarm guids")
+    try:
+        candidates = list(values)
+    except TypeError as exc:
+        raise InvalidAlarmOperationError("invalid alarm guids") from exc
+    if not candidates or len(candidates) > 100:
+        raise InvalidAlarmOperationError("invalid alarm guids")
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for value in candidates:
+        guid = _operation_identifier(value, field="alarm guid")
+        if guid not in seen:
+            seen.add(guid)
+            normalized.append(guid)
+    return tuple(normalized)
+
+
+def _operation_identifier(value: object, *, field: str) -> str:
+    if not isinstance(value, str):
+        raise InvalidAlarmOperationError(f"invalid {field}")
+    normalized = value.strip()
+    if not normalized or len(normalized) > 256 or _has_control(normalized):
+        raise InvalidAlarmOperationError(f"invalid {field}")
+    return normalized
+
+
+def _operation_identity(
+    value: object,
+    *,
+    field: str,
+    maximum: int,
+) -> str:
+    normalized = _operation_identifier(value, field=field)
+    if len(normalized) > maximum:
+        raise InvalidAlarmOperationError(f"invalid {field}")
+    return normalized
+
+
+def _operation_note(
+    value: object,
+    *,
+    required: bool,
+) -> str | None:
+    if value is None:
+        if required:
+            raise InvalidAlarmOperationError("invalid alarm note")
+        return None
+    if not isinstance(value, str):
+        raise InvalidAlarmOperationError("invalid alarm note")
+    normalized = value.strip()
+    if not normalized:
+        if required:
+            raise InvalidAlarmOperationError("invalid alarm note")
+        return None
+    minimum = 2 if required else 1
+    if (
+        len(normalized) < minimum
+        or len(normalized) > 4_096
+        or _has_control(normalized)
+    ):
+        raise InvalidAlarmOperationError("invalid alarm note")
+    return normalized
+
+
+def _operation_time(value: object) -> datetime:
+    if (
+        not isinstance(value, datetime)
+        or value.tzinfo is None
+        or value.utcoffset() is None
+    ):
+        raise InvalidAlarmOperationError("invalid operation time")
+    return value.astimezone(UTC)
+
+
+def _validate_selected_operation_state(row: Mapping[str, Any]) -> None:
+    for field in ("acked", "recovered", "manual_closed"):
+        if not isinstance(row.get(field), bool):
+            raise AlarmDataError(f"invalid alarm {field}")
+    ack_by = row.get("ack_by")
+    ack_time = row.get("ack_time")
+    ack_note = row.get("ack_note")
+    if row["acked"]:
+        _stored_text(ack_by, field="ack_by", maximum=256)
+        _stored_datetime(ack_time, field="ack_time")
+        _optional_stored_text(
+            ack_note,
+            field="ack_note",
+            maximum=4_096,
+        )
+    elif any(value is not None for value in (ack_by, ack_time, ack_note)):
+        raise AlarmDataError("unacked alarm has acknowledgement state")
+    closed_by = row.get("closed_by")
+    closed_time = row.get("closed_time")
+    closed_note = row.get("closed_note")
+    if row["manual_closed"]:
+        _stored_text(closed_by, field="closed_by", maximum=256)
+        _stored_datetime(closed_time, field="closed_time")
+        _stored_text(closed_note, field="closed_note", maximum=4_096)
+    elif any(
+        value is not None for value in (closed_by, closed_time, closed_note)
+    ):
+        raise AlarmDataError("open alarm has close state")
+
+
+def _validate_mutation(
+    mutation: object,
+    *,
+    expected_action: Literal["ack", "close"] | None = None,
+) -> None:
+    if not isinstance(mutation, AlarmMutation):
+        raise AlarmDataError("invalid alarm mutation")
+    if (
+        mutation.action not in {"ack", "close"}
+        or (
+            expected_action is not None
+            and mutation.action != expected_action
+        )
+    ):
+        raise AlarmDataError("invalid alarm mutation action")
+    try:
+        guid = _operation_identifier(mutation.guid, field="mutation guid")
+    except InvalidAlarmOperationError as exc:
+        raise AlarmDataError("invalid alarm mutation guid") from exc
+    if (
+        not isinstance(mutation.data, dict)
+        or mutation.data.get("guid") != guid
+    ):
+        raise AlarmDataError("invalid alarm mutation data")
+    expected_fields = {
+        "ack": {
+            "guid",
+            "acked",
+            "ack_by",
+            "ack_time",
+            "ack_note",
+        },
+        "close": {
+            "guid",
+            "manual_closed",
+            "closed_by",
+            "closed_time",
+            "closed_note",
+        },
+    }[mutation.action]
+    if set(mutation.data) != expected_fields:
+        raise AlarmDataError("invalid alarm mutation data")
+    prefix = "ack" if mutation.action == "ack" else "closed"
+    state = "acked" if mutation.action == "ack" else "manual_closed"
+    if mutation.data.get(state) is not True:
+        raise AlarmDataError("invalid alarm mutation state")
+    _stored_text(
+        mutation.data.get(f"{prefix}_by"),
+        field=f"{prefix}_by",
+        maximum=256,
+    )
+    _iso_to_datetime(mutation.data.get(f"{prefix}_time"))
+    note = mutation.data.get(f"{prefix}_note")
+    if mutation.action == "close":
+        _stored_text(note, field="closed_note", maximum=4_096)
+    else:
+        _optional_stored_text(note, field="ack_note", maximum=4_096)
 
 
 def parse_csv_integers(

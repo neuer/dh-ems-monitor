@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime
 from enum import IntEnum
-from typing import Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol
 
 from fastapi import (
     Depends,
@@ -45,8 +45,11 @@ from app.api.assets import (
 from app.api.alarms import (
     AlarmNotFoundError,
     AlarmQueryService,
+    AlarmStateConflictError,
     DatabaseAlarmRepository,
+    InvalidAlarmOperationError,
     InvalidAlarmQueryError,
+    RedisAlarmEventPublisher,
     parse_csv_integers,
 )
 from app.api.overview import (
@@ -158,6 +161,24 @@ class AlarmServiceProtocol(Protocol):
 
     async def detail(self, guid: str) -> dict[str, Any]: ...
 
+    async def acknowledge(
+        self,
+        guids: list[str],
+        *,
+        username: str,
+        note: str | None,
+        client_ip: str,
+    ) -> dict[str, Any]: ...
+
+    async def close(
+        self,
+        guid: str,
+        *,
+        username: str,
+        note: str,
+        client_ip: str,
+    ) -> dict[str, Any]: ...
+
 
 class WebSocketGatewayProtocol(Protocol):
     async def start(self) -> None: ...
@@ -215,6 +236,59 @@ class LoginRequest(BaseModel):
         return normalized
 
 
+AlarmGuid = Annotated[str, Field(min_length=1, max_length=256)]
+
+
+class AckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    guids: list[AlarmGuid] = Field(min_length=1, max_length=100)
+    note: str | None = Field(default=None, max_length=4_096)
+
+    @field_validator("guids")
+    @classmethod
+    def normalize_guids(cls, values: list[str]) -> list[str]:
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for value in values:
+            guid = value.strip()
+            if not guid or any(ord(character) < 32 for character in guid):
+                raise ValueError("invalid alarm guid")
+            if guid not in seen:
+                seen.add(guid)
+                normalized.append(guid)
+        return normalized
+
+    @field_validator("note")
+    @classmethod
+    def normalize_optional_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            return None
+        if any(ord(character) < 32 for character in normalized):
+            raise ValueError("invalid alarm note")
+        return normalized
+
+
+class CloseAlarmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note: str = Field(min_length=2, max_length=4_096)
+
+    @field_validator("note")
+    @classmethod
+    def normalize_note(cls, value: str) -> str:
+        normalized = value.strip()
+        if (
+            len(normalized) < 2
+            or any(ord(character) < 32 for character in normalized)
+        ):
+            raise ValueError("invalid alarm note")
+        return normalized
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -259,6 +333,7 @@ def create_app(
         or resolved_auth_service is None
         or resolved_asset_service is None
         or resolved_overview_service is None
+        or resolved_alarm_service is None
         or resolved_websocket_gateway is None
     ):
         if active_redis is None:
@@ -308,7 +383,8 @@ def create_app(
         )
     if resolved_alarm_service is None:
         resolved_alarm_service = AlarmQueryService(
-            repository=DatabaseAlarmRepository(resolved_database)
+            repository=DatabaseAlarmRepository(resolved_database),
+            publisher=RedisAlarmEventPublisher(active_redis),
         )
     if resolved_websocket_gateway is None:
         resolved_websocket_gateway = WebSocketGateway(
@@ -585,6 +661,37 @@ def create_app(
     ) -> dict[str, Any]:
         return await _alarm_response(app.state.alarm_service.detail(guid))
 
+    @app.post("/api/v1/alarms/ack")
+    async def acknowledge_alarms(
+        payload: AckRequest,
+        request: Request,
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await _alarm_operation_response(
+            app.state.alarm_service.acknowledge(
+                payload.guids,
+                username=principal.username,
+                note=payload.note,
+                client_ip=_client_ip(request),
+            )
+        )
+
+    @app.post("/api/v1/alarms/{guid}/close")
+    async def close_alarm(
+        payload: CloseAlarmRequest,
+        request: Request,
+        guid: str = Path(min_length=1, max_length=256),
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await _alarm_operation_response(
+            app.state.alarm_service.close(
+                guid,
+                username=principal.username,
+                note=payload.note,
+                client_ip=_client_ip(request),
+            )
+        )
+
     @app.post("/api/v1/system/sync")
     async def manual_config_sync(
         request: Request,
@@ -738,4 +845,29 @@ async def _alarm_response(operation: Awaitable[Any]) -> Any:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="alarm query unavailable",
+        ) from None
+
+
+async def _alarm_operation_response(operation: Awaitable[Any]) -> Any:
+    try:
+        return await operation
+    except AlarmNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="alarm not found",
+        ) from None
+    except AlarmStateConflictError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="alarm state conflict",
+        ) from None
+    except InvalidAlarmOperationError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="invalid alarm operation",
+        ) from None
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="alarm operation unavailable",
         ) from None

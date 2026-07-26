@@ -1,9 +1,9 @@
 :root {
   color-scheme: light;
 
-  --font-sans: "Barlow", "Noto Sans SC", system-ui, sans-serif;
-  --font-display: "Barlow Semi Condensed", "Noto Sans SC", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-sans: "Barlow", "Noto Sans SC";
+  --font-display: "Barlow Semi Condensed", "Noto Sans SC";
+  --font-mono: "JetBrains Mono";
 
   --color-canvas: #eef1f5;
   --color-surface: #ffffff;

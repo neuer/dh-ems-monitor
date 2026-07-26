@@ -4,11 +4,20 @@
 
 ## 当前状态
 
-- 状态：`READY`
-- 原因：T6-05 已完成并通过统一 CI，下一项按顺序进入 T6-06 交付物
-- 最近完成：T6-05 e2e 固化
-- 当前任务：T6-06（待登记开始）
+- 状态：`DONE`
+- 原因：Sprint 0–6 的无人值守开发 DoD 已全部完成；人工发布门禁保持未完成、未伪报
+- 最近完成：T6-06 生产交付物
+- 当前任务：无
 - `IN_PROGRESS`：无
+- T6-06 开始时间：2026-07-26T19:15:08+08:00；基线提交：`9052a1a`
+- T6-06 完成时间：2026-07-26T19:52:51+08:00
+- T6-06 RED：生产交付规格先以缺少 prod Compose、TLS Nginx、离线字体、全备 / WAL、运维手册与验证入口产生 5 项失败；全量 CI 首轮再抓到规格测试未使用 import，次轮复现 A3 风暴详情与摘要跨异步快照比较的竞态。提交前复审继续用失败契约固定一次性 CA 必须退出清理，以及手动全备必须覆盖 scheduler entrypoint
+- T6-06 编排与边界：新增无 Mock / 无 Vite 的生产 Compose；Nginx 1.27 只发布 HTTPS，collector 只发布 EMS 推送接收端口，PostgreSQL / Redis / API 均不发布；core 为 internal 网络，三后端按需接入 egress，collector / worker 保持单实例。Nginx 只启用 TLS 1.2 / 1.3，CSP 固定 `font-src 'self'`，REST / WebSocket 反代、SPA fallback、安全头和只读运行边界齐备
+- T6-06 字体与镜像：精确锁定 Fontsource 5.3.0 的 Barlow 400–700、Barlow Semi Condensed 500–700、JetBrains Mono 400–600、Noto Sans SC 400 / 500 / 700；移除 Google Fonts，字体先于 tokens 引入，由 Vite 打入静态镜像并保留四份 OFL。真实无外网浏览器拦截下九组字体 probe 全部 loaded，页面未产生任何外部请求
+- T6-06 备份与运维：TimescaleDB 开启 `archive_mode`、WAL 归档与 SCRAM 复制连接；backup 服务默认每日执行 `pg_basebackup`，先写 partial、校验 `backup_manifest` / `pg_verifybackup` 后原子落位，基线 / WAL 分别保留 7 / 14 天。`docs/OPS.md` 覆盖部署、内部 CA、升级、备份、PITR 恢复、常见故障与人工发布门禁；手动全备用显式 entrypoint 保证一次性退出
+- T6-06 生产验证：`make prod-verify` 以一次性 CA 和随机凭据真实构建 / 启动生产 Compose，HTTPS health、CSP、宿主端口隔离、九组断网字体、WAL switch、完整基线与 `pg_verifybackup` 全绿；最终基线 `/backups/base/20260726T115210Z` 校验成功。退出后生产验证容器、网络、卷与临时证书目录全部清除；旧版验证器遗留的 `tmp/prod-verify` 也已按精确路径清理，常规 dev Compose 未中断
+- T6-06 最终 CI：`make ci` 退出 0 → Python pytest 633/633、前端源码契约 12/12 + Vitest/jsdom 99/99、Vite production build 738 modules、黑盒 10/10 + 重启 1/1、Playwright 五项目 5/5、Ruff、规格 39/39、OpenAPI / Compose / diff check 全绿。A13-smoke 为 500 设备 / 10,000 测点，写入 930.53 rows/s，队列 8→0，告警 / 曲线 / 活动告警 / 实时 / ACK / Webhook P95 分别为 0.1744s / 0.0108s / 0.0027s / 10.3224s / 3.3659ms / 0.1443s，三类失败计数均为 0
+- T6-06 复审：生产网络与端口、TLS / CSP、字体族 / 字重 / 离线加载、凭据与证书不入库、全备原子性 / 校验 / 保留、WAL、恢复文档、验证环境清理、A3 单快照闭环和一期禁 EMS 写逐项复核；最终 Critical / Important / Minor = 0 / 0 / 0。A9、A13-soak、企业真实内部 CA 与真机 M0 / R-01 / R-02 继续作为人工门禁
 - T6-05 开始时间：2026-07-26T18:06:03+08:00；基线提交：`b5dbbc8`
 - T6-05 完成时间：2026-07-26T19:13:34+08:00
 - T6-05 RED：规格契约先以缺少隔离 e2e runner、A1–A12 场景、Playwright 固定版本 / 五视口基线、A13 smoke / soak 和 CI 入口产生 5 项失败；真实首轮验收继续暴露 Mock 高频 flap / storm 浮点累计多发 1 条、宿主 Docker webhook / collector 测试地址未进入临时策略、Playwright Touch 构造不完整、1280×720 缩放字符串精度、手机下拉刷新滚动前置状态和大屏动态截图不稳定，均先复现再收口。最终统一 CI 又抓到 T0-04 旧规格拒绝新增门禁和只读扫描不允许测试源码出现完整禁用接口字面量，均更新为兼容新增门禁且继续 fail closed 的契约
@@ -396,6 +405,6 @@
 | Sprint 3 | DONE | T3-08 | desktop / mobile 看数、Mock WebSocket、双桌面与双移动视口、完整手势和全量 CI 通过 |
 | Sprint 4 | DONE | T4-06 | 活动 / 历史 desktop + mobile、A4 / A12、真实 Mock / API / DB 与全量 CI 通过；浏览器真实视口按入口安全策略留待 T6-05 / A14 |
 | Sprint 5 | DONE | T5-05 | 通知矩阵 / 组 / 模板 / 指定成员测试 / 脱敏流水、真实 API / DB / Redis 与全量 CI 通过 |
-| Sprint 6 | IN_PROGRESS | T6-05 | A1–A12 黑盒、A6 重启、A14 五视口视觉与交互、A13-smoke、统一 CI 和应用内浏览器验收通过 |
+| Sprint 6 | DONE | T6-06 | A1–A12 黑盒、A6 重启、A14 五视口、A13-smoke、生产 TLS / 隔离 / 离线字体 / 全备验证和统一 CI 全绿；人工发布门禁保持分离 |
 
 执行时只允许出现一个 `IN_PROGRESS` 任务。每项提交后更新：任务号、commit、测试命令与结果；中断恢复必须以本文件、Git 和新鲜测试结果三者交叉确认。

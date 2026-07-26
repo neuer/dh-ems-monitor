@@ -5,7 +5,7 @@ VENV ?= $(CURDIR)/.venv
 UV_CACHE_DIR ?= $(CURDIR)/tmp/uv-cache
 NPM_CONFIG_CACHE ?= $(CURDIR)/tmp/npm-cache
 
-.PHONY: dev backend-sync backend-test mock-selftest frontend-install frontend-test frontend-build e2e perf-smoke perf-soak test ci
+.PHONY: dev backend-sync backend-test mock-selftest frontend-install frontend-test frontend-build e2e perf-smoke perf-soak prod-verify test ci
 
 .env: .env.example
 	cp .env.example .env
@@ -50,6 +50,9 @@ perf-smoke: backend-sync
 
 perf-soak: backend-sync
 	tests/perf/soak.sh
+
+prod-verify: backend-sync frontend-install
+	tests/prod/verify.sh
 
 test: backend-test
 	$(PYTHON) -m unittest discover -s tests/spec -p 'test_*.py' -v

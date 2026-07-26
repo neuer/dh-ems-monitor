@@ -251,28 +251,56 @@ def test_a3_storm_keeps_details_and_routes_a_summary(
         )
         assert facts["total"] >= 60
 
-        summary = eventually(
+        closure = eventually(
             lambda: (
-                rows[0]
+                row
                 if (
-                    rows := db_fetch(
+                    row := db_fetch(
                         """
-                        SELECT id, alarm_count, routed_at
-                        FROM storm_summary_outbox
-                        WHERE created_at >= $1
-                          AND routed_at IS NOT NULL
-                        ORDER BY id DESC
-                        LIMIT 1
+                        WITH detail AS (
+                          SELECT count(*)::int AS merged,
+                                 count(storm_summary_id)::int AS linked
+                          FROM alarms
+                          WHERE occurred
+                            AND created_at >= $1
+                            AND storm_merged
+                        ),
+                        summary_total AS (
+                          SELECT coalesce(sum(summary.alarm_count), 0)::int
+                                   AS summarized,
+                                 count(*) FILTER (
+                                   WHERE summary.routed_at IS NULL
+                                 )::int AS pending
+                          FROM storm_summary_outbox AS summary
+                          WHERE summary.id IN (
+                            SELECT DISTINCT storm_summary_id
+                            FROM alarms
+                            WHERE occurred
+                              AND created_at >= $1
+                              AND storm_merged
+                              AND storm_summary_id IS NOT NULL
+                          )
+                        )
+                        SELECT detail.merged,
+                               detail.linked,
+                               summary_total.summarized,
+                               summary_total.pending
+                        FROM detail
+                        CROSS JOIN summary_total
                         """,
                         started,
-                    )
-                )
+                    )[0]
+                )["merged"]
+                > 0
+                and row["linked"] == row["merged"]
+                and row["summarized"] == row["linked"]
+                and row["pending"] == 0
                 else None
             ),
             timeout=30,
-            description="A3 storm summary",
+            description="A3 storm summary closure",
         )
-        assert summary["alarm_count"] == facts["merged"]
+        assert closure["summarized"] == closure["merged"]
         notifications = db_fetch(
             """
             SELECT count(*)::int AS count

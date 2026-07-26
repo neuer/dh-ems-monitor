@@ -1,0 +1,202 @@
+# 动环监控平台 · 生产编排
+# 用法见 docs/OPS.md；本文件不读取开发环境文件，也不包含模拟服务或开发服务器。
+name: ${COMPOSE_PROJECT_NAME:-dcm-prod}
+
+x-backend-environment: &backend-environment
+  ENV: prod
+  DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+  REDIS_URL: ${REDIS_URL:?REDIS_URL is required}
+  SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required}
+  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+  JWT_EXPIRE_HOURS: "8"
+  MOCK_AD: "0"
+  MOCK_AD_USERS: ""
+  AD_URL: ${AD_URL:?AD_URL is required}
+  AD_BASE_DN: ${AD_BASE_DN:?AD_BASE_DN is required}
+  AD_BIND_USER: ${AD_BIND_USER:?AD_BIND_USER is required}
+  AD_BIND_PASSWORD: ${AD_BIND_PASSWORD:?AD_BIND_PASSWORD is required}
+  AD_GROUP_ADMIN: ${AD_GROUP_ADMIN:-GRP-DCM-Admin}
+  AD_GROUP_VIEWER: ${AD_GROUP_VIEWER:-GRP-DCM-Viewer}
+  NOTIFY_MODE: real
+  TZ_DISPLAY: Asia/Shanghai
+  EXPORT_DIR: /var/lib/dcm/exports
+
+x-backend-service: &backend-service
+  build:
+    context: ../backend
+  environment: *backend-environment
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  depends_on:
+    timescaledb:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
+services:
+  backup-init:
+    image: timescale/timescaledb:2.17.2-pg16
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - >-
+        install -d -o 70 -g 70 -m 0700
+        /backups /backups/base /backups/wal
+    volumes:
+      - backup-data:/backups
+    restart: "no"
+
+  timescaledb:
+    image: timescale/timescaledb:2.17.2-pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-dcm}
+      POSTGRES_USER: ${POSTGRES_USER:-dcm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    command:
+      - postgres
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=test ! -f /backups/wal/%f && cp %p /backups/wal/%f
+      - -c
+      - archive_timeout=300s
+    volumes:
+      - ./postgres/00-replication-hba.sh:/docker-entrypoint-initdb.d/00-replication-hba.sh:ro
+      - ../schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - tsdb-data:/var/lib/postgresql/data
+      - backup-data:/backups
+    networks: [core]
+    depends_on:
+      backup-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  redis:
+    image: redis:7-alpine
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    volumes:
+      - redis-data:/data
+    networks: [core]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - redis-cli --no-auth-warning -a "$${REDIS_PASSWORD}" ping
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  api:
+    <<: *backend-service
+    command: ["python", "-m", "app.entry.api"]
+    volumes:
+      - export-files:/var/lib/dcm/exports
+    networks: [core, edge, egress]
+
+  collector:
+    # 同一 EMS 账号登录会互踢：生产全局只允许一个 collector 副本。
+    <<: *backend-service
+    command: ["python", "-m", "app.entry.collector"]
+    ports:
+      - "${COLLECTOR_RECV_PORT:-8800}:8800"
+    networks: [core, egress]
+
+  worker:
+    # 持久 cursor 为单 consumer 契约：生产全局只允许一个 worker 副本。
+    <<: *backend-service
+    command: ["python", "-m", "app.entry.worker"]
+    volumes:
+      - export-files:/var/lib/dcm/exports
+    networks: [core, egress]
+
+  nginx:
+    # 构建后的运行时基座固定为 nginx:1.27-alpine。
+    build:
+      context: ..
+      dockerfile: deploy/nginx/Dockerfile
+    image: dcm-nginx:${IMAGE_TAG:-local}
+    ports:
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - type: bind
+        source: ${TLS_CERT_PATH:?TLS_CERT_PATH is required}
+        target: /etc/nginx/tls/tls.crt
+        read_only: true
+      - type: bind
+        source: ${TLS_KEY_PATH:?TLS_KEY_PATH is required}
+        target: /etc/nginx/tls/tls.key
+        read_only: true
+    networks: [edge]
+    depends_on:
+      api:
+        condition: service_started
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget --no-check-certificate --spider --quiet https://127.0.0.1/
+      interval: 10s
+      timeout: 5s
+      retries: 18
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  backup:
+    image: timescale/timescaledb:2.17.2-pg16
+    user: "70:70"
+    entrypoint: ["/opt/dcm/backup/scheduler.sh"]
+    environment:
+      BACKUP_DB_HOST: timescaledb
+      BACKUP_DB_PORT: "5432"
+      BACKUP_DB_NAME: ${POSTGRES_DB:-dcm}
+      BACKUP_DB_USER: ${POSTGRES_USER:-dcm}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      BACKUP_ROOT: /backups
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+      WAL_RETENTION_DAYS: ${WAL_RETENTION_DAYS:-14}
+    volumes:
+      - ./backup:/opt/dcm/backup:ro
+      - backup-data:/backups
+    networks: [core]
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  core:
+    internal: true
+  edge:
+  egress:
+
+volumes:
+  tsdb-data:
+  redis-data:
+  export-files:
+  backup-data:

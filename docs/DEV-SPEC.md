@@ -217,3 +217,23 @@ vite proxy：`/api` 与 `/api/v1/ws`(ws:true) → `http://api:8000`。UI 唯一�
 ## 13. 生产 TLS 输入
 
 prod 编排只挂载外部提供的内部 CA 证书与私钥，路径由 `TLS_CERT_PATH` / `TLS_KEY_PATH` 指定，仓库不生成、不提交生产私钥。无人值守开发阶段允许用临时测试证书验证 nginx 配置、HTTPS 与服务隔离；真实内网 CA 签发、主机名匹配和终端信任链验证属于发布门禁。
+
+## 14. 生产静态交付与备份
+
+- `deploy/docker-compose.prod.yml` 不包含 mock-ems 或 Vite。宿主机只发布
+  Nginx HTTPS 与 collector 的 EMS 推送接收端口；PostgreSQL、Redis 与
+  API 不发布端口，数据库和队列只加入 `internal` core 网络。后端进程
+  另接 egress 网络访问 EMS、LDAPS 和通知目标。
+- 前端生产镜像必须自托管原型同族同字重字体：Barlow 400/500/600/700、
+  Barlow Semi Condensed 500/600/700、JetBrains Mono 400/500/600、
+  Noto Sans SC 400/500/700。Nginx CSP 固定 `font-src 'self'`，生产验收
+  阻断非同源请求并逐字重等待 `document.fonts`，不得用系统字体代替。
+- PostgreSQL 固定 `archive_mode=on`，WAL 写入 `backup-data`；backup
+  服务启动立即执行一次 `pg_basebackup`，成功前必须通过
+  `pg_verifybackup` 与 `backup_manifest` 校验，之后默认每 86400 秒执行。
+  基线默认保留 7 天、WAL 默认 14 天，生产可显式延长但不得把 Docker 卷
+  当作唯一灾备副本。
+- `make prod-verify` 使用独立 Compose 项目和一次性占位 CA，验证 TLS、
+  CSP、静态字体零外连、真实宿主端口映射、WAL 切换和可校验全备，退出时
+  无条件删除临时容器与卷。该命令不能替代真实内部 CA、真机 EMS 与
+  A13-soak 人工发布门禁。

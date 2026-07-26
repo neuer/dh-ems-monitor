@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -22,6 +23,14 @@ class ActiveAlarmRef:
     guid: str
     resource_id: str
     event_time: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class CollectorRuntimeSettings:
+    freshness_threshold_s: int
+    backfill_batch_gap_s: float
+    reconcile_hour: int
+    reconcile_minute: int
 
 
 class MonitoringRepository(Protocol):
@@ -69,25 +78,71 @@ class DatabaseMonitoringRepository:
             )
         return tuple(alarms)
 
-    async def freshness_threshold_s(self) -> int:
+    async def collector_runtime_settings(
+        self,
+    ) -> CollectorRuntimeSettings:
         async with self._database.session() as session:
             result = await session.execute(
                 text(
-                    "SELECT value FROM app_settings "
-                    "WHERE key = 'freshness'"
+                    """
+                    SELECT key, value
+                    FROM app_settings
+                    WHERE key IN ('freshness', 'backfill', 'reconcile')
+                    """
                 )
             )
-            value = result.scalar_one_or_none()
-        if not isinstance(value, Mapping):
-            raise ValueError("freshness settings are unavailable")
-        threshold = value.get("data_stall_alarm_s")
+            values = {
+                str(key): value
+                for key, value in result.all()
+            }
+        freshness = values.get("freshness")
+        backfill = values.get("backfill")
+        reconcile = values.get("reconcile")
+        if (
+            not isinstance(freshness, Mapping)
+            or not isinstance(backfill, Mapping)
+            or not isinstance(reconcile, Mapping)
+        ):
+            raise ValueError("collector settings are unavailable")
+        threshold = freshness.get("data_stall_alarm_s")
         if (
             isinstance(threshold, bool)
             or not isinstance(threshold, int)
-            or threshold <= 0
+            or not 60 <= threshold <= 3_600
         ):
             raise ValueError("invalid data freshness threshold")
-        return threshold
+        batch_gap = backfill.get("batch_gap_s")
+        if (
+            isinstance(batch_gap, bool)
+            or not isinstance(batch_gap, (int, float))
+            or not math.isfinite(batch_gap)
+            or not 2 <= batch_gap <= 60
+        ):
+            raise ValueError("invalid backfill batch gap")
+        daily_at = reconcile.get("daily_at")
+        try:
+            hour_text, minute_text = str(daily_at).split(":", 1)
+            hour = int(hour_text)
+            minute = int(minute_text)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("invalid reconcile schedule") from exc
+        if (
+            not isinstance(daily_at, str)
+            or len(daily_at) != 5
+            or not 0 <= hour <= 23
+            or not 0 <= minute <= 59
+        ):
+            raise ValueError("invalid reconcile schedule")
+        return CollectorRuntimeSettings(
+            freshness_threshold_s=threshold,
+            backfill_batch_gap_s=float(batch_gap),
+            reconcile_hour=hour,
+            reconcile_minute=minute,
+        )
+
+    async def freshness_threshold_s(self) -> int:
+        settings = await self.collector_runtime_settings()
+        return settings.freshness_threshold_s
 
 
 class ReconcileClient(Protocol):

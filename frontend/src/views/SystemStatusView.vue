@@ -50,7 +50,12 @@ const combinedJobs = computed(() => [
 ].sort((left, right) =>
   Date.parse(right.createdAt) - Date.parse(left.createdAt)));
 
-onMounted(() => void store.startStatus());
+onMounted(() => {
+  void store.startStatus();
+  if (isAdmin.value && !store.settingsLoaded) {
+    void store.loadSettings();
+  }
+});
 onBeforeUnmount(() => store.stopStatus());
 
 async function manualSync() {
@@ -66,7 +71,10 @@ async function manualSync() {
 async function initialize() {
   feedback.value = "";
   try {
-    await store.initialize({ alarmDays: 30, dataDays: 7 });
+    await store.initialize({
+      alarmDays: store.settings?.backfill.init_alarm_days ?? 30,
+      dataDays: store.settings?.backfill.init_data_days ?? 7,
+    });
     feedback.value = "首次上线初始化任务已创建";
   } catch {
     feedback.value = store.actionError;
@@ -362,6 +370,7 @@ function localToIso(value) {
             手动补数
           </UiButton>
           <UiButton
+            data-action="initialize"
             variant="primary"
             :disabled="store.actionBusy"
             @click="initialize"

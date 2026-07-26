@@ -180,7 +180,7 @@ async function save() {
     draft.wecom_webhook_url = "";
     draft.smtp.password = "";
     draft.sms.app_secret = "";
-    feedback.value = "系统设置已保存；连接与通知凭据在相关进程下次重载时生效";
+    feedback.value = "系统设置已保存；采集参数在 collector 重启后生效，通知参数在 worker 重启后生效";
   } catch {
     feedback.value = store.settingsError;
   }
@@ -365,7 +365,7 @@ function lines(value) {
             </label>
           </div>
           <p class="settings-note">
-            每批固定 ≤100 测点、≤1 天，严格串行且间隔 ≥2 秒。
+            每批固定 ≤100 测点、≤1 天，严格串行且间隔 ≥2 秒；保存后重启 collector 生效。
           </p>
         </section>
 

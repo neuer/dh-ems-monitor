@@ -840,7 +840,15 @@ class BackfillService:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         reconcile: Callable[[str], Awaitable[int]] | None = None,
         execution_lock: asyncio.Lock | None = None,
+        batch_gap_s: float = 2,
     ) -> None:
+        if (
+            isinstance(batch_gap_s, bool)
+            or not isinstance(batch_gap_s, (int, float))
+            or not math.isfinite(batch_gap_s)
+            or not 2 <= batch_gap_s <= 60
+        ):
+            raise ValueError("invalid backfill batch gap")
         self._session_manager = session_manager
         self._client = client
         self._repository = repository
@@ -848,6 +856,7 @@ class BackfillService:
         self._sleep = sleep
         self._reconcile = reconcile
         self._execution_lock = execution_lock or asyncio.Lock()
+        self._batch_gap_s = float(batch_gap_s)
         self._made_data_request = False
         self._planner = BackfillPlanner()
 
@@ -967,7 +976,7 @@ class BackfillService:
             if index <= job.batches_done:
                 continue
             if self._made_data_request:
-                await self._sleep(2)
+                await self._sleep(self._batch_gap_s)
             self._made_data_request = True
             response = await self._client.offline_value(
                 config,

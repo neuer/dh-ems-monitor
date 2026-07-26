@@ -27,8 +27,14 @@ class FakeResult:
 
 
 class FakeKnownResult:
-    def all(self) -> list[tuple[str, str]]:
-        return []
+    def __init__(
+        self,
+        rows: list[tuple[str, dict[str, Any]]] | None = None,
+    ) -> None:
+        self._rows = rows or []
+
+    def all(self) -> list[tuple[str, Any]]:
+        return self._rows
 
 
 class FakeSession:
@@ -42,8 +48,27 @@ class FakeSession:
     ) -> FakeResult | FakeKnownResult:
         if "UNION ALL" in str(statement):
             return FakeKnownResult()
-        if "key = 'freshness'" in str(statement):
-            return FakeResult({"data_stall_alarm_s": 60})
+        if "key IN ('freshness', 'backfill', 'reconcile')" in str(
+            statement
+        ):
+            return FakeKnownResult(
+                [
+                    (
+                        "freshness",
+                        {"data_stall_alarm_s": 75},
+                    ),
+                    (
+                        "backfill",
+                        {
+                            "batch_points": 100,
+                            "batch_gap_s": 2.5,
+                            "init_data_days": 5,
+                            "init_alarm_days": 20,
+                        },
+                    ),
+                    ("reconcile", {"daily_at": "04:45"}),
+                ]
+            )
         return FakeResult(self._value)
 
 
@@ -230,6 +255,20 @@ async def test_real_collector_runtime_connects_db_redis_and_mock_ems() -> None:
         assert (
             command_consumer._backfill_service._execution_lock
             is collector_app.state.config_sync_runtime._reconciler._lock
+        )
+        assert command_consumer._backfill_service._batch_gap_s == 2.5
+        assert (
+            collector_app.state.config_sync_runtime._reconcile_hour
+            == 4
+        )
+        assert (
+            collector_app.state.config_sync_runtime._reconcile_minute
+            == 45
+        )
+        assert (
+            collector_app.state.config_sync_runtime
+            ._freshness_monitor._threshold_s
+            == 75
         )
         assert (
             collector_app.state.config_sync_runtime

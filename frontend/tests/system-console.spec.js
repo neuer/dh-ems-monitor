@@ -296,8 +296,18 @@ describe("system status, settings, and audit views", () => {
     store.health = health;
     store.jobs = jobs;
     store.initialized = true;
+    store.settings = {
+      ...settingsPayload,
+      backfill: {
+        ...settingsPayload.backfill,
+        init_data_days: 5,
+        init_alarm_days: 20,
+      },
+    };
+    store.settingsLoaded = true;
     vi.spyOn(store, "startStatus").mockResolvedValue();
     vi.spyOn(store, "stopStatus").mockImplementation(() => {});
+    const initialize = vi.spyOn(store, "initialize").mockResolvedValue();
 
     const wrapper = mount(SystemStatusView, {
       global: { plugins: [pinia] },
@@ -313,6 +323,12 @@ describe("system status, settings, and audit views", () => {
     expect(wrapper.text()).not.toContain("must-not-leak");
     expect(wrapper.find("[data-action='manual-sync']").exists()).toBe(true);
     expect(wrapper.findAll("[data-system-job]")).toHaveLength(2);
+    await wrapper.get("[data-action='initialize']").trigger("click");
+    await flushPromises();
+    expect(initialize).toHaveBeenCalledWith({
+      alarmDays: 20,
+      dataDays: 5,
+    });
   });
 
   it("renders the admin settings form with a blank credential input", async () => {

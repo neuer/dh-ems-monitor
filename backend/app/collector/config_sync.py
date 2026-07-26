@@ -748,7 +748,18 @@ class ConfigSyncRuntime:
         consumer: ConsumerLifecycle | None = None,
         reconciler: AlarmReconcileService | None = None,
         freshness_monitor: ConsumerLifecycle | None = None,
+        reconcile_hour: int = 2,
+        reconcile_minute: int = 30,
     ) -> None:
+        if (
+            isinstance(reconcile_hour, bool)
+            or not isinstance(reconcile_hour, int)
+            or not 0 <= reconcile_hour <= 23
+            or isinstance(reconcile_minute, bool)
+            or not isinstance(reconcile_minute, int)
+            or not 0 <= reconcile_minute <= 59
+        ):
+            raise ValueError("invalid reconcile schedule")
         self._service = service
         self._scheduler = scheduler or AsyncIOScheduler(
             timezone=ZoneInfo("Asia/Shanghai")
@@ -756,6 +767,8 @@ class ConfigSyncRuntime:
         self._consumer = consumer
         self._reconciler = reconciler
         self._freshness_monitor = freshness_monitor
+        self._reconcile_hour = reconcile_hour
+        self._reconcile_minute = reconcile_minute
         self._started = False
 
     @property
@@ -791,8 +804,8 @@ class ConfigSyncRuntime:
                 self._scheduler.add_job(
                     self._run_scheduled_reconcile,
                     "cron",
-                    hour=2,
-                    minute=30,
+                    hour=self._reconcile_hour,
+                    minute=self._reconcile_minute,
                     id="alarm-reconcile-daily",
                     replace_existing=True,
                     coalesce=True,

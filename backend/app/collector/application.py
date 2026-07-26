@@ -127,6 +127,9 @@ def create_collector_app(
                 monitoring_repository = DatabaseMonitoringRepository(
                     resolved_database
                 )
+                collector_settings = (
+                    await monitoring_repository.collector_runtime_settings()
+                )
                 platform_alarm_publisher = PlatformAlarmPublisher(
                     redis=redis
                 )
@@ -147,12 +150,15 @@ def create_collector_app(
                     redis=redis,
                     reconcile=reconciler.reconcile,
                     execution_lock=history_execution_lock,
+                    batch_gap_s=(
+                        collector_settings.backfill_batch_gap_s
+                    ),
                 )
                 freshness_monitor = DataFreshnessMonitor(
                     redis=redis,
                     publisher=platform_alarm_publisher,
                     threshold_s=(
-                        await monitoring_repository.freshness_threshold_s()
+                        collector_settings.freshness_threshold_s
                     ),
                 )
                 active_config_sync_runtime = ConfigSyncRuntime(
@@ -167,6 +173,10 @@ def create_collector_app(
                     ),
                     reconciler=reconciler,
                     freshness_monitor=freshness_monitor,
+                    reconcile_hour=collector_settings.reconcile_hour,
+                    reconcile_minute=(
+                        collector_settings.reconcile_minute
+                    ),
                 )
                 if active_drift_monitor is None:
                     active_drift_monitor = (

@@ -592,7 +592,7 @@ class FakeMetricsRedis:
 
 
 @pytest.mark.asyncio
-async def test_data_backfill_batches_points_and_waits_two_seconds() -> None:
+async def test_data_backfill_batches_points_and_waits_configured_gap() -> None:
     repository = FakeBackfillRepository(
         jobs={7: data_job(7)},
         point_ids=tuple(f"point-{index:03d}" for index in range(205)),
@@ -615,12 +615,13 @@ async def test_data_backfill_batches_points_and_waits_two_seconds() -> None:
         repository=repository,
         redis=object(),
         sleep=record_sleep,
+        batch_gap_s=2.5,
     )
 
     await service.run_jobs([7], point_ids=[])
 
     assert [len(batch) for batch in client.calls] == [100, 100, 5]
-    assert sleeps == [2, 2]
+    assert sleeps == [2.5, 2.5]
     assert [source for _, source, _ in repository.stored] == [
         "backfill",
         "backfill",

@@ -142,6 +142,8 @@ async def test_runtime_owns_freshness_and_daily_reconcile() -> None:
         scheduler=scheduler,
         reconciler=reconciler,
         freshness_monitor=monitor,
+        reconcile_hour=4,
+        reconcile_minute=45,
     )
 
     await runtime.start()
@@ -151,8 +153,8 @@ async def test_runtime_owns_freshness_and_daily_reconcile() -> None:
     function, trigger, options = scheduler.jobs[1]
     assert trigger == "cron"
     assert options == {
-        "hour": 2,
-        "minute": 30,
+        "hour": 4,
+        "minute": 45,
         "id": "alarm-reconcile-daily",
         "replace_existing": True,
         "coalesce": True,

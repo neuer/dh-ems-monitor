@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from app.schemas.ems_alarm import AlarmMessage, parse_alarm_payload
 from app.services.silences import SilenceMatcher
+from app.worker.noise import NoiseDecision, NoiseReducer
 
 LOGGER = logging.getLogger(__name__)
 
@@ -33,12 +34,14 @@ _OCCURRENCE_UPSERT = text(
     INSERT INTO alarms (
       guid, resource_id, resource_kind, occurred, level, event_type, content,
       snapshot, event_time, event_location, event_source,
-      masked, silenced, silence_rule_id, last_occur_at
+      masked, silenced, silence_rule_id, storm_merged, dedup_parent_guid,
+      last_occur_at
     )
     VALUES (
       :guid, :resource_id, :resource_kind, true, :level, :event_type, :content,
       :snapshot, :lifecycle_time, :event_location, :event_source,
-      :masked, :silenced, :silence_rule_id, :lifecycle_time
+      :masked, :silenced, :silence_rule_id, :storm_merged,
+      :dedup_parent_guid, :lifecycle_time
     )
     ON CONFLICT (guid) DO UPDATE SET
       resource_id = EXCLUDED.resource_id,
@@ -54,7 +57,18 @@ _OCCURRENCE_UPSERT = text(
       masked = EXCLUDED.masked,
       silenced = EXCLUDED.silenced,
       silence_rule_id = EXCLUDED.silence_rule_id,
-      last_occur_at = EXCLUDED.event_time,
+      storm_merged = CASE
+        WHEN alarms.occurred THEN alarms.storm_merged
+        ELSE EXCLUDED.storm_merged
+      END,
+      dedup_parent_guid = CASE
+        WHEN alarms.occurred THEN alarms.dedup_parent_guid
+        ELSE EXCLUDED.dedup_parent_guid
+      END,
+      last_occur_at = GREATEST(
+        COALESCE(alarms.last_occur_at, EXCLUDED.event_time),
+        EXCLUDED.event_time
+      ),
       updated_at = now()
     WHERE alarms.event_time IS NULL
        OR alarms.event_time < EXCLUDED.event_time
@@ -266,9 +280,11 @@ class DatabaseAlarmRepository:
         *,
         database: Any,
         silence_matcher: SilenceMatcher | None = None,
+        noise_reducer: NoiseReducer | None = None,
     ) -> None:
         self._database = database
         self._silence_matcher = silence_matcher
+        self._noise_reducer = noise_reducer
 
     async def apply(
         self,
@@ -330,6 +346,16 @@ class DatabaseAlarmRepository:
                     level=message.level,
                     occurred_at=message.lifecycle_time,
                 )
+            noise_decision = NoiseDecision()
+            if (
+                message.msg_type == 0
+                and self._noise_reducer is not None
+            ):
+                noise_decision = await self._noise_reducer.decide(
+                    session,
+                    message,
+                    silenced=silence_rule_id is not None,
+                )
             alarm_result = await session.execute(
                 statement,
                 {
@@ -346,6 +372,10 @@ class DatabaseAlarmRepository:
                     "masked": message.masked,
                     "silenced": silence_rule_id is not None,
                     "silence_rule_id": silence_rule_id,
+                    "storm_merged": noise_decision.storm_merged,
+                    "dedup_parent_guid": (
+                        noise_decision.dedup_parent_guid
+                    ),
                     "description": (
                         "" if unknown_time_without_metadata else message.description
                     ),

@@ -134,6 +134,7 @@ CREATE TABLE alarms (
   silenced        boolean NOT NULL DEFAULT false,  -- 平台静默命中
   silence_rule_id bigint,
   storm_merged    boolean NOT NULL DEFAULT false,  -- 风暴期仅入库
+  storm_summary_id bigint,                         -- 已归入的持久化风暴汇总
   dedup_count     integer NOT NULL DEFAULT 1,      -- 防抖窗口内重复次数（记于首条）
   dedup_parent_guid text,                          -- 子告警指向首条；防抖=通知层抑制，存储不合并
   last_occur_at   timestamptz,
@@ -171,6 +172,30 @@ CREATE INDEX idx_alarms_dedup_parent
   WHERE occurred AND dedup_parent_guid IS NOT NULL;
 CREATE INDEX idx_alarms_remind ON alarms(last_remind_at)
   WHERE occurred AND NOT recovered AND NOT acked AND NOT manual_closed AND level <= 2;
+CREATE INDEX idx_alarms_storm_pending ON alarms(created_at)
+  WHERE occurred AND storm_merged AND storm_summary_id IS NULL;
+
+-- 风暴汇总发送意图：降噪 worker 生成，T5-03 路由后标记 routed_at。
+CREATE TABLE storm_summary_outbox (
+  id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  window_start   timestamptz NOT NULL,
+  window_end     timestamptz NOT NULL,
+  first_event_at timestamptz NOT NULL,
+  last_event_at  timestamptz NOT NULL,
+  alarm_count    integer NOT NULL CHECK (alarm_count > 0),
+  level_counts   jsonb NOT NULL,
+  device_counts  jsonb NOT NULL,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  routed_at      timestamptz,
+  CHECK (window_end > window_start),
+  CHECK (last_event_at >= first_event_at)
+);
+ALTER TABLE alarms
+  ADD CONSTRAINT fk_alarms_storm_summary
+  FOREIGN KEY (storm_summary_id) REFERENCES storm_summary_outbox(id);
+CREATE INDEX idx_storm_summary_pending
+  ON storm_summary_outbox(created_at, id)
+  WHERE routed_at IS NULL;
 
 -- 告警原始报文留存 90 天（排障用，PRD §6）
 CREATE TABLE alarm_msg_log (

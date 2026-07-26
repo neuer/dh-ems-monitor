@@ -5,10 +5,20 @@
 ## 当前状态
 
 - 状态：`READY`
-- 原因：T4-06 已完成实现、真实 API / Mock / DB 验收与全量 CI；下一项为 T5-01
-- 最近完成：T4-06 移动端告警与历史
+- 原因：T5-01 已完成实现、真实 Mock / Redis / DB 验收与全量 CI；下一项为 T5-02
+- 最近完成：T5-01 降噪管道
 - 当前任务：—
 - `IN_PROGRESS`：无
+- T5-01 开始时间：2026-07-26T12:37:53+08:00；基线提交：`05fae33`
+- T5-01 完成时间：2026-07-26T13:09:13+08:00
+- T5-01 RED：新降噪测试先因 `app.worker.noise` 不存在而 collection 失败；实现后真实 Mock A2 首批又由 PostgreSQL `could not determine data type of parameter` 稳定复现 nullable device 参数缺少 text 类型，补充 SQL 契约回归后显式 CAST 收口。后续 RED 覆盖初始化历史误跳过展示防抖、极大分钟值抛出非领域异常、同 guid 新发生可能回退父行 `last_occur_at`，以及无待汇总时每秒无谓锁 app_settings
+- T5-01 GREEN：告警发生在同一数据库事务内严格执行静默 / masked 短路→防抖→风暴；设置成对读取 `app_settings` 并对缺失、bool、非有限 / 溢出分钟和非正整数阈值 fail closed。防抖按同对象 + event_type 的 `(t-N,t]` 选择最早父行，每 guid 独立插入，子行指向父 guid 且只递增父 `dedup_count / last_occur_at`；同 guid 重放复用首次决策，初始化历史参与展示聚合但不进入风暴
+- T5-01 风暴与持久汇总：当前告警令全局 1min 从 50→51 或同设备从 10→11 时即标记 `storm_merged`，滑窗回落自动退出。新增 `storm_summary_outbox` 与 `alarms.storm_summary_id`、双 partial index 和幂等 `006_alarm_noise_pipeline.sql`；scheduler 按设置驱动的处理时间半开窗行锁明细，写总数 / 级别 / 设备分布并回填关联。T5-03 后续在同一事务把未路由汇总展开为渠道流水，不在 T5-01 提前实现路由
+- T5-01 真实 A2：Mock `flap(point=0_0001_1_1_0,times_per_min=10,duration_s=60)` 得到 10 个独立 guid、1 个父行 + 9 个子行、父 `dedup_count=10`、10 条均恢复、20 条原始生命周期报文、`storm_merged=0`、notifications=0
+- T5-01 真实 A3：Mock `storm(per_min=60,duration_s=60)` 得到 60 个独立 guid / 60 条原文、18 条因单设备或全局阈值进入风暴、无 dedup 子行、notifications=0。将 `summary_interval_min` 临时加速为 0.2 后生成 2 个汇总窗合计 18 条；停止 worker、解除关联并清空 outbox 后重启，3s 内重新得到 2 个汇总且 18/18 回填，证明重启恢复
+- T5-01 数据库与清理：初始 `schema.sql` 在一次性新库完整执行，汇总表、FK 列与 2 个索引齐全后删除临时库；006 在现有库连续重复执行两次无错误。A2 / A3 的 70 条告警、80 条原文、80 条内部生命周期事件和 2 条汇总均按精确内容 / source 时间窗删除，Mock reset；`storm` value / updated_at / updated_by 恢复种子事实，告警 / 原文 / ingress outbox / summary / notification / webhook 探针残留均为 0
+- T5-01 验证：降噪 / 告警 / 静默 / worker 定向 52/52；`make ci` → Python pytest 482/482（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 68/68、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿；Fresh schema 与真实 Timescale / Redis / Mock 证据另行通过
+- T5-01 复审：事务 / 重放、乱序骨架、窗口边界、静默与 masked 顺序、init 洪泛、global / device 阈值、类型推断、设置损坏、汇总竞态 / 重启、迁移重入、清理和一期禁写逐项复核；最终代码 Critical / Important / Minor = 0 / 0 / 0
 - T4-06 开始时间：2026-07-26T12:11:30+08:00；基线提交：`4ca9a58`
 - T4-06 完成时间：2026-07-26T12:34:34+08:00
 - T4-06 RED：后端先以 3 条失败证明告警关键字未匹配 V2.23 中文类型名；前端 4 条失败分别证明 close transport、活动页 query state / 同 query 计数、移动搜索 / 全屏 sheet 与历史同契约提示缺失。补充覆盖 300ms 搜索静默与清空不重复请求、分页复位、提交后刷新降级、46px / 92px 边缘返回及 viewer 只读
@@ -287,8 +297,8 @@
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
 | Sprint 2 | DONE | T2-07 | A5 断线恢复、补数 / 对账、自监控恢复、真实 Compose 与终审通过 |
 | Sprint 3 | DONE | T3-08 | desktop / mobile 看数、Mock WebSocket、双桌面与双移动视口、完整手势和全量 CI 通过 |
-| Sprint 4 | IN_PROGRESS | T4-05 | 静默 CRUD、跨零点、快速静默、A4 / A12 与全量 CI 通过；浏览器视口受入口安全策略限制，下一项 T4-06 |
-| Sprint 5 | NOT_STARTED | — | — |
+| Sprint 4 | DONE | T4-06 | 活动 / 历史 desktop + mobile、A4 / A12、真实 Mock / API / DB 与全量 CI 通过；浏览器真实视口按入口安全策略留待 T6-05 / A14 |
+| Sprint 5 | IN_PROGRESS | T5-01 | 防抖 / 风暴 / 重启恢复汇总、A2 / A3 真实 Mock 链路与全量 CI 通过 |
 | Sprint 6 | NOT_STARTED | — | — |
 
 执行时只允许出现一个 `IN_PROGRESS` 任务。每项提交后更新：任务号、commit、测试命令与结果；中断恢复必须以本文件、Git 和新鲜测试结果三者交叉确认。

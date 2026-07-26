@@ -77,7 +77,7 @@
 
 ## Sprint 5 · 降噪与通知（PRD M4，1 周）
 
-- [ ] T5-01 降噪管道（顺序：静默判定→防抖→风暴抑制）：防抖=通知层抑制——每 guid 独立入库、dedup_parent_guid 指向首条、首条累加 dedup_count，同测点+同类型 5min 窗口内不重复通知；风暴 滑窗 1min 全局>50 或单设备>10 →仅入库+每 5min 汇总通知；参数读 app_settings
+- [x] T5-01 降噪管道（顺序：静默判定→防抖→风暴抑制）：防抖=通知层抑制——每 guid 独立入库、dedup_parent_guid 指向首条、首条累加 dedup_count，同测点+同类型 5min 窗口内不重复通知；风暴 滑窗 1min 全局>50 或单设备>10 →仅入库+每 5min 汇总通知；参数读 app_settings
 - [ ] T5-02 渠道适配器（统一接口 send(kind, receivers, text)）：企微群机器人 webhook、内部短信平台 HTTP、SMTP、语音 stub（voice.provider=none 时自动降级短信并在流水标注）
 - [ ] T5-03 路由与可靠性：矩阵路由→notifications 落库→异步发送；重试 1/5/15min×3；渠道连续失败 10 次熔断+自监控告警；恢复通知（1-3 级企微，开关）；重复提醒调度（1-2 级活动未确认每 30min，确认/恢复/静默/风暴即停，FR-508）
 - [ ] T5-04 Webhook：端点 CRUD（URL 内网白名单、secret 加密、全量 A/AAAA 解析、DNS 重绑定复核、禁止跟随重定向）、事件投递（occur/recover/ack，HMAC 签名头，队列化）、重试 1/5/15min、连续失败 20 次停用、test 接口、投递流水

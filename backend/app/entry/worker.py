@@ -19,6 +19,11 @@ from app.worker.data_consumer import (
     DataStreamConsumer,
     DatabaseRealtimeRepository,
 )
+from app.worker.noise import (
+    DatabaseNoiseReducer,
+    DatabaseStormSummaryRepository,
+    StormSummaryScheduler,
+)
 
 
 class ConsumerLifecycle(Protocol):
@@ -168,7 +173,13 @@ async def run_worker(
                     repository=DatabaseAlarmRepository(
                         database=active_database,
                         silence_matcher=DatabaseSilenceMatcher(),
+                        noise_reducer=DatabaseNoiseReducer(),
                     ),
+                ),
+                StormSummaryScheduler(
+                    repository=DatabaseStormSummaryRepository(
+                        database=active_database,
+                    )
                 ),
             )
         )

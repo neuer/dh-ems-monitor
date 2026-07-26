@@ -23,7 +23,10 @@ export const desktopNavigation = [
   },
   {
     label: "配置",
-    items: [{ name: "system", label: "系统与连接", icon: "system" }],
+    items: [
+      { name: "silences", label: "维护静默", icon: "silence" },
+      { name: "system", label: "系统与连接", icon: "system" },
+    ],
   },
 ];
 
@@ -40,6 +43,7 @@ export const moreNavigation = [
   { name: "realtime", label: "实时数据", titleEn: "REALTIME" },
   { name: "trends", label: "历史趋势分析", titleEn: "TREND" },
   { name: "history", label: "历史告警查询", titleEn: "HISTORY" },
+  { name: "silences", label: "维护静默", titleEn: "SILENCE", desktop: true },
   { name: "bigscreen", label: "监控大屏", titleEn: "COMMAND", desktop: true },
   { name: "topology", label: "空间设备拓扑", titleEn: "TOPOLOGY", desktop: true },
   { name: "event-rules", label: "告警规则配置", titleEn: "EVENT RULES", desktop: true },

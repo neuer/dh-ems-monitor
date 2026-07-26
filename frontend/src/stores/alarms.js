@@ -6,6 +6,7 @@ import {
   fetchAlarmDetail,
 } from "../api/alarms.js";
 import { REALTIME_EVENT } from "../api/realtime.js";
+import { quickSilence as submitQuickSilence } from "../api/silences.js";
 
 const REALTIME_REFRESH_MS = 300;
 const SNAPSHOT_POLL_MS = 30_000;
@@ -224,6 +225,9 @@ export const useAlarmStore = defineStore("alarms", {
       const selectedGuid = this.selectedGuid;
       try {
         await this.load();
+        if (this.error) {
+          this.actionError = "确认已提交，列表刷新失败，请稍后重试";
+        }
         if (selectedGuid && this.selectedGuid === selectedGuid) {
           try {
             this.detail = await fetchAlarmDetail(selectedGuid);
@@ -237,6 +241,41 @@ export const useAlarmStore = defineStore("alarms", {
         this.mutating = false;
       }
       return result.count;
+    },
+    async quickSilence(pointId, durationMin, reason) {
+      this.mutating = true;
+      this.actionError = "";
+      let result;
+      try {
+        result = await submitQuickSilence({
+          pointId,
+          durationMin,
+          reason,
+        });
+      } catch {
+        this.actionError = "快速静默失败，请刷新后重试";
+        this.mutating = false;
+        throw new Error("quick silence failed");
+      }
+      const selectedGuid = this.selectedGuid;
+      try {
+        await this.load();
+        if (this.error) {
+          this.actionError = "静默已提交，列表刷新失败，请稍后重试";
+        }
+        if (selectedGuid && this.selectedGuid === selectedGuid) {
+          try {
+            this.detail = await fetchAlarmDetail(selectedGuid);
+          } catch {
+            this.actionError = "静默已提交，详情刷新失败，请稍后重试";
+          }
+        }
+      } catch {
+        this.actionError = "静默已提交，列表刷新失败，请稍后重试";
+      } finally {
+        this.mutating = false;
+      }
+      return result;
     },
     onRealtimeEvent(event) {
       const message = event?.detail;

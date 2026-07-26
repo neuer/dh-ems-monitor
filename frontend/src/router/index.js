@@ -8,6 +8,7 @@ const RealtimeView = () => import("../views/RealtimeView.vue");
 const TrendView = () => import("../views/TrendView.vue");
 const AlarmView = () => import("../views/AlarmView.vue");
 const HistoryView = () => import("../views/HistoryView.vue");
+const SilenceView = () => import("../views/SilenceView.vue");
 
 const routes = [
   {
@@ -51,6 +52,16 @@ const routes = [
     name: "system",
     component: FoundationView,
     meta: { title: "系统与连接", titleEn: "SYSTEM", section: "configuration" },
+  },
+  {
+    path: "/silences",
+    name: "silences",
+    component: SilenceView,
+    meta: {
+      title: "维护静默",
+      titleEn: "SILENCE",
+      section: "configuration",
+    },
   },
   {
     path: "/more",

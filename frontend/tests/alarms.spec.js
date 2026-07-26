@@ -273,7 +273,7 @@ describe("active alarm state and prototype-preserving view", () => {
     );
   });
 
-  it("supports admin page selection, inline acknowledgement, and a non-faking silence menu", async () => {
+  it("supports admin selection, acknowledgement, and real quick silence", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const store = useAlarmStore();
@@ -288,6 +288,10 @@ describe("active alarm state and prototype-preserving view", () => {
     vi.spyOn(store, "start").mockResolvedValue();
     vi.spyOn(store, "stop").mockImplementation(() => {});
     vi.spyOn(store, "acknowledge").mockResolvedValue(1);
+    vi.spyOn(store, "quickSilence").mockResolvedValue({
+      rule: {},
+      affected_alarm_count: 1,
+    });
     const auth = useAuthStore();
     auth.user = {
       username: "tong",
@@ -311,7 +315,13 @@ describe("active alarm state and prototype-preserving view", () => {
     await wrapper.find("[data-testid='alarm-row-actions']").trigger("click");
     expect(wrapper.text()).toContain("确认告警");
     expect(wrapper.text()).toContain("快速静默");
-    expect(wrapper.text()).toContain("将在静默任务接入");
-    expect(wrapper.find("[data-testid='quick-silence-placeholder']").attributes("disabled")).toBeDefined();
+    const quick = wrapper.find("[data-testid='quick-silence']");
+    expect(quick.attributes("disabled")).toBeUndefined();
+    await quick.trigger("click");
+    expect(wrapper.text()).toContain("30 分钟");
+    expect(wrapper.text()).toContain("2 小时");
+    expect(wrapper.text()).toContain("8 小时");
+    expect(wrapper.text()).toContain("24 小时");
+    expect(wrapper.text()).toContain("必填原因");
   });
 });

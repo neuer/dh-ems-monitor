@@ -74,7 +74,7 @@ class AlarmDetailRecords:
 
 @dataclass(frozen=True, slots=True)
 class AlarmMutation:
-    action: Literal["ack", "close"]
+    action: Literal["ack", "close", "silence"]
     guid: str
     data: dict[str, Any]
 
@@ -1336,12 +1336,12 @@ def _validate_selected_operation_state(row: Mapping[str, Any]) -> None:
 def _validate_mutation(
     mutation: object,
     *,
-    expected_action: Literal["ack", "close"] | None = None,
+    expected_action: Literal["ack", "close", "silence"] | None = None,
 ) -> None:
     if not isinstance(mutation, AlarmMutation):
         raise AlarmDataError("invalid alarm mutation")
     if (
-        mutation.action not in {"ack", "close"}
+        mutation.action not in {"ack", "close", "silence"}
         or (
             expected_action is not None
             and mutation.action != expected_action
@@ -1372,9 +1372,24 @@ def _validate_mutation(
             "closed_time",
             "closed_note",
         },
+        "silence": {
+            "guid",
+            "silenced",
+            "silence_rule_id",
+        },
     }[mutation.action]
     if set(mutation.data) != expected_fields:
         raise AlarmDataError("invalid alarm mutation data")
+    if mutation.action == "silence":
+        rule_id = mutation.data.get("silence_rule_id")
+        if (
+            mutation.data.get("silenced") is not True
+            or isinstance(rule_id, bool)
+            or not isinstance(rule_id, int)
+            or rule_id < 1
+        ):
+            raise AlarmDataError("invalid alarm mutation state")
+        return
     prefix = "ack" if mutation.action == "ack" else "closed"
     state = "acked" if mutation.action == "ack" else "manual_closed"
     if mutation.data.get(state) is not True:

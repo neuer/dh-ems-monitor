@@ -252,13 +252,18 @@ CREATE TABLE silence_rules (
   daily_start      time,                         -- daily/weekly 用；允许跨零点(start>end)
   daily_end        time,
   weekdays         smallint[],                   -- weekly：1-7（周一=1）
-  levels           smallint[],                   -- 空数组 = 全部级别
+  levels           smallint[] NOT NULL DEFAULT '{}', -- 空数组 = 全部级别
   reason           text NOT NULL,
   quick            boolean NOT NULL DEFAULT false, -- 快速静默创建（FR-405）
   enabled          boolean NOT NULL DEFAULT true,
   created_by       text NOT NULL,
-  created_at       timestamptz NOT NULL DEFAULT now()
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  updated_by       text NOT NULL,
+  updated_at       timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_silence_rules_scope
+  ON silence_rules(scope_type, scope_id)
+  WHERE enabled;
 
 -- =====================================================================
 -- 5. Webhook（FR-1001~1005）

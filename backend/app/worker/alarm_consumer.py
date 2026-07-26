@@ -12,6 +12,7 @@ from typing import Any, Protocol
 from sqlalchemy import text
 
 from app.schemas.ems_alarm import AlarmMessage, parse_alarm_payload
+from app.services.silences import SilenceMatcher
 
 LOGGER = logging.getLogger(__name__)
 
@@ -32,12 +33,12 @@ _OCCURRENCE_UPSERT = text(
     INSERT INTO alarms (
       guid, resource_id, resource_kind, occurred, level, event_type, content,
       snapshot, event_time, event_location, event_source,
-      masked, last_occur_at
+      masked, silenced, silence_rule_id, last_occur_at
     )
     VALUES (
       :guid, :resource_id, :resource_kind, true, :level, :event_type, :content,
       :snapshot, :lifecycle_time, :event_location, :event_source,
-      :masked, :lifecycle_time
+      :masked, :silenced, :silence_rule_id, :lifecycle_time
     )
     ON CONFLICT (guid) DO UPDATE SET
       resource_id = EXCLUDED.resource_id,
@@ -51,6 +52,8 @@ _OCCURRENCE_UPSERT = text(
       event_location = EXCLUDED.event_location,
       event_source = EXCLUDED.event_source,
       masked = EXCLUDED.masked,
+      silenced = EXCLUDED.silenced,
+      silence_rule_id = EXCLUDED.silence_rule_id,
       last_occur_at = EXCLUDED.event_time,
       updated_at = now()
     WHERE alarms.event_time IS NULL
@@ -258,8 +261,14 @@ class AlarmRepository(Protocol):
 
 
 class DatabaseAlarmRepository:
-    def __init__(self, *, database: Any) -> None:
+    def __init__(
+        self,
+        *,
+        database: Any,
+        silence_matcher: SilenceMatcher | None = None,
+    ) -> None:
         self._database = database
+        self._silence_matcher = silence_matcher
 
     async def apply(
         self,
@@ -307,6 +316,20 @@ class DatabaseAlarmRepository:
                 and message.description is None
                 and message.actor is None
             )
+            silence_rule_id = None
+            if (
+                message.msg_type == 0
+                and self._silence_matcher is not None
+            ):
+                assert message.level is not None
+                assert message.lifecycle_time is not None
+                silence_rule_id = await self._silence_matcher.match(
+                    session,
+                    resource_kind=message.resource_kind,
+                    resource_id=message.resource_id,
+                    level=message.level,
+                    occurred_at=message.lifecycle_time,
+                )
             alarm_result = await session.execute(
                 statement,
                 {
@@ -321,6 +344,8 @@ class DatabaseAlarmRepository:
                     "event_location": message.event_location,
                     "event_source": message.event_source,
                     "masked": message.masked,
+                    "silenced": silence_rule_id is not None,
+                    "silence_rule_id": silence_rule_id,
                     "description": (
                         "" if unknown_time_without_metadata else message.description
                     ),

@@ -10,6 +10,7 @@ from redis.asyncio import Redis
 from app.core.config import Settings, get_settings
 from app.core.database import Database
 from app.core.logging import configure_logging
+from app.services.silences import DatabaseSilenceMatcher
 from app.worker.alarm_consumer import (
     AlarmStreamConsumer,
     DatabaseAlarmRepository,
@@ -166,6 +167,7 @@ async def run_worker(
                     redis=redis,
                     repository=DatabaseAlarmRepository(
                         database=active_database,
+                        silence_matcher=DatabaseSilenceMatcher(),
                     ),
                 ),
             )

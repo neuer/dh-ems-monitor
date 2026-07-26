@@ -73,6 +73,13 @@ from app.collector.config_sync import (
 from app.collector.hooks import RedisSessionHooks
 from app.core.config import Settings, get_settings
 from app.core.database import Database
+from app.services.silences import (
+    DatabaseSilenceRepository,
+    InvalidSilenceRuleError,
+    SilenceRuleNotFoundError,
+    SilenceRuleService,
+    SilenceScopeNotFoundError,
+)
 
 
 class SyncDispatcher(Protocol):
@@ -178,6 +185,36 @@ class AlarmServiceProtocol(Protocol):
         note: str,
         client_ip: str,
     ) -> dict[str, Any]: ...
+
+
+class SilenceServiceProtocol(Protocol):
+    async def list(self, *, state: str) -> list[dict[str, Any]]: ...
+
+    async def create(self, **kwargs: Any) -> dict[str, Any]: ...
+
+    async def update(
+        self,
+        rule_id: int,
+        **kwargs: Any,
+    ) -> dict[str, Any]: ...
+
+    async def delete(
+        self,
+        rule_id: int,
+        *,
+        username: str,
+        client_ip: str,
+    ) -> dict[str, bool]: ...
+
+    async def quick(self, **kwargs: Any) -> dict[str, Any]: ...
+
+    async def scope_options(
+        self,
+        *,
+        scope_type: str,
+        q: str,
+        limit: int,
+    ) -> list[dict[str, str]]: ...
 
 
 class WebSocketGatewayProtocol(Protocol):
@@ -289,6 +326,59 @@ class CloseAlarmRequest(BaseModel):
         return normalized
 
 
+class SilenceRuleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scope_type: Literal["space", "device", "point"]
+    scope_id: str = Field(min_length=1, max_length=256)
+    include_children: bool = True
+    window_type: Literal["once", "daily", "weekly"]
+    once_start: datetime | None = None
+    once_end: datetime | None = None
+    daily_start: str | None = Field(
+        default=None,
+        pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$",
+    )
+    daily_end: str | None = Field(
+        default=None,
+        pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$",
+    )
+    weekdays: list[int] | None = Field(default=None, max_length=7)
+    levels: list[int] = Field(default_factory=list, max_length=5)
+    reason: str = Field(min_length=2, max_length=512)
+    enabled: bool = True
+
+    @field_validator("scope_id", "reason")
+    @classmethod
+    def normalize_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if (
+            not normalized
+            or any(ord(character) < 32 for character in normalized)
+        ):
+            raise ValueError("invalid silence text")
+        return normalized
+
+
+class QuickSilenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    point_id: str = Field(min_length=1, max_length=256)
+    duration_min: Literal[30, 120, 480, 1440]
+    reason: str = Field(min_length=2, max_length=512)
+
+    @field_validator("point_id", "reason")
+    @classmethod
+    def normalize_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if (
+            not normalized
+            or any(ord(character) < 32 for character in normalized)
+        ):
+            raise ValueError("invalid quick silence text")
+        return normalized
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -307,6 +397,7 @@ def create_app(
     asset_service: AssetServiceProtocol | None = None,
     overview_service: OverviewServiceProtocol | None = None,
     alarm_service: AlarmServiceProtocol | None = None,
+    silence_service: SilenceServiceProtocol | None = None,
     websocket_gateway: WebSocketGatewayProtocol | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
@@ -322,6 +413,7 @@ def create_app(
     resolved_asset_service = asset_service
     resolved_overview_service = overview_service
     resolved_alarm_service = alarm_service
+    resolved_silence_service = silence_service
     resolved_websocket_gateway = websocket_gateway
     resolved_token_codec = token_codec or JwtCodec(
         secret=resolved_settings.jwt_secret.get_secret_value(),
@@ -334,6 +426,7 @@ def create_app(
         or resolved_asset_service is None
         or resolved_overview_service is None
         or resolved_alarm_service is None
+        or resolved_silence_service is None
         or resolved_websocket_gateway is None
     ):
         if active_redis is None:
@@ -386,6 +479,11 @@ def create_app(
             repository=DatabaseAlarmRepository(resolved_database),
             publisher=RedisAlarmEventPublisher(active_redis),
         )
+    if resolved_silence_service is None:
+        resolved_silence_service = SilenceRuleService(
+            repository=DatabaseSilenceRepository(resolved_database),
+            publisher=RedisAlarmEventPublisher(active_redis),
+        )
     if resolved_websocket_gateway is None:
         resolved_websocket_gateway = WebSocketGateway(
             redis=active_redis,
@@ -426,6 +524,7 @@ def create_app(
     app.state.asset_service = resolved_asset_service
     app.state.overview_service = resolved_overview_service
     app.state.alarm_service = resolved_alarm_service
+    app.state.silence_service = resolved_silence_service
     app.state.websocket_gateway = resolved_websocket_gateway
 
     @app.exception_handler(RequestValidationError)
@@ -700,6 +799,100 @@ def create_app(
             )
         )
 
+    @app.get("/api/v1/silences")
+    async def silence_rules(
+        state: Literal["active", "expired", "all"] = Query(
+            default="active"
+        ),
+        _principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> list[dict[str, Any]]:
+        return await _silence_response(
+            app.state.silence_service.list(state=state)
+        )
+
+    @app.get("/api/v1/silences/scope-options")
+    async def silence_scope_options(
+        scope_type: Literal["space", "device", "point"] = Query(),
+        q: str = Query(default="", max_length=128),
+        limit: int = Query(default=20, ge=1, le=50),
+        _principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> list[dict[str, str]]:
+        return await _silence_response(
+            app.state.silence_service.scope_options(
+                scope_type=scope_type,
+                q=q,
+                limit=limit,
+            )
+        )
+
+    @app.post(
+        "/api/v1/silences",
+        status_code=status.HTTP_201_CREATED,
+    )
+    async def create_silence_rule(
+        payload: SilenceRuleRequest,
+        request: Request,
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await _silence_response(
+            app.state.silence_service.create(
+                **payload.model_dump(),
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
+    @app.put("/api/v1/silences/{rule_id}")
+    async def update_silence_rule(
+        payload: SilenceRuleRequest,
+        request: Request,
+        rule_id: int = Path(ge=1),
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await _silence_response(
+            app.state.silence_service.update(
+                rule_id,
+                **payload.model_dump(),
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
+    @app.delete("/api/v1/silences/{rule_id}")
+    async def delete_silence_rule(
+        request: Request,
+        rule_id: int = Path(ge=1),
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, bool]:
+        return await _silence_response(
+            app.state.silence_service.delete(
+                rule_id,
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
+    @app.post(
+        "/api/v1/silences/quick",
+        status_code=status.HTTP_201_CREATED,
+    )
+    async def quick_silence(
+        payload: QuickSilenceRequest,
+        request: Request,
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await _silence_response(
+            app.state.silence_service.quick(
+                **payload.model_dump(),
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
     @app.post("/api/v1/system/sync")
     async def manual_config_sync(
         request: Request,
@@ -878,4 +1071,24 @@ async def _alarm_operation_response(operation: Awaitable[Any]) -> Any:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="alarm operation unavailable",
+        ) from None
+
+
+async def _silence_response(operation: Awaitable[Any]) -> Any:
+    try:
+        return await operation
+    except (SilenceRuleNotFoundError, SilenceScopeNotFoundError):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="silence rule or scope not found",
+        ) from None
+    except InvalidSilenceRuleError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="invalid silence rule",
+        ) from None
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="silence operation unavailable",
         ) from None

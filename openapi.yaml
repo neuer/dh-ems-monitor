@@ -329,52 +329,107 @@ paths:
             application/json:
               schema:
                 type: array
+                maxItems: 1000
                 items: { $ref: '#/components/schemas/SilenceRule' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
     post:
       tags: [silences]
       summary: 新建静默规则（仅管理员）
+      description: 仅影响平台本地告警与通知；不会向 EMS 写入规则。
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/SilenceRule' }
+            schema: { $ref: '#/components/schemas/SilenceRuleInput' }
       responses:
-        '200': { $ref: '#/components/responses/Ok' }
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SilenceRule' }
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '404': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
+  /api/v1/silences/scope-options:
+    get:
+      tags: [silences]
+      summary: 搜索静默规则可选的平台本地空间、设备或测点
+      parameters:
+        - { name: scope_type, in: query, required: true, schema: { type: string, enum: [space, device, point] } }
+        - { name: q, in: query, schema: { type: string, maxLength: 128, default: '' } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 50
+                items: { $ref: '#/components/schemas/SilenceScopeOption' }
+        '401': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/silences/{id}:
     put:
       tags: [silences]
       summary: 修改 / 启停静默规则（仅管理员）
       parameters: [{ $ref: '#/components/parameters/NumId' }]
       requestBody:
+        required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/SilenceRule' }
+            schema: { $ref: '#/components/schemas/SilenceRuleInput' }
       responses:
-        '200': { $ref: '#/components/responses/Ok' }
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SilenceRule' }
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '404': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
     delete:
       tags: [silences]
       summary: 删除静默规则（仅管理员）
       parameters: [{ $ref: '#/components/parameters/NumId' }]
       responses:
         '200': { $ref: '#/components/responses/Ok' }
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '404': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/silences/quick:
     post:
       tags: [silences]
       summary: 快速静默测点（FR-405，仅管理员）
+      description: |
+        创建平台本地一次性测点静默规则，并在同一事务内标记该测点当前活动告警。
+        可选时长固定为 30 分钟、2 小时、8 小时或 24 小时；不会向 EMS 写入配置。
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [point_id, duration_min, reason]
-              properties:
-                point_id: { type: string }
-                duration_min: { type: integer, enum: [30, 120, 480, 1440] }
-                reason: { type: string, minLength: 2 }
+            schema: { $ref: '#/components/schemas/QuickSilenceRequest' }
       responses:
-        '200': { $ref: '#/components/responses/Ok' }
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/QuickSilenceResult' }
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '404': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
 
   # ================= 通知 =================
   /api/v1/notify/matrix:
@@ -1126,33 +1181,114 @@ components:
         silenced_blocked: { type: integer }
         debounce_merged: { type: integer }
 
-    SilenceRule:
+    SilenceRuleInput:
       type: object
+      additionalProperties: false
       required: [scope_type, scope_id, window_type, reason]
       properties:
-        id: { type: integer, readOnly: true }
         scope_type: { type: string, enum: [space, device, point] }
-        scope_id: { type: string }
-        scope_name: { type: string, readOnly: true }
+        scope_id: { type: string, minLength: 1, maxLength: 256 }
         include_children: { type: boolean, default: true }
         window_type: { type: string, enum: [once, daily, weekly] }
         once_start: { type: string, format: date-time, nullable: true }
         once_end: { type: string, format: date-time, nullable: true }
-        daily_start: { type: string, nullable: true, example: '22:00' }
-        daily_end: { type: string, nullable: true, example: '06:00' }
+        daily_start: { type: string, nullable: true, pattern: '^(?:[01]\d|2[0-3]):[0-5]\d$', example: '22:00' }
+        daily_end: { type: string, nullable: true, pattern: '^(?:[01]\d|2[0-3]):[0-5]\d$', example: '06:00' }
         weekdays:
           type: array
           nullable: true
+          maxItems: 7
+          uniqueItems: true
           items: { type: integer, minimum: 1, maximum: 7 }
         levels:
           type: array
           description: 空 = 全部级别
-          items: { type: integer }
-        reason: { type: string }
-        quick: { type: boolean, readOnly: true }
+          maxItems: 5
+          uniqueItems: true
+          default: []
+          items: { type: integer, minimum: 1, maximum: 5 }
+        reason: { type: string, minLength: 2, maxLength: 512 }
         enabled: { type: boolean, default: true }
-        created_by: { type: string, readOnly: true }
+
+    SilenceRule:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - scope_type
+        - scope_id
+        - scope_name
+        - include_children
+        - window_type
+        - once_start
+        - once_end
+        - daily_start
+        - daily_end
+        - weekdays
+        - levels
+        - reason
+        - quick
+        - enabled
+        - active_now
+        - created_by
+        - created_at
+        - updated_by
+        - updated_at
+      properties:
+        id: { type: integer, format: int64, minimum: 1, readOnly: true }
+        scope_type: { type: string, enum: [space, device, point] }
+        scope_id: { type: string, minLength: 1, maxLength: 256 }
+        scope_name: { type: string, minLength: 1, maxLength: 512, readOnly: true }
+        include_children: { type: boolean }
+        window_type: { type: string, enum: [once, daily, weekly] }
+        once_start: { type: string, format: date-time, nullable: true }
+        once_end: { type: string, format: date-time, nullable: true }
+        daily_start: { type: string, nullable: true, pattern: '^(?:[01]\d|2[0-3]):[0-5]\d$' }
+        daily_end: { type: string, nullable: true, pattern: '^(?:[01]\d|2[0-3]):[0-5]\d$' }
+        weekdays:
+          type: array
+          nullable: true
+          maxItems: 7
+          uniqueItems: true
+          items: { type: integer, minimum: 1, maximum: 7 }
+        levels:
+          type: array
+          maxItems: 5
+          uniqueItems: true
+          items: { type: integer, minimum: 1, maximum: 5 }
+        reason: { type: string, minLength: 2, maxLength: 512 }
+        quick: { type: boolean, readOnly: true }
+        enabled: { type: boolean }
+        active_now: { type: boolean, readOnly: true }
+        created_by: { type: string, minLength: 1, maxLength: 128, readOnly: true }
         created_at: { type: string, format: date-time, readOnly: true }
+        updated_by: { type: string, minLength: 1, maxLength: 128, readOnly: true }
+        updated_at: { type: string, format: date-time, readOnly: true }
+
+    SilenceScopeOption:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 256 }
+        name: { type: string, minLength: 1, maxLength: 512 }
+
+    QuickSilenceRequest:
+      type: object
+      additionalProperties: false
+      required: [point_id, duration_min, reason]
+      properties:
+        point_id: { type: string, minLength: 1, maxLength: 256 }
+        duration_min: { type: integer, enum: [30, 120, 480, 1440] }
+        reason: { type: string, minLength: 2, maxLength: 512 }
+
+    QuickSilenceResult:
+      type: object
+      additionalProperties: false
+      required: [rule, affected_alarm_count]
+      properties:
+        rule: { $ref: '#/components/schemas/SilenceRule' }
+        affected_alarm_count: { type: integer, minimum: 0 }
 
     NotifyMatrixRow:
       type: object

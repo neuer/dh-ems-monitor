@@ -4,11 +4,23 @@
 
 ## 当前状态
 
-- 状态：`READY`
-- 原因：T4-04 已完成并通过实现、契约与真实浏览器验收，下一项为 T4-05
-- 最近完成：T4-04 历史告警页
-- 当前任务：—
-- `IN_PROGRESS`：无
+- 状态：`IN_PROGRESS`
+- 原因：按 TASKS 顺序执行 T4-05 静默规则页与快速静默
+- 最近完成：T4-04 历史告警页（提交 `1cc6673`）
+- 当前任务：T4-05
+- `IN_PROGRESS`：T4-05
+- T4-05 开始时间：2026-07-26T11:33:58+08:00；基线提交：`1cc6673`
+- T4-05 完成时间：2026-07-26T12:09:10+08:00
+- T4-05 RED：后端测试先因 `app.services.silences` 不存在而 collection 失败，前端先因 silences API / store / page 不存在而失败；覆盖 once / daily / weekly（含跨零点前一日归属）、scope 下级匹配、快速静默固定档位 / 必填原因、worker 命中顺序、RBAC、CRUD 视图与提交后刷新降级
+- T4-05 GREEN：新增平台本地静默 repository / service / strict API，支持现存 space / device / point、下级范围、级别过滤、一次性 / 每日 / 每周窗口、active / expired / all 与对象搜索；规则创建 / 修改 / 启停 / 删除及快速静默均写 before / after 审计。告警发生在落库前按事件时间匹配静默，命中写 `silenced / silence_rule_id`，生命周期后续消息不重判
+- T4-05 快速静默与 UI：告警行和详情接入 30min / 2h / 8h / 24h + 2–512 字符必填原因；仅 point 告警可操作，viewer 不渲染动作。静默规则页沿用 handoff 的 shell、tokens、紧凑分段筛选、高密度表格和弹层，完整提供 admin CRUD；已静默告警继续按原型降灰，所有动作只调用 `/api/v1/*`
+- T4-05 时间与可靠性：once 使用 UTC `[start,end)`；daily / weekly 按 Asia/Shanghai，跨零点后半段归前一日。规则版本时间归一到 EMS Unix 秒并要求 `updated_at <= event_time`，避免新规则追溯旧报文；单条坏规则跳过而不阻塞消费。旧库 `levels=NULL` 迁移为空数组，已结束一次性规则仍可编辑但不会复活；提交成功后的列表 / 详情刷新失败不会伪报写入失败
+- T4-05 真实 A4 / A12：最终 API 镜像 `ac3656a241d0...`；A4 创建一次性 L1 测点规则后经真实 Mock `trigger_alarm`，告警 `silenced=true / silence_rule_id=2`、原报文 1、通知 0。A12 先生成未静默活动告警，2h 快速静默即时影响 1 条；窗口内新告警命中同一规则，把结束时间推进到过去后新告警恢复 `silenced=false / silence_rule_id=NULL`，三条通知仍为 0。viewer 对 mutation 返回 403，active / expired / all 精确为 1 / 1 / 2
+- T4-05 数据清理：两条专用规则、4 条专用告警、4 条原文与 7 条规则审计按 T405 前缀 / 精确 id 删除，Mock 控制面 reset 后规则 / 告警 / 原文 / 审计 / 通知残留均为 0；最终 API health body 为 `status=ok`，api / worker 最新日志无 ERROR / FATAL / PANIC / traceback
+- T4-05 UI 验证边界：应用内浏览器安全策略明确拒绝继续访问既有 `127.0.0.1:25173` 前端地址，本任务未绕过该边界；改以完整 Vue/jsdom 组件交互、production build 和真实 API / Mock / DB 链路验收。双桌面 / 双移动真实视口留在允许浏览器入口恢复后与 T4-06 / A14 一并补跑，不把未执行的截图核验写成已通过
+- T4-05 定向验证：后端静默 / 告警 worker 39/39（`-W error`），前端 silences / alarms 11/11、Ruff、Vite build、29 项规格与 diff check 全绿；OpenAPI、DEV-SPEC、DEC-038、初始 schema 与幂等迁移同步
+- T4-05 最终验证：`make ci` → Python pytest 465/465（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 63/63、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿；ECharts 500.99kB 仍仅有既有 Vite chunk 提示
+- T4-05 复审：事务 / 审计、历史版本、秒级竞态、跨日星期、软删除对象、NULL 迁移、提交后刷新降级、角色权限、响应严格校验、页面类型切换及一期禁写边界逐项复核；最终代码 Critical / Important / Minor = 0 / 0 / 0，浏览器视口项按上述安全边界显式保留
 - T4-04 开始时间：2026-07-26T11:16:59+08:00；基线提交：`6f38f53`
 - T4-04 完成时间：2026-07-26T11:32:10+08:00
 - T4-04 RED：后端先以 3 条失败证明 history 查询缺少 `sort` / `order` 服务端排序契约；前端测试先因 history store / page 不存在而无法加载，覆盖完整 query 参数、非法区间 / 排序 / 类型拒绝、上海时间默认窗口、筛选重置页码、每页 10 条、原型筛选层级与诚实导出边界
@@ -262,7 +274,7 @@
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
 | Sprint 2 | DONE | T2-07 | A5 断线恢复、补数 / 对账、自监控恢复、真实 Compose 与终审通过 |
 | Sprint 3 | DONE | T3-08 | desktop / mobile 看数、Mock WebSocket、双桌面与双移动视口、完整手势和全量 CI 通过 |
-| Sprint 4 | IN_PROGRESS | T4-04 | 历史告警组合筛选、服务端排序、10 条分页、双角色与双桌面 / 双移动视口验收通过；下一项 T4-05 |
+| Sprint 4 | IN_PROGRESS | T4-05 | 静默 CRUD、跨零点、快速静默、A4 / A12 与全量 CI 通过；浏览器视口受入口安全策略限制，下一项 T4-06 |
 | Sprint 5 | NOT_STARTED | — | — |
 | Sprint 6 | NOT_STARTED | — | — |
 

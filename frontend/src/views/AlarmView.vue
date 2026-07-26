@@ -58,6 +58,18 @@ const ackModalOpen = ref(false);
 const pendingGuids = ref([]);
 const ackNote = ref("");
 const feedback = ref("");
+const silenceModalOpen = ref(false);
+const silenceAlarm = ref(null);
+const silenceDuration = ref(120);
+const silenceReason = ref("");
+const silenceError = ref("");
+
+const SILENCE_DURATIONS = [
+  { value: 30, name: "30 分钟" },
+  { value: 120, name: "2 小时" },
+  { value: 480, name: "8 小时" },
+  { value: 1440, name: "24 小时" },
+];
 
 const isAdmin = computed(() => auth.user?.role === "admin");
 const allPageSelected = computed(() =>
@@ -176,6 +188,40 @@ async function submitAck() {
     ackModalOpen.value = false;
   } catch {
     feedback.value = store.actionError;
+  }
+}
+
+function canQuickSilence(alarm) {
+  return alarm?.resource_kind === "point" && !alarm.silenced;
+}
+
+function openSilenceModal(alarm) {
+  actionGuid.value = null;
+  feedback.value = "";
+  silenceError.value = "";
+  silenceAlarm.value = alarm;
+  silenceDuration.value = 120;
+  silenceReason.value = "";
+  silenceModalOpen.value = true;
+}
+
+async function submitSilence() {
+  if (silenceReason.value.trim().length < 2) {
+    silenceError.value = "必填原因至少 2 个字符";
+    return;
+  }
+  try {
+    const result = await store.quickSilence(
+      silenceAlarm.value.resource_id,
+      silenceDuration.value,
+      silenceReason.value,
+    );
+    const affected = result.affected_alarm_count;
+    feedback.value = store.actionError ||
+      `已静默 ${affected} 条当前告警，后续同测点告警将在窗口内抑制通知`;
+    silenceModalOpen.value = false;
+  } catch {
+    silenceError.value = store.actionError;
   }
 }
 
@@ -424,12 +470,27 @@ function formatTime(value, compact = false) {
                 <button
                   type="button"
                   role="menuitem"
-                  disabled
-                  data-testid="quick-silence-placeholder"
-                  title="将在静默任务接入"
+                  data-testid="quick-silence"
+                  :disabled="!canQuickSilence(alarm)"
+                  :title="
+                    alarm.resource_kind !== 'point'
+                      ? '快速静默仅支持测点告警'
+                      : alarm.silenced
+                        ? '该告警已静默'
+                        : undefined
+                  "
+                  @click="openSilenceModal(alarm)"
                 >
                   快速静默
-                  <small>将在静默任务接入</small>
+                  <small>
+                    {{
+                      alarm.resource_kind !== "point"
+                        ? "仅支持测点告警"
+                        : alarm.silenced
+                          ? "该告警已静默"
+                          : "30 分钟至 24 小时"
+                    }}
+                  </small>
                 </button>
               </span>
             </span>
@@ -568,10 +629,17 @@ function formatTime(value, compact = false) {
           <button
             type="button"
             class="alarm-detail__silence"
-            disabled
-            title="将在 T4-05 静默任务接入真实平台 API"
+            :disabled="!canQuickSilence(detailAlarm)"
+            :title="
+              detailAlarm.resource_kind !== 'point'
+                ? '快速静默仅支持测点告警'
+                : detailAlarm.silenced
+                  ? '该告警已静默'
+                  : undefined
+            "
+            @click="openSilenceModal(detailAlarm)"
           >
-            快速静默 · 待 T4-05 接入
+            {{ detailAlarm.silenced ? "该告警已静默" : "快速静默" }}
           </button>
         </div>
       </div>
@@ -607,6 +675,70 @@ function formatTime(value, compact = false) {
           @click="submitAck"
         >
           确认
+        </UiButton>
+      </template>
+    </UiModal>
+
+    <UiModal
+      :open="silenceModalOpen"
+      title="快速静默"
+      :description="
+        silenceAlarm
+          ? `仅静默测点“${deviceName(silenceAlarm)}”的平台本地告警与通知。`
+          : ''
+      "
+      :dismissible="!store.mutating"
+      @close="silenceModalOpen = false"
+    >
+      <form class="quick-silence-form" @submit.prevent="submitSilence">
+        <fieldset>
+          <legend>静默时长</legend>
+          <div class="quick-silence-options">
+            <label
+              v-for="duration in SILENCE_DURATIONS"
+              :key="duration.value"
+            >
+              <input
+                v-model="silenceDuration"
+                type="radio"
+                :value="duration.value"
+              >
+              <span>{{ duration.name }}</span>
+            </label>
+          </div>
+        </fieldset>
+        <label class="ack-note">
+          <span>必填原因</span>
+          <textarea
+            v-model="silenceReason"
+            rows="4"
+            minlength="2"
+            maxlength="512"
+            required
+            placeholder="填写检修、施工或其他静默原因"
+          />
+          <small>{{ silenceReason.length }} / 512</small>
+        </label>
+        <p class="quick-silence-help">
+          生效后当前告警会变灰；窗口结束后，新告警恢复正常通知。
+        </p>
+        <p v-if="silenceError" class="quick-silence-error" role="alert">
+          {{ silenceError }}
+        </p>
+      </form>
+      <template #footer>
+        <UiButton
+          :disabled="store.mutating"
+          @click="silenceModalOpen = false"
+        >
+          取消
+        </UiButton>
+        <UiButton
+          variant="primary"
+          :loading="store.mutating"
+          @click="submitSilence"
+        >
+          确认静默
         </UiButton>
       </template>
     </UiModal>
@@ -1150,12 +1282,20 @@ function formatTime(value, compact = false) {
 
 .alarm-detail__silence {
   min-height: 40px;
-  border: 1px dashed #d4dae2;
+  border: 1px solid #a8ded8;
   border-radius: var(--radius-button);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-hover);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.alarm-detail__silence:disabled {
+  border-color: #d4dae2;
   background: transparent;
   color: var(--color-faint);
   cursor: not-allowed;
-  font-size: 12px;
 }
 
 .ack-note {
@@ -1188,6 +1328,74 @@ function formatTime(value, compact = false) {
   color: var(--color-faint);
   font-family: var(--font-mono);
   font-weight: 400;
+}
+
+.quick-silence-form,
+.quick-silence-form fieldset {
+  display: flex;
+  flex-direction: column;
+}
+
+.quick-silence-form {
+  gap: 18px;
+}
+
+.quick-silence-form fieldset {
+  gap: 8px;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.quick-silence-form legend {
+  margin-bottom: 8px;
+  color: var(--color-ink-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.quick-silence-options {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 7px;
+}
+
+.quick-silence-options input {
+  position: absolute;
+  opacity: 0;
+}
+
+.quick-silence-options span {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  color: var(--color-muted);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.quick-silence-options input:checked + span {
+  border-color: #7ed4c9;
+  background: var(--color-primary-soft);
+  color: var(--color-primary-hover);
+  font-weight: 700;
+}
+
+.quick-silence-help,
+.quick-silence-error {
+  margin: 0;
+  font-size: 11px;
+}
+
+.quick-silence-help {
+  color: var(--color-faint);
+}
+
+.quick-silence-error {
+  color: var(--color-danger);
 }
 
 @media (max-width: 1100px) {
@@ -1357,6 +1565,10 @@ function formatTime(value, compact = false) {
 
   .alarm-detail {
     display: none;
+  }
+
+  .quick-silence-options {
+    grid-template-columns: 1fr 1fr;
   }
 }
 </style>

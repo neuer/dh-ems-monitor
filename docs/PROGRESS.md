@@ -4,11 +4,21 @@
 
 ## 当前状态
 
-- 状态：`COMPLETED`
-- 原因：T5-05 通知配置页与通知记录页已完成，等待本任务单独提交
-- 最近完成：T5-05 通知配置页与通知记录页（本次提交）
-- 当前任务：T5-05
-- `COMPLETED`：T5-05
+- 状态：`IN_PROGRESS`
+- 原因：按 TASKS 顺序执行 T6-01 统计 API 与统计分析页
+- 最近完成：T5-05 通知配置页与通知记录页（提交 `8c9c580`）
+- 当前任务：T6-01
+- `IN_PROGRESS`：T6-01
+- T6-01 开始时间：2026-07-26T15:48:03+08:00；基线提交：`8c9c580`
+- T6-01 完成时间：2026-07-26T16:09:24+08:00
+- T6-01 RED：后端先因 `app.api.alarm_stats` 缺失而 collection 失败，前端先因 `src/api/statistics.js` 缺失而失败；测试逐项固定 `[from,to)` / 365 天、每 guid 独立计数、静默口径、MTTA / MTTR、上一等长周期、上海自然日补零、Top 归属与历史跳转、角色鉴权和 strict response。复审再用失败用例复现 custom 时间输入未完成时定时轮询在请求前抛错并把 loading 卡住，随后把本地范围解析收进安全失败路径
+- T6-01 后端：新增实时告警统计 repository / service / 只读 API；七条有界聚合分别计算总量与效率、上一周期、级别、类型、Top 设备、Top 测点和 daily，不增加预计算表。所有 `occurred=true` guid（含防抖子行）独立计数；默认同时剔除 silenced / masked，开关打开后纳入，`silenced_blocked` 始终返回两类并集。生命周期标志 / 时间不一致或负时长时整次 503 fail closed，错误响应不泄漏数据库内容
+- T6-01 统计口径：MTTA 仅采用平台本地 ack，返回平均 / 中位数；MTTR 仅采用 recovered；`delta_pct` 对比紧邻上一等长周期且分母 0 返回 null。daily 按 Asia/Shanghai 连续自然日补零并固定级别 1–5；Top 设备把 point 映射至 `points.parent_id`，Top 测点只含 point，均按 count 降序、resource_id 稳定并以 total 计算比例。OpenAPI、DEV-SPEC 与 DEC-045 同步 strict schema 和边界
+- T6-01 UI：新增 desktop 统计分析页，复用 handoff 的 shell、tokens、分段筛选、指标卡、分布、排行与高密度信息层级；提供近 7 / 30 天、最长 365 天上海自定义范围、包含静默 / 屏蔽开关、四项指标、五级 / event_type 分布、ECharts 每日堆叠和两组 Top10。Top 点击携带资源 ID、精确窗口和包含口径进入历史服务端筛选；mobile“更多”只标桌面端入口，bigscreen 不增加分析功能，handoff 原件未改
+- T6-01 真实验收：在真实 TimescaleDB / API 中以 8 条专用告警验证默认 total=6、包含后 total=8；MTTA 平均 180→140 秒、中位数 180→120 秒、MTTR 900→700 秒，级别 / 类型 / daily / Top 设备与测点均与数据库事实一致，`silenced_blocked=2`、防抖子告警=1。未认证为 401，超过 365 天为 422；清理后专用告警 8/8 删除，既有 2 条告警的数量及最早 / 最晚时间保持不变，30 天真实统计再次返回 total=2 且各分布和 daily 总和一致
+- T6-01 验证：统计 + 告警后端 28/28（warnings-as-errors），统计 / 历史 / runtime 前端 21/21；`make ci` → Python pytest 589/589（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 80/80、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿。最终 API 镜像与容器一致为 `dd689356a69b...`，pip check 无破损，health 为 `{"status":"ok","service":"api"}`，启动日志无异常；Vite statistics / history 两路由 HTTP 均 200。ECharts 柱状图注册令共用懒加载 chunk 为 519.83kB，仍只有构建提示
+- T6-01 UI 验证边界：继续遵守既有浏览器策略，未访问应用内浏览器的 `127.0.0.1:25173`，也未绕过到 Chrome、Computer Use 或 raw CDP；以 handoff / UI_BASELINE 映射、Vue/jsdom 交互、production build、Vite HTTP 和真实 API / DB 组成替代证据，真实 desktop 视口与 Top 点击视觉回归留由 T6-05 / A14 在允许入口恢复后闭合
+- T6-01 复审：范围与时区、静默 / masked、每 guid / 防抖、坏生命周期、上一周期、分布求和、Top 归属 / 排序 / 占比、历史 query、轮询竞态、响应脱敏、原型终端映射、实际清理和一期禁 EMS 写逐项复核；最终 Critical / Important / Minor = 0 / 0 / 0
 - T5-05 开始时间：2026-07-26T15:11:45+08:00；基线提交：`805b9b0`
 - T5-05 完成时间：2026-07-26T15:45:52+08:00
 - T5-05 RED：后端先因 `app.services.notification_config` 缺失而 collection 失败，前端先因 `src/api/notifications.js` 缺失而失败；随后逐项固定五级矩阵原子更新、组 / 成员校验与引用冲突、真实 worker 模板、指定既有成员测试、流水筛选与正文脱敏、角色边界、schema / migration 一致性。复审再用失败用例证明适配器初始化的非配置异常会泄漏为 500，随后统一收口为无内部信息的 503
@@ -342,7 +352,7 @@
 | Sprint 2 | DONE | T2-07 | A5 断线恢复、补数 / 对账、自监控恢复、真实 Compose 与终审通过 |
 | Sprint 3 | DONE | T3-08 | desktop / mobile 看数、Mock WebSocket、双桌面与双移动视口、完整手势和全量 CI 通过 |
 | Sprint 4 | DONE | T4-06 | 活动 / 历史 desktop + mobile、A4 / A12、真实 Mock / API / DB 与全量 CI 通过；浏览器真实视口按入口安全策略留待 T6-05 / A14 |
-| Sprint 5 | IN_PROGRESS | T5-04 | 端点 / 流水、SSRF 与 DNS 重绑定防护、HMAC、occur / recover / ack、A10 真实重试和全量 CI 通过 |
-| Sprint 6 | NOT_STARTED | — | — |
+| Sprint 5 | DONE | T5-05 | 通知矩阵 / 组 / 模板 / 指定成员测试 / 脱敏流水、真实 API / DB / Redis 与全量 CI 通过 |
+| Sprint 6 | IN_PROGRESS | T6-01 | 实时统计 API、desktop 分析页、Top 历史跳转、真实 DB / API 与全量 CI 通过 |
 
 执行时只允许出现一个 `IN_PROGRESS` 任务。每项提交后更新：任务号、commit、测试命令与结果；中断恢复必须以本文件、Git 和新鲜测试结果三者交叉确认。

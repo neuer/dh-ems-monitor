@@ -1,5 +1,5 @@
 <script setup>
-import { LineChart } from "echarts/charts";
+import { BarChart, LineChart } from "echarts/charts";
 import {
   GridComponent,
   LegendComponent,
@@ -13,6 +13,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 defineOptions({ name: "TrendChart" });
 
 echarts.use([
+  BarChart,
   LineChart,
   GridComponent,
   LegendComponent,

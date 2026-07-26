@@ -8,6 +8,7 @@ const RealtimeView = () => import("../views/RealtimeView.vue");
 const TrendView = () => import("../views/TrendView.vue");
 const AlarmView = () => import("../views/AlarmView.vue");
 const HistoryView = () => import("../views/HistoryView.vue");
+const StatisticsView = () => import("../views/StatisticsView.vue");
 const SilenceView = () => import("../views/SilenceView.vue");
 const NotificationConfigView = () =>
   import("../views/NotificationConfigView.vue");
@@ -50,6 +51,16 @@ const routes = [
     name: "history",
     component: HistoryView,
     meta: { title: "历史告警查询", titleEn: "HISTORY", section: "analysis" },
+  },
+  {
+    path: "/statistics",
+    name: "statistics",
+    component: StatisticsView,
+    meta: {
+      title: "告警统计分析",
+      titleEn: "ALARM INTELLIGENCE",
+      section: "analysis",
+    },
   },
   {
     path: "/system",

@@ -56,6 +56,11 @@ from app.api.alarms import (
     RedisAlarmEventPublisher,
     parse_csv_integers,
 )
+from app.api.alarm_stats import (
+    AlarmStatsService,
+    DatabaseAlarmStatsRepository,
+    InvalidAlarmStatsQueryError,
+)
 from app.api.overview import (
     DatabaseOverviewRepository,
     OverviewQueryService,
@@ -219,6 +224,10 @@ class AlarmServiceProtocol(Protocol):
         note: str,
         client_ip: str,
     ) -> dict[str, Any]: ...
+
+
+class AlarmStatsServiceProtocol(Protocol):
+    async def stats(self, **kwargs: Any) -> dict[str, Any]: ...
 
 
 class SilenceServiceProtocol(Protocol):
@@ -705,6 +714,7 @@ def create_app(
     asset_service: AssetServiceProtocol | None = None,
     overview_service: OverviewServiceProtocol | None = None,
     alarm_service: AlarmServiceProtocol | None = None,
+    alarm_stats_service: AlarmStatsServiceProtocol | None = None,
     silence_service: SilenceServiceProtocol | None = None,
     webhook_service: WebhookServiceProtocol | None = None,
     notification_service: NotificationServiceProtocol | None = None,
@@ -723,6 +733,7 @@ def create_app(
     resolved_asset_service = asset_service
     resolved_overview_service = overview_service
     resolved_alarm_service = alarm_service
+    resolved_alarm_stats_service = alarm_stats_service
     resolved_silence_service = silence_service
     resolved_webhook_service = webhook_service
     resolved_notification_service = notification_service
@@ -794,6 +805,12 @@ def create_app(
             ),
             publisher=RedisAlarmEventPublisher(active_redis),
         )
+    if resolved_alarm_stats_service is None:
+        resolved_alarm_stats_service = AlarmStatsService(
+            repository=DatabaseAlarmStatsRepository(
+                resolved_database
+            )
+        )
     if resolved_silence_service is None:
         resolved_silence_service = SilenceRuleService(
             repository=DatabaseSilenceRepository(resolved_database),
@@ -849,6 +866,7 @@ def create_app(
     app.state.asset_service = resolved_asset_service
     app.state.overview_service = resolved_overview_service
     app.state.alarm_service = resolved_alarm_service
+    app.state.alarm_stats_service = resolved_alarm_stats_service
     app.state.silence_service = resolved_silence_service
     app.state.webhook_service = resolved_webhook_service
     app.state.webhook_sender = None
@@ -1089,6 +1107,21 @@ def create_app(
                 page_size=page_size,
                 sort=sort,
                 order=order,
+            )
+        )
+
+    @app.get("/api/v1/alarms/stats")
+    async def alarm_statistics(
+        begin: datetime = Query(alias="from"),
+        end: datetime = Query(alias="to"),
+        include_silenced: bool = Query(default=False),
+        _principal: AuthenticatedPrincipal = Depends(require_authenticated),
+    ) -> dict[str, Any]:
+        return await _alarm_stats_response(
+            app.state.alarm_stats_service.stats(
+                begin=begin,
+                end=end,
+                include_silenced=include_silenced,
             )
         )
 
@@ -1617,6 +1650,21 @@ async def _alarm_response(operation: Awaitable[Any]) -> Any:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="alarm query unavailable",
+        ) from None
+
+
+async def _alarm_stats_response(operation: Awaitable[Any]) -> Any:
+    try:
+        return await operation
+    except InvalidAlarmStatsQueryError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="invalid alarm statistics query",
+        ) from None
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="alarm statistics unavailable",
         ) from None
 
 

@@ -48,6 +48,10 @@ defineProps({
       <circle cx="10" cy="10" r="7.5" />
       <path d="M10 5.5V10l3 2" />
     </template>
+    <template v-else-if="name === 'statistics'">
+      <path d="M3 17V9h3v8M8.5 17V5h3v12M14 17V2.5h3V17" />
+      <path d="M2 17.5h16" />
+    </template>
     <template v-else-if="name === 'silence'">
       <path d="M14.8 13.6A7 7 0 0 1 6.4 5.2a7 7 0 1 0 8.4 8.4Z" />
       <path d="M13.5 4.5h4M15.5 2.5v4" />

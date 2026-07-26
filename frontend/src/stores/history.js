@@ -25,6 +25,8 @@ export const useHistoryStore = defineStore("history", {
     range: "30d",
     customStart: "",
     customEnd: "",
+    routedBegin: null,
+    routedEnd: null,
     levels: [],
     types: [],
     recovered: null,
@@ -149,10 +151,14 @@ export const useHistoryStore = defineStore("history", {
     async setPresetRange(range) {
       if (!Object.hasOwn(RANGE_MS, range)) return;
       this.range = range;
+      this.routedBegin = null;
+      this.routedEnd = null;
       this.page = 1;
       await this.load();
     },
     setDefaultCustomRange(now = Date.now()) {
+      this.routedBegin = null;
+      this.routedEnd = null;
       this.customEnd = toShanghaiInput(now);
       this.customStart = toShanghaiInput(now - RANGE_MS["30d"]);
     },
@@ -173,6 +179,8 @@ export const useHistoryStore = defineStore("history", {
       }
       this.customStart = start;
       this.customEnd = end;
+      this.routedBegin = null;
+      this.routedEnd = null;
       this.range = "custom";
       this.page = 1;
       await this.load();
@@ -180,6 +188,12 @@ export const useHistoryStore = defineStore("history", {
     },
     rangeWindow(now = Date.now()) {
       if (this.range === "custom") {
+        if (this.routedBegin !== null && this.routedEnd !== null) {
+          return {
+            begin: this.routedBegin,
+            end: this.routedEnd,
+          };
+        }
         return {
           begin: shanghaiInputToIso(this.customStart),
           end: shanghaiInputToIso(this.customEnd),
@@ -192,6 +206,43 @@ export const useHistoryStore = defineStore("history", {
         ).toISOString(),
         end: end.toISOString(),
       };
+    },
+    applyRouteQuery(query) {
+      if (
+        query === null
+        || typeof query !== "object"
+        || Array.isArray(query)
+      ) {
+        return false;
+      }
+      const q = typeof query.q === "string" ? query.q.trim() : "";
+      const begin = typeof query.begin === "string" ? query.begin : "";
+      const end = typeof query.end === "string" ? query.end : "";
+      const include = query.include_silenced;
+      const beginTime = Date.parse(begin);
+      const endTime = Date.parse(end);
+      if (
+        !q
+        || q.length > 256
+        || !/(?:Z|[+-]\d{2}:\d{2})$/u.test(begin)
+        || !/(?:Z|[+-]\d{2}:\d{2})$/u.test(end)
+        || !Number.isFinite(beginTime)
+        || !Number.isFinite(endTime)
+        || endTime <= beginTime
+        || endTime - beginTime > MAX_RANGE_MS
+        || !["true", "false"].includes(include)
+      ) {
+        return false;
+      }
+      this.q = q;
+      this.range = "custom";
+      this.customStart = toShanghaiInput(beginTime);
+      this.customEnd = toShanghaiInput(endTime);
+      this.routedBegin = new Date(beginTime).toISOString();
+      this.routedEnd = new Date(endTime).toISOString();
+      this.includeSilenced = include === "true";
+      this.page = 1;
+      return true;
     },
     async setLevels(levels) {
       this.levels = uniqueSorted(levels);

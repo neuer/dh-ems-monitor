@@ -249,6 +249,7 @@ paths:
     get:
       tags: [alarms]
       summary: 告警统计（FR-901~906）
+      description: 每个 occurred guid 独立计数，不排除防抖子 guid；默认同时剔除 silenced 与 masked。时间窗使用 [from,to)，最长 365 天；daily 按 Asia/Shanghai 自然日连续补零。
       parameters:
         - { name: from, in: query, required: true, schema: { type: string, format: date-time } }
         - { name: to, in: query, required: true, schema: { type: string, format: date-time } }
@@ -259,6 +260,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AlarmStats' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/alarms/{guid}:
     get:
       tags: [alarms]
@@ -1235,45 +1239,63 @@ components:
 
     AlarmStats:
       type: object
+      additionalProperties: false
+      required: [total, delta_pct, mtta_avg_s, mtta_median_s, mttr_avg_s, by_level, by_type, top_devices, top_points, daily, silenced_blocked, debounce_merged]
       properties:
-        total: { type: integer }
-        delta_pct: { type: number, nullable: true, description: 较上一等长周期变化 }
-        mtta_avg_s: { type: number, nullable: true }
-        mtta_median_s: { type: number, nullable: true }
-        mttr_avg_s: { type: number, nullable: true, description: 产生→恢复 }
-        by_level:
-          type: object
-          additionalProperties: { type: integer }
+        total: { type: integer, format: int64, minimum: 0, description: 时间窗内符合口径的 occurred guid 数 }
+        delta_pct: { type: number, minimum: -100, nullable: true, description: 较上一等长周期变化；上一周期为 0 时 null }
+        mtta_avg_s: { type: number, minimum: 0, nullable: true }
+        mtta_median_s: { type: number, minimum: 0, nullable: true }
+        mttr_avg_s: { type: number, minimum: 0, nullable: true, description: 产生→恢复 }
+        by_level: { $ref: '#/components/schemas/AlarmStatsByLevel' }
         by_type:
           type: object
-          additionalProperties: { type: integer }
+          description: key 为 V2.23 event_type 十进制文本或 unknown，各值之和等于 total。
+          additionalProperties: { type: integer, format: int64, minimum: 0 }
         top_devices:
           type: array
-          items:
-            type: object
-            properties:
-              resource_id: { type: string }
-              name: { type: string }
-              count: { type: integer }
+          maxItems: 10
+          items: { $ref: '#/components/schemas/AlarmStatsTop' }
         top_points:
           type: array
-          items:
-            type: object
-            properties:
-              resource_id: { type: string }
-              name: { type: string }
-              count: { type: integer }
+          maxItems: 10
+          items: { $ref: '#/components/schemas/AlarmStatsTop' }
         daily:
           type: array
-          items:
-            type: object
-            properties:
-              date: { type: string, format: date }
-              by_level:
-                type: object
-                additionalProperties: { type: integer }
-        silenced_blocked: { type: integer }
-        debounce_merged: { type: integer }
+          minItems: 1
+          maxItems: 366
+          items: { $ref: '#/components/schemas/AlarmStatsDaily' }
+        silenced_blocked: { type: integer, format: int64, minimum: 0, description: 时间窗内 silenced 或 masked 的 guid 数，不受 include_silenced 开关影响 }
+        debounce_merged: { type: integer, format: int64, minimum: 0, description: 已计入 total 且 dedup_parent_guid 非空的子 guid 数 }
+
+    AlarmStatsByLevel:
+      type: object
+      additionalProperties: false
+      required: ['1', '2', '3', '4', '5']
+      properties:
+        '1': { type: integer, format: int64, minimum: 0 }
+        '2': { type: integer, format: int64, minimum: 0 }
+        '3': { type: integer, format: int64, minimum: 0 }
+        '4': { type: integer, format: int64, minimum: 0 }
+        '5': { type: integer, format: int64, minimum: 0 }
+
+    AlarmStatsTop:
+      type: object
+      additionalProperties: false
+      required: [resource_id, name, count, percentage]
+      properties:
+        resource_id: { type: string, minLength: 1, maxLength: 256 }
+        name: { type: string, minLength: 1, maxLength: 512 }
+        count: { type: integer, format: int64, minimum: 0 }
+        percentage: { type: number, minimum: 0, maximum: 100, description: count / total × 100，四舍五入到两位 }
+
+    AlarmStatsDaily:
+      type: object
+      additionalProperties: false
+      required: [date, by_level]
+      properties:
+        date: { type: string, format: date }
+        by_level: { $ref: '#/components/schemas/AlarmStatsByLevel' }
 
     SilenceRuleInput:
       type: object

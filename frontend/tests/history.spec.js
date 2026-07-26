@@ -1,6 +1,10 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import {
+  createMemoryHistory,
+  createRouter,
+} from "vue-router";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -171,9 +175,17 @@ describe("history state and prototype-preserving view", () => {
     store.loading = false;
     vi.spyOn(store, "start").mockResolvedValue();
     vi.spyOn(store, "stop").mockImplementation(() => {});
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/history", component: HistoryView },
+      ],
+    });
+    await router.push("/history");
+    await router.isReady();
 
     const wrapper = mount(HistoryView, {
-      global: { plugins: [pinia] },
+      global: { plugins: [pinia, router] },
     });
     await flushPromises();
 

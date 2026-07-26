@@ -89,7 +89,7 @@
 
 ## Sprint 6 · 收尾（PRD M5，1 周）
 
-- [ ] T6-01 统计 API + 统计分析页：total/MTTA(avg+median)/MTTR/by_level/by_type/Top10（点击跳转历史筛选）/daily 堆叠；include_silenced 开关
+- [x] T6-01 统计 API + 统计分析页：total/MTTA(avg+median)/MTTR/by_level/by_type/Top10（点击跳转历史筛选）/daily 堆叠；include_silenced 开关
 - [ ] T6-02 导出：openpyxl 后台任务（point_data ≤50 万行 / alarm_list ≤5 万行）、下载中心页、文件 7 天过期清理
 - [ ] T6-03 系统状态页（health 全量卡片 + 任务表）、系统设置页（EMS 连接/参数，密钥脱敏）、审计日志页
 - [ ] T6-04 监控大屏：按原型交付固定 1920×1080 深色画布，使用 `min(vw/1920, vh/1080)` 等比缩放且不重排；保留房间热力图、子系统状态、实时告警流、事件 ticker 与断流 / 数据陈旧提示；全屏只读展示，绝不出现确认、静默、规则编辑或设备控制入口

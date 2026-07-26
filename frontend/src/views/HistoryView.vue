@@ -5,6 +5,7 @@ import {
   onMounted,
   ref,
 } from "vue";
+import { useRoute } from "vue-router";
 
 import UiButton from "../components/base/UiButton.vue";
 import { useHistoryStore } from "../stores/history.js";
@@ -44,6 +45,7 @@ const ACK_FILTERS = [
 ];
 
 const store = useHistoryStore();
+const route = useRoute();
 const query = ref(store.q);
 
 const pageButtons = computed(() => {
@@ -60,6 +62,9 @@ const pageButtons = computed(() => {
 });
 
 onMounted(() => {
+  if (store.applyRouteQuery(route?.query)) {
+    query.value = store.q;
+  }
   void store.start();
 });
 onBeforeUnmount(() => store.stop());

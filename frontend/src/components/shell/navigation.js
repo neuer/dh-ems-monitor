@@ -19,6 +19,7 @@ export const desktopNavigation = [
     items: [
       { name: "trends", label: "历史趋势分析", icon: "trend" },
       { name: "history", label: "历史告警查询", icon: "history" },
+      { name: "statistics", label: "告警统计分析", icon: "statistics" },
     ],
   },
   {
@@ -54,6 +55,12 @@ export const moreNavigation = [
   { name: "realtime", label: "实时数据", titleEn: "REALTIME" },
   { name: "trends", label: "历史趋势分析", titleEn: "TREND" },
   { name: "history", label: "历史告警查询", titleEn: "HISTORY" },
+  {
+    name: "statistics",
+    label: "告警统计分析",
+    titleEn: "ALARM INTELLIGENCE",
+    desktop: true,
+  },
   { name: "silences", label: "维护静默", titleEn: "SILENCE", desktop: true },
   {
     name: "notification-config",

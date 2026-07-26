@@ -302,19 +302,29 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
     with pytest.raises(ValueError):
         settings(
             env="prod",
+            mock_ad=False,
+            notify_mode="fake",
+            jwt_secret=strong_secret,
+        )
+    with pytest.raises(ValueError):
+        settings(
+            env="prod",
             mock_ad=True,
+            notify_mode="real",
             jwt_secret=strong_secret,
         )
     with pytest.raises(ValueError):
         settings(
             env="prod",
             mock_ad=False,
+            notify_mode="real",
             jwt_secret="weak",
         )
     with pytest.raises(ValueError):
         settings(
             env="prod",
             mock_ad=False,
+            notify_mode="real",
             jwt_secret=strong_secret,
             jwt_expire_hours=24,
         )
@@ -322,22 +332,26 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
         settings(
             env="prod",
             mock_ad=False,
+            notify_mode="real",
             jwt_secret="dev-jwt-secret-change-me-0123456789",
         )
     with pytest.raises(ValueError):
         settings(
             env="prod",
             mock_ad=False,
+            notify_mode="real",
             jwt_secret="please-change-this-JWT-secret-2026!AB",
         )
 
     production = settings(
         env="prod",
         mock_ad=False,
+        notify_mode="real",
         jwt_secret=strong_secret,
         jwt_expire_hours=8,
     )
     assert not production.mock_ad
+    assert production.notify_mode == "real"
 
 
 @pytest.mark.asyncio

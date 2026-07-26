@@ -175,6 +175,19 @@ def test_logging_emits_json_with_service_context() -> None:
     assert intercepted["record"]["file"]["name"] == "test_app_skeleton.py"
 
 
+def test_logging_redacts_webhook_query_key() -> None:
+    logging_module = importlib.import_module("app.core.logging")
+
+    redacted = logging_module._redact_log_message(
+        "HTTP Request: POST "
+        "https://qyapi.weixin.qq.com/cgi-bin/webhook/send"
+        "?key=wecom-secret HTTP/1.1 200"
+    )
+
+    assert "wecom-secret" not in redacted
+    assert "key=[REDACTED]" in redacted
+
+
 def test_worker_registers_sigterm_for_graceful_shutdown() -> None:
     worker = importlib.import_module("app.entry.worker")
     callbacks: dict[signal.Signals, object] = {}

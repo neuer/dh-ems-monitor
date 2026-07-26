@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     ad_bind_password: SecretStr = SecretStr("")
     ad_group_admin: str = "GRP-DCM-Admin"
     ad_group_viewer: str = "GRP-DCM-Viewer"
+    notify_mode: Literal["fake", "real"] = "fake"
     tz_display: str = "Asia/Shanghai"
 
     @field_validator("jwt_expire_hours")
@@ -53,6 +54,8 @@ class Settings(BaseSettings):
         normalized_secret = jwt_secret.casefold()
         if self.mock_ad:
             raise ValueError("MOCK_AD must be disabled in production")
+        if self.notify_mode != "real":
+            raise ValueError("NOTIFY_MODE must be real in production")
         if self.jwt_expire_hours != 8:
             raise ValueError(
                 "JWT_EXPIRE_HOURS must be 8 in production"

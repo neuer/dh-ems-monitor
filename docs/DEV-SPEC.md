@@ -79,14 +79,15 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 
 ## 6. 通知渠道 dev 规格
 
-- `NOTIFY_MODE=fake`（dev 默认）：四渠道适配器不外发——写日志、按正常路径落 notifications（status=sent）、并将 `{"channel","receiver","text","kind"}` LPUSH 到 Redis list **`fake_outbox`**。e2e 对 notifications 表 + fake_outbox 双重断言。
-- `NOTIFY_MODE=real`：读 app_settings 渠道参数真实外发。
+- `NOTIFY_MODE=fake`（dev 默认）：四渠道适配器不外发——日志只写 channel / kind / receiver_count，按正常路径落 notifications（status=sent）、并将紧凑 JSON `{"channel","receiver","text","kind"}` 逐接收人 LPUSH 到 Redis list **`fake_outbox`**。e2e 对 notifications 表 + fake_outbox 双重断言；fake 模式不得读取或尝试解密真实渠道配置。
+- `NOTIFY_MODE=real`：读 app_settings 渠道参数真实外发；`ENV=prod` 必须同时设置该值，否则进程 fail closed。
 - **适配器统一接口**：`async def send(kind: str, receivers: list[Receiver], text: str) -> SendResult(ok, detail, cost_ms)`。
 - **渠道参数（app_settings 键，schema 已种子化）**：
-  - `wecom`：默认群机器人模式 `{"mode":"group_robot","webhook_url":""}`（自建应用留待 M0 决定，接口预留 mode 切换）
+  - `wecom`：默认群机器人模式 `{"mode":"group_robot","webhook_url":""}`；`webhook_url` 字段存放完整 webhook URL 的 Fernet 密文，real 模式只接受官方 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...`（自建应用留待 M0 决定，接口预留 mode 切换）
   - `smtp`：`{"host","port":465,"user","password_enc","from"}`
   - `sms`（内部短信平台，**占位契约**，真实参数 M0 回填）：`POST {base_url}/api/send`，body `{"phones":[],"content":"","app_key":"","sign":""}` → `{"code":0,"msg_id":""}`；适配器按此实现，真实差异只改该适配器
   - `voice`：`{"provider":"none","fallback":"sms"}`，provider=none 时自动降级短信并在流水 detail 标注
+- 所有模板输入在适配器边界再次拒绝空文本、NUL、`http://` / `https://` / `www.` 链接、未知 kind、缺失渠道联系方式和超过 100 个接收人。HTTP 客户端固定 10s、禁环境代理、禁重定向、响应上限 64KiB，并拒绝重复 JSON 键 / NaN / Inf；SMTP 固定隐式 TLS + 系统 CA 验证。`SendResult.detail` 只使用有限错误分类或 `fallback:sms;...`，不得包含 URL、接收人、正文、响应体或密钥，并持久化到 `notifications.detail`。
 
 ## 7. Mock 控制面报文（`POST /mock/<cmd>`，均返回 `{"ok":true}`）
 

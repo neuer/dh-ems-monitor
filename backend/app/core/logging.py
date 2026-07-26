@@ -33,7 +33,7 @@ _WEBSOCKET_QUERY = re.compile(
     r'(?i)(WebSocket\s+[^\s?"]+)\?[^"\s]+'
 )
 _SENSITIVE_QUERY_VALUE = re.compile(
-    r"(?i)([?&](?:token|access_token|jwt)=)[^&\s\"']*"
+    r"(?i)([?&](?:token|access_token|jwt|key)=)[^&\s\"']*"
 )
 
 

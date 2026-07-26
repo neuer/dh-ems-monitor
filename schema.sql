@@ -257,6 +257,7 @@ CREATE TABLE notifications (
   next_attempt_at timestamptz NOT NULL DEFAULT now(),
   sent_at    timestamptz,
   error      text,
+  detail     text,                               -- 适配器结果分类；含 voice→sms 降级标记
   cost_ms    integer,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()

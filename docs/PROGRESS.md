@@ -5,10 +5,19 @@
 ## 当前状态
 
 - 状态：`READY`
-- 原因：T5-01 已完成实现、真实 Mock / Redis / DB 验收与全量 CI；下一项为 T5-02
-- 最近完成：T5-01 降噪管道
+- 原因：T5-02 已完成统一适配器、真实本地 Redis / HTTP 验收、数据库迁移与全量 CI；下一项为 T5-03
+- 最近完成：T5-02 渠道适配器
 - 当前任务：—
 - `IN_PROGRESS`：无
+- T5-02 开始时间：2026-07-26T13:10:47+08:00；基线提交：`28c0503`
+- T5-02 完成时间：2026-07-26T13:30:18+08:00
+- T5-02 RED：新增 worker 测试先因 `app.worker.notifications` 不存在而 collection 失败；通知降级流水字段继续先因 `007_notification_adapter_detail.sql` 缺失而失败。回归覆盖四渠道统一接口、fake 精确 JSON、企微 / 短信响应、SMTP TLS、voice→SMS、密文配置、生产模式门禁、日志 query key 脱敏、重复键 / 深层 JSON 和坏配置 fail closed
+- T5-02 GREEN：新增 Receiver / SendResult 与 voice / sms / wecom / email 四渠道 Mapping。fake 不读取 app_settings 或解密真实凭据，逐接收人 LPUSH 紧凑 JSON 且日志只含 channel / kind / 数量；real 一次严格读取四个设置，企微完整 URL、短信 app secret、SMTP password 均 Fernet 解密后只存 SecretStr，缺失 / 重复 / 多余字段和不支持 mode / provider 统一拒绝
+- T5-02 渠道边界：企微仅接受官方群机器人 HTTPS 地址并发 text + mentioned_list；短信按占位契约请求 `/api/send`；SMTP 每收件人一封 text/plain，使用 SMTP_SSL / 系统 CA / 10s / 认证；voice.provider=none 复用短信并返回 `fallback:sms;...`。模板再次拒绝链接、空值、NUL、未知 kind、缺失联系方式及 >100 接收人；HTTP 默认 10s、trust_env=false、禁重定向、响应 ≤64KiB、严格 JSON，所有 detail 为有限脱敏分类
+- T5-02 真实验收：现有 Redis 初始 `fake_outbox=0`，四次 adapter 调用实际写入 email / wecom / sms / voice-fallback-sms 共 4 条，全部 ok 且 voice detail=`fallback:sms;fake`，随后按探针正文精确 LREM 至 0。另以实际 loopback HTTP server 验证短信只请求一次 `/api/send`、精确 body 并在 3ms 返回 accepted；服务随后关闭，全程未访问真实企微、短信、SMTP 或语音服务
+- T5-02 数据库与清理：初始 schema 新增 `notifications.detail`，007 在现有数据库连续执行两次安全且列为 text；完整 schema 在一次性 `dcm_t502_schema_probe` 成功初始化后删除。最终 notifications=0、fake_outbox=0、探针数据库=0，不存在通知业务残留
+- T5-02 验证：适配器定向 23/23、后端回归 433/433、Ruff与 compileall 全绿；`make ci` → Python pytest 506/506（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 68/68、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿。最终 worker 镜像 / 容器 SHA=`489edfbd6fee...`，容器可导入 NotificationAdapterFactory、`pip check` 无破损且启动日志无 ERROR / FATAL / PANIC / traceback；7 个 dev 服务持续运行，API / Mock health 正常、frontend HTTP 200
+- T5-02 复审：逐人流水职责、fake 不外发、配置密文、URL / JSON / 响应容量、SMTP TLS、异常脱敏、部分失败、voice 降级、迁移重入、清理及一期禁写逐项复核；最终代码 Critical / Important / Minor = 0 / 0 / 0
 - T5-01 开始时间：2026-07-26T12:37:53+08:00；基线提交：`05fae33`
 - T5-01 完成时间：2026-07-26T13:09:13+08:00
 - T5-01 RED：新降噪测试先因 `app.worker.noise` 不存在而 collection 失败；实现后真实 Mock A2 首批又由 PostgreSQL `could not determine data type of parameter` 稳定复现 nullable device 参数缺少 text 类型，补充 SQL 契约回归后显式 CAST 收口。后续 RED 覆盖初始化历史误跳过展示防抖、极大分钟值抛出非领域异常、同 guid 新发生可能回退父行 `last_occur_at`，以及无待汇总时每秒无谓锁 app_settings

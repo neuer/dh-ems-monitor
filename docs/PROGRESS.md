@@ -5,10 +5,19 @@
 ## 当前状态
 
 - 状态：`READY`
-- 原因：Sprint 3 已按顺序完成并通过全量门禁，下一项按顺序执行 T4-01
-- 最近完成：T3-08 移动端 shell 与看数页面（本提交）
-- 当前任务：T4-01（下一项，尚未开始）
+- 原因：T4-01 已通过全量门禁，下一项按顺序执行 T4-02
+- 最近完成：T4-01 告警查询 API（本提交）
+- 当前任务：T4-02（下一项，尚未开始）
 - `IN_PROGRESS`：无
+- T4-01 开始时间：2026-07-26T10:03:56+08:00；基线提交：`4efe5ee`
+- T4-01 完成时间：2026-07-26T10:25:36+08:00
+- T4-01 RED：目标测试先因 `app.api.alarms` 不存在而 collection 失败；随后逐项覆盖 active / history 组合过滤、CSV 协议参数、UTC `[begin,end)`、级别优先与历史倒序、分页、展示层防抖聚合、骨架隐藏、详情四类来源、原文 / PII 隐藏、依赖错误脱敏、存量状态一致性和现有库增量索引
+- T4-01 GREEN：新增告警 repository / query service / 三条只读 JWT 路由；active 只取未恢复未关闭父行，history 支持时间 / 级别 / V2.23 smallint 类型 / 恢复 / 确认 / 静默 / 关键字组合筛选；详情从 `alarm_msg_log`、`notifications`、`audit_logs` 与 dedup 子 guid 合成有序时间线，原文过 90 天后仍从 alarms 状态恢复生命周期
+- T4-01 契约与安全：OpenAPI 补齐必填字段、过滤边界、错误响应和文本上限；通知时间线只返回 channel / kind / status，不暴露 receiver / provider error；非时区时间、非法 CSV / 分页、骨架、超长或不一致存量均 fail closed，数据库错误统一 503 且不回显内部详情；DEC-034 记录展示聚合与隐私边界
+- T4-01 数据库：初始 schema 与 `004_alarm_detail_indexes.sql` 同步增加 dedup parent / audit object 索引，迁移已在 dev Timescale 应用并从 `pg_indexes` 复核存在
+- T4-01 真实验收：最终 API 镜像 `6ad1d0d2afed...` 启动健康；当前库 2 条活动告警的 active / history / detail 均 200，未认证 401，非法级别 422，字面 `%_` 关键字安全返回 0；详情时间线含 occur 且响应不含 raw payload
+- T4-01 最终验证：`make ci` → Python pytest 439/439（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 47/47、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿；告警定向 17/17、API 回归 134/134
+- T4-01 复审：查询注入、时区与分页、状态一致性、时间线隐私、90 天原文保留期降级、索引和一期禁写边界逐项复核；最终 Critical / Important / Minor = 0 / 0 / 0
 - T3-08 开始时间：2026-07-26T09:48:48+08:00；基线提交：`d91f106`
 - T3-08 完成时间：2026-07-26T10:02:40+08:00
 - T3-08 RED：先从缺失移动手势工具和交互接线起步，覆盖 pull-to-refresh 的 0.5 阻尼 / 88px 上限 / 56px 触发、左边缘 46px 起始 / 纵向意图取消 / 92px 关闭、全屏测点 sheet 实际关闭，以及趋势虚线吸附游标与白色强调点
@@ -194,6 +203,8 @@
 
 ## 最近验证（2026-07-26）
 
+- T4-01 回归 → Python pytest 439/439（backend + Mock）、告警定向 17/17、API 134/134、前端 12 项源码契约 + 47 项 Vitest/jsdom、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
+- 实际 API / Timescale → active / history / detail 读取当前 2 条活动告警均 200，非法过滤 422、未认证 401、原始报文 / 通知 PII 不出响应；`004_alarm_detail_indexes.sql` 的两个索引已应用。
 - T3-08 / Sprint 3 回归 → Python pytest 422/422（backend + Mock）、前端 12 项源码契约 + 47 项 Vitest/jsdom 运行时回归、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
 - 实际 Vite / Mock 移动端 → 393×852 与 430×932 的总览、实时、趋势、更多逐页对照通过；全屏点位 sheet、三档曲线、只读规则、四 tab、safe-area 与最小点击区符合原型且无 EMS 写入口。
 - T3-07 回归 → Python pytest 422/422（backend + Mock）、前端 12 项源码契约 + 42 项 Vitest/jsdom 运行时回归、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
@@ -216,7 +227,7 @@
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
 | Sprint 2 | DONE | T2-07 | A5 断线恢复、补数 / 对账、自监控恢复、真实 Compose 与终审通过 |
 | Sprint 3 | DONE | T3-08 | desktop / mobile 看数、Mock WebSocket、双桌面与双移动视口、完整手势和全量 CI 通过 |
-| Sprint 4 | NOT_STARTED | — | — |
+| Sprint 4 | IN_PROGRESS | T4-01 | active / history 组合查询、详情四源时间线、真实 Timescale、迁移索引与全量 CI 通过；下一项 T4-02 |
 | Sprint 5 | NOT_STARTED | — | — |
 | Sprint 6 | NOT_STARTED | — | — |
 

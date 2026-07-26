@@ -64,7 +64,7 @@
 
 ## Sprint 4 · 告警中心（PRD M3，1 周）
 
-- [ ] T4-01 告警 API：active / history 组合查询 / 详情+时间线（聚合 alarm_msg_log、notifications、审计）
+- [x] T4-01 告警 API：active / history 组合查询 / 详情+时间线（聚合 alarm_msg_log、notifications、审计）
 - [ ] T4-02 操作：ack（批量、admin）、close（必填备注、admin）、全部写审计
 - [ ] T4-03 活动告警页：级别色条、筛选 pills、批量确认、行内确认/静默下拉、静默行降灰（对齐原型）
 - [ ] T4-04 历史告警页：组合筛选 + 分页 + "导出 Excel"按钮（任务化，Sprint 6 落地下载）

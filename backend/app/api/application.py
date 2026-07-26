@@ -42,6 +42,13 @@ from app.api.assets import (
     InvalidAssetQueryError,
     ResourceNotFoundError,
 )
+from app.api.alarms import (
+    AlarmNotFoundError,
+    AlarmQueryService,
+    DatabaseAlarmRepository,
+    InvalidAlarmQueryError,
+    parse_csv_integers,
+)
 from app.api.overview import (
     DatabaseOverviewRepository,
     OverviewQueryService,
@@ -144,6 +151,14 @@ class OverviewServiceProtocol(Protocol):
     async def snapshot(self) -> dict[str, Any]: ...
 
 
+class AlarmServiceProtocol(Protocol):
+    async def active(self, **kwargs: Any) -> dict[str, Any]: ...
+
+    async def history(self, **kwargs: Any) -> dict[str, Any]: ...
+
+    async def detail(self, guid: str) -> dict[str, Any]: ...
+
+
 class WebSocketGatewayProtocol(Protocol):
     async def start(self) -> None: ...
 
@@ -217,6 +232,7 @@ def create_app(
     token_codec: JwtCodec | None = None,
     asset_service: AssetServiceProtocol | None = None,
     overview_service: OverviewServiceProtocol | None = None,
+    alarm_service: AlarmServiceProtocol | None = None,
     websocket_gateway: WebSocketGatewayProtocol | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
@@ -231,6 +247,7 @@ def create_app(
     resolved_auth_service = auth_service
     resolved_asset_service = asset_service
     resolved_overview_service = overview_service
+    resolved_alarm_service = alarm_service
     resolved_websocket_gateway = websocket_gateway
     resolved_token_codec = token_codec or JwtCodec(
         secret=resolved_settings.jwt_secret.get_secret_value(),
@@ -289,6 +306,10 @@ def create_app(
             ),
             redis=active_redis,
         )
+    if resolved_alarm_service is None:
+        resolved_alarm_service = AlarmQueryService(
+            repository=DatabaseAlarmRepository(resolved_database)
+        )
     if resolved_websocket_gateway is None:
         resolved_websocket_gateway = WebSocketGateway(
             redis=active_redis,
@@ -328,6 +349,7 @@ def create_app(
     app.state.token_codec = resolved_token_codec
     app.state.asset_service = resolved_asset_service
     app.state.overview_service = resolved_overview_service
+    app.state.alarm_service = resolved_alarm_service
     app.state.websocket_gateway = resolved_websocket_gateway
 
     @app.exception_handler(RequestValidationError)
@@ -490,6 +512,79 @@ def create_app(
             )
         )
 
+    @app.get("/api/v1/alarms/active")
+    async def active_alarms(
+        levels: str | None = Query(default=None, max_length=64),
+        acked: bool | None = Query(default=None),
+        q: str | None = Query(default=None, max_length=256),
+        page: int = Query(default=1, ge=1, le=1_000_000),
+        page_size: int = Query(default=20, ge=1, le=200),
+        _principal: AuthenticatedPrincipal = Depends(require_authenticated),
+    ) -> dict[str, Any]:
+        parsed_levels = _alarm_csv(
+            levels,
+            field="levels",
+            minimum=1,
+            maximum=5,
+        )
+        return await _alarm_response(
+            app.state.alarm_service.active(
+                levels=parsed_levels,
+                acked=acked,
+                q=q,
+                page=page,
+                page_size=page_size,
+            )
+        )
+
+    @app.get("/api/v1/alarms")
+    async def alarm_history(
+        begin: datetime = Query(),
+        end: datetime = Query(),
+        levels: str | None = Query(default=None, max_length=64),
+        types: str | None = Query(default=None, max_length=128),
+        recovered: bool | None = Query(default=None),
+        acked: bool | None = Query(default=None),
+        include_silenced: bool = Query(default=True),
+        q: str | None = Query(default=None, max_length=256),
+        page: int = Query(default=1, ge=1, le=1_000_000),
+        page_size: int = Query(default=20, ge=1, le=200),
+        _principal: AuthenticatedPrincipal = Depends(require_authenticated),
+    ) -> dict[str, Any]:
+        parsed_levels = _alarm_csv(
+            levels,
+            field="levels",
+            minimum=1,
+            maximum=5,
+        )
+        parsed_types = _alarm_csv(
+            types,
+            field="types",
+            minimum=-32_768,
+            maximum=32_767,
+        )
+        return await _alarm_response(
+            app.state.alarm_service.history(
+                begin=begin,
+                end=end,
+                levels=parsed_levels,
+                types=parsed_types,
+                recovered=recovered,
+                acked=acked,
+                include_silenced=include_silenced,
+                q=q,
+                page=page,
+                page_size=page_size,
+            )
+        )
+
+    @app.get("/api/v1/alarms/{guid}")
+    async def alarm_detail(
+        guid: str = Path(min_length=1, max_length=256),
+        _principal: AuthenticatedPrincipal = Depends(require_authenticated),
+    ) -> dict[str, Any]:
+        return await _alarm_response(app.state.alarm_service.detail(guid))
+
     @app.post("/api/v1/system/sync")
     async def manual_config_sync(
         request: Request,
@@ -602,4 +697,45 @@ async def _asset_response(operation: Awaitable[Any]) -> Any:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="asset query unavailable",
+        ) from None
+
+
+def _alarm_csv(
+    value: str | None,
+    *,
+    field: str,
+    minimum: int,
+    maximum: int,
+) -> tuple[int, ...] | None:
+    try:
+        return parse_csv_integers(
+            value,
+            field=field,
+            minimum=minimum,
+            maximum=maximum,
+        )
+    except InvalidAlarmQueryError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="invalid alarm query",
+        ) from None
+
+
+async def _alarm_response(operation: Awaitable[Any]) -> Any:
+    try:
+        return await operation
+    except AlarmNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="alarm not found",
+        ) from None
+    except InvalidAlarmQueryError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="invalid alarm query",
+        ) from None
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="alarm query unavailable",
         ) from None

@@ -166,6 +166,9 @@ CREATE INDEX idx_alarms_active ON alarms(level, event_time DESC)
   WHERE occurred AND NOT recovered AND NOT manual_closed;
 CREATE INDEX idx_alarms_time   ON alarms(event_time DESC) WHERE occurred;
 CREATE INDEX idx_alarms_res    ON alarms(resource_id, event_time DESC) WHERE occurred;
+CREATE INDEX idx_alarms_dedup_parent
+  ON alarms(dedup_parent_guid, event_time)
+  WHERE occurred AND dedup_parent_guid IS NOT NULL;
 CREATE INDEX idx_alarms_remind ON alarms(last_remind_at)
   WHERE occurred AND NOT recovered AND NOT acked AND NOT manual_closed AND level <= 2;
 
@@ -360,6 +363,9 @@ CREATE TABLE audit_logs (
   client_ip   text
 );
 CREATE INDEX idx_audit_time ON audit_logs(created_at DESC);
+CREATE INDEX idx_audit_object
+  ON audit_logs(object_type, object_id, created_at DESC)
+  WHERE object_id IS NOT NULL;
 -- 保留 ≥180 天（等保对齐）：默认不自动删除
 
 CREATE TABLE app_settings (

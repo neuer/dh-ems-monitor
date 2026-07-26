@@ -184,10 +184,11 @@ paths:
     get:
       tags: [alarms]
       summary: 活动告警（FR-301）
+      description: 仅返回 occurred=true、未恢复、未人工关闭的展示父告警；按级别升序（1 级优先）、末次发生时间降序分页。
       parameters:
-        - { name: levels, in: query, schema: { type: array, items: { type: integer } }, style: form, explode: false }
+        - { name: levels, in: query, schema: { type: array, items: { type: integer, minimum: 1, maximum: 5 } }, style: form, explode: false }
         - { name: acked, in: query, schema: { type: boolean } }
-        - { name: q, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string, maxLength: 256 }, description: guid、对象 ID、内容、位置或来源关键字 }
         - { $ref: '#/components/parameters/Page' }
         - { $ref: '#/components/parameters/PageSize' }
       responses:
@@ -198,24 +199,29 @@ paths:
                 allOf:
                   - { $ref: '#/components/schemas/PageMeta' }
                   - type: object
+                    required: [items]
                     properties:
                       items:
                         type: array
                         items: { $ref: '#/components/schemas/Alarm' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/alarms:
     get:
       tags: [alarms]
       summary: 历史告警组合查询（FR-304）
+      description: event_time 使用 UTC 语义的 [begin,end) 区间；防抖子告警不单列，父告警携带 dedup_count / last_occur_at。
       parameters:
         - { name: begin, in: query, required: true, schema: { type: string, format: date-time } }
         - { name: end, in: query, required: true, schema: { type: string, format: date-time } }
-        - { name: levels, in: query, schema: { type: array, items: { type: integer } }, style: form, explode: false }
-        - { name: types, in: query, schema: { type: array, items: { type: integer } }, style: form, explode: false }
+        - { name: levels, in: query, schema: { type: array, items: { type: integer, minimum: 1, maximum: 5 } }, style: form, explode: false }
+        - { name: types, in: query, schema: { type: array, items: { type: integer, minimum: -32768, maximum: 32767 } }, style: form, explode: false }
         - { name: recovered, in: query, schema: { type: boolean } }
         - { name: acked, in: query, schema: { type: boolean } }
         - { name: include_silenced, in: query, schema: { type: boolean, default: true } }
-        - { name: q, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string, maxLength: 256 }, description: guid、对象 ID、内容、位置或来源关键字 }
         - { $ref: '#/components/parameters/Page' }
         - { $ref: '#/components/parameters/PageSize' }
       responses:
@@ -226,11 +232,15 @@ paths:
                 allOf:
                   - { $ref: '#/components/schemas/PageMeta' }
                   - type: object
+                    required: [items]
                     properties:
                       items:
                         type: array
                         items: { $ref: '#/components/schemas/Alarm' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/alarms/stats:
     get:
       tags: [alarms]
@@ -249,13 +259,17 @@ paths:
     get:
       tags: [alarms]
       summary: 告警详情 + 时间线（FR-303）
-      parameters: [{ name: guid, in: path, required: true, schema: { type: string } }]
+      parameters: [{ name: guid, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 256 } }]
       responses:
         '200':
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AlarmDetail' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '404': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/alarms/ack:
     post:
       tags: [alarms]
@@ -978,35 +992,36 @@ components:
 
     Alarm:
       type: object
+      required: [guid, resource_id, resource_kind, occurred, level, event_type, content, snapshot, event_time, event_location, event_source, masked, silenced, storm_merged, dedup_count, dedup_parent_guid, last_occur_at, recovered, recover_time, recover_source, acked, ack_by, ack_time, ack_note, manual_closed, closed_by, closed_time, closed_note, remind_count, ems_accept_time, ems_confirm_time]
       properties:
-        guid: { type: string }
-        resource_id: { type: string }
+        guid: { type: string, minLength: 1, maxLength: 256 }
+        resource_id: { type: string, minLength: 1, maxLength: 256 }
         resource_kind: { type: string, enum: [point, device, space, platform] }
         occurred: { type: boolean, readOnly: true, description: false 为仅供乱序合并的骨架，常规查询不返回 }
         level: { type: integer, nullable: true }
-        event_type: { type: integer, nullable: true }
-        content: { type: string, nullable: true }
-        snapshot: { type: string, nullable: true }
+        event_type: { type: integer, minimum: -32768, maximum: 32767, nullable: true }
+        content: { type: string, maxLength: 4096, nullable: true }
+        snapshot: { type: string, maxLength: 2048, nullable: true }
         event_time: { type: string, format: date-time, nullable: true }
-        event_location: { type: string, nullable: true }
-        event_source: { type: string, nullable: true }
+        event_location: { type: string, maxLength: 2048, nullable: true }
+        event_source: { type: string, maxLength: 2048, nullable: true }
         masked: { type: boolean }
         silenced: { type: boolean }
         storm_merged: { type: boolean }
         dedup_count: { type: integer }
-        dedup_parent_guid: { type: string, nullable: true }
+        dedup_parent_guid: { type: string, maxLength: 256, nullable: true }
         last_occur_at: { type: string, format: date-time, nullable: true }
         recovered: { type: boolean }
         recover_time: { type: string, format: date-time, nullable: true }
         recover_source: { type: string, nullable: true, enum: [ems, reconcile, platform] }
         acked: { type: boolean }
-        ack_by: { type: string, nullable: true }
+        ack_by: { type: string, maxLength: 256, nullable: true }
         ack_time: { type: string, format: date-time, nullable: true }
-        ack_note: { type: string, nullable: true }
+        ack_note: { type: string, maxLength: 4096, nullable: true }
         manual_closed: { type: boolean }
-        closed_by: { type: string, nullable: true }
+        closed_by: { type: string, maxLength: 256, nullable: true }
         closed_time: { type: string, format: date-time, nullable: true }
-        closed_note: { type: string, nullable: true }
+        closed_note: { type: string, maxLength: 4096, nullable: true }
         remind_count: { type: integer }
         ems_accept_time: { type: string, format: date-time, nullable: true }
         ems_confirm_time: { type: string, format: date-time, nullable: true }
@@ -1015,11 +1030,14 @@ components:
       allOf:
         - { $ref: '#/components/schemas/Alarm' }
         - type: object
+          required: [timeline]
           properties:
             timeline:
               type: array
               items:
                 type: object
+                additionalProperties: false
+                required: [ts, kind, detail]
                 properties:
                   ts: { type: string, format: date-time }
                   kind: { type: string, enum: [occur, dedup, notify, remind, ems_accept, ems_confirm, ack, recover, close, webhook] }

@@ -7,6 +7,7 @@ const AssetView = () => import("../views/AssetView.vue");
 const RealtimeView = () => import("../views/RealtimeView.vue");
 const TrendView = () => import("../views/TrendView.vue");
 const AlarmView = () => import("../views/AlarmView.vue");
+const HistoryView = () => import("../views/HistoryView.vue");
 
 const routes = [
   {
@@ -42,7 +43,7 @@ const routes = [
   {
     path: "/history",
     name: "history",
-    component: FoundationView,
+    component: HistoryView,
     meta: { title: "历史告警查询", titleEn: "HISTORY", section: "analysis" },
   },
   {

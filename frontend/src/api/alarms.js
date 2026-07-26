@@ -2,6 +2,7 @@ import { apiClient } from "./client.js";
 
 const LEVELS = new Set([1, 2, 3, 4, 5]);
 const SORTS = new Set(["level", "time", "status"]);
+const HISTORY_SORTS = new Set(["level", "time"]);
 const ORDERS = new Set(["asc", "desc"]);
 const TIMELINE_KINDS = new Set([
   "occur",
@@ -73,6 +74,62 @@ export async function fetchAlarmDetail(guid) {
     `/alarms/${encodeURIComponent(normalized)}`,
   );
   return normalizeAlarmDetail(response.data);
+}
+
+export function fetchAlarmHistory({
+  begin,
+  end,
+  levels = [],
+  types = [],
+  recovered = null,
+  acked = null,
+  includeSilenced = true,
+  q = "",
+  page = 1,
+  pageSize = 10,
+  sort = "time",
+  order = "desc",
+} = {}) {
+  const beginTime = awareDate(begin, "begin");
+  const endTime = awareDate(end, "end");
+  if (endTime <= beginTime) throw new TypeError("invalid history window");
+  requireInteger(page, "page", 1, 1_000_000);
+  requireInteger(pageSize, "page_size", 1, 200);
+  if (!HISTORY_SORTS.has(sort)) throw new TypeError("invalid sort");
+  if (!ORDERS.has(order)) throw new TypeError("invalid order");
+  if (recovered !== null && typeof recovered !== "boolean") {
+    throw new TypeError("invalid recovered");
+  }
+  if (acked !== null && typeof acked !== "boolean") {
+    throw new TypeError("invalid acked");
+  }
+  if (typeof includeSilenced !== "boolean") {
+    throw new TypeError("invalid include_silenced");
+  }
+  const normalizedLevels = normalizeLevels(levels);
+  const normalizedTypes = normalizeTypes(types);
+  const normalizedQuery = optionalText(q, "query", 256);
+  const params = {
+    begin,
+    end,
+    ...(normalizedLevels.length
+      ? { levels: normalizedLevels.join(",") }
+      : {}),
+    ...(normalizedTypes.length
+      ? { types: normalizedTypes.join(",") }
+      : {}),
+    ...(recovered === null ? {} : { recovered }),
+    ...(acked === null ? {} : { acked }),
+    include_silenced: includeSilenced,
+    ...(normalizedQuery === null ? {} : { q: normalizedQuery }),
+    page,
+    page_size: pageSize,
+    sort,
+    order,
+  };
+  return apiClient
+    .get("/alarms", { params })
+    .then(({ data }) => normalizeAlarmPage(data, { active: false }));
 }
 
 export function acknowledgeAlarms(guids, note = "") {
@@ -264,6 +321,22 @@ function normalizeLevels(levels) {
   return normalized.sort((left, right) => left - right);
 }
 
+function normalizeTypes(types) {
+  if (!Array.isArray(types)) throw new TypeError("invalid types");
+  const normalized = [...new Set(types)];
+  if (
+    normalized.some(
+      (eventType) =>
+        !Number.isInteger(eventType) ||
+        eventType < -32_768 ||
+        eventType > 32_767,
+    )
+  ) {
+    throw new TypeError("invalid types");
+  }
+  return normalized.sort((left, right) => left - right);
+}
+
 function normalizeGuids(guids) {
   if (!Array.isArray(guids)) throw new TypeError("invalid guids");
   const normalized = [];
@@ -332,4 +405,14 @@ function requireDate(value, field) {
     throw new TypeError(`invalid ${field}`);
   }
   return parsed;
+}
+
+function awareDate(value, field) {
+  if (
+    typeof value !== "string" ||
+    !/(?:[zZ]|[+-]\d{2}:\d{2})$/u.test(value)
+  ) {
+    throw new TypeError(`invalid ${field}`);
+  }
+  return requireDate(value, field);
 }

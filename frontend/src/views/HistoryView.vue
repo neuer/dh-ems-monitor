@@ -1,0 +1,1074 @@
+<script setup>
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+} from "vue";
+
+import UiButton from "../components/base/UiButton.vue";
+import { useHistoryStore } from "../stores/history.js";
+
+defineOptions({ name: "HistoryView" });
+
+const LEVELS = [
+  { value: 1, name: "紧急", color: "var(--level-1)", soft: "var(--level-1-soft)" },
+  { value: 2, name: "严重", color: "var(--level-2)", soft: "var(--level-2-soft)" },
+  { value: 3, name: "重要", color: "var(--level-3)", soft: "var(--level-3-soft)" },
+  { value: 4, name: "次要", color: "var(--level-4)", soft: "var(--level-4-soft)" },
+  { value: 5, name: "提示", color: "var(--level-5)", soft: "var(--level-5-soft)" },
+];
+const EVENT_TYPES = [
+  { value: 0, name: "通信中断" },
+  { value: 2, name: "过高报警" },
+  { value: 4, name: "过低报警" },
+  { value: 21, name: "故障" },
+  { value: 7, name: "事件" },
+  { value: 3, name: "不正常值" },
+];
+const RANGE_OPTIONS = [
+  { value: "24h", name: "近 24 小时" },
+  { value: "7d", name: "近 7 天" },
+  { value: "30d", name: "近 30 天" },
+  { value: "custom", name: "自定义" },
+];
+const RECOVERY_FILTERS = [
+  { value: null, name: "全部" },
+  { value: false, name: "未恢复" },
+  { value: true, name: "已恢复" },
+];
+const ACK_FILTERS = [
+  { value: null, name: "全部" },
+  { value: false, name: "未确认" },
+  { value: true, name: "已确认" },
+];
+
+const store = useHistoryStore();
+const query = ref(store.q);
+
+const pageButtons = computed(() => {
+  const pages = new Set([
+    1,
+    store.pageCount,
+    store.page - 1,
+    store.page,
+    store.page + 1,
+  ]);
+  return [...pages]
+    .filter((page) => page >= 1 && page <= store.pageCount)
+    .sort((left, right) => left - right);
+});
+
+onMounted(() => {
+  void store.start();
+});
+onBeforeUnmount(() => store.stop());
+
+function levelMeta(level) {
+  return LEVELS.find((item) => item.value === level) || LEVELS[4];
+}
+
+function levelStyle(level) {
+  const meta = levelMeta(level);
+  return {
+    "--level-color": meta.color,
+    "--level-soft": meta.soft,
+  };
+}
+
+function typeName(eventType) {
+  return EVENT_TYPES.find((item) => item.value === eventType)?.name ||
+    (eventType === null ? "类型未知" : `类型 ${eventType}`);
+}
+
+function deviceName(alarm) {
+  return alarm.event_source?.split("/").filter(Boolean).at(-1) ||
+    alarm.resource_id;
+}
+
+function locationName(alarm) {
+  return alarm.event_location || alarm.event_source || "—";
+}
+
+function triggerValue(alarm) {
+  return alarm.snapshot || "—";
+}
+
+function recoveryName(alarm) {
+  if (alarm.manual_closed) return "已关闭";
+  return alarm.recovered ? "已恢复" : "未恢复";
+}
+
+function ackName(alarm) {
+  return alarm.acked ? "已确认" : "未确认";
+}
+
+function formatTime(value, compact = false) {
+  if (!value) return "—";
+  const options = compact
+    ? {
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }
+    : {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      };
+  return new Intl.DateTimeFormat("zh-CN", {
+    ...options,
+    timeZone: "Asia/Shanghai",
+  }).format(new Date(value));
+}
+
+function sortMark(key) {
+  if (store.sort !== key) return "↕";
+  return store.order === "asc" ? "↑" : "↓";
+}
+
+async function selectRange(range) {
+  if (range === "custom") {
+    if (!store.customStart || !store.customEnd) {
+      store.setDefaultCustomRange();
+    }
+    store.range = "custom";
+    return;
+  }
+  await store.setPresetRange(range);
+}
+
+function applyCustomRange() {
+  void store.applyCustomRange({
+    start: store.customStart,
+    end: store.customEnd,
+  });
+}
+
+function submitQuery() {
+  void store.setQuery(query.value);
+}
+
+function resetFilters() {
+  query.value = "";
+  void store.resetFilters();
+}
+</script>
+
+<template>
+  <div class="history-view">
+    <section class="history-toolbar" aria-label="历史告警筛选">
+      <div
+        class="history-filter-row history-filter-row--time"
+        data-testid="history-time-filter"
+      >
+        <span class="history-filter-label">时间范围</span>
+        <div class="history-segments" data-hide-scrollbar>
+          <button
+            v-for="option in RANGE_OPTIONS"
+            :key="option.value"
+            type="button"
+            :class="{ active: store.range === option.value }"
+            :aria-pressed="store.range === option.value"
+            @click="selectRange(option.value)"
+          >
+            {{ option.name }}
+          </button>
+        </div>
+        <form class="history-query" @submit.prevent="submitQuery">
+          <input
+            v-model="query"
+            type="search"
+            maxlength="256"
+            placeholder="搜索内容、设备或位置"
+            aria-label="搜索历史告警"
+          >
+          <button type="submit" :disabled="store.loading">查询</button>
+        </form>
+      </div>
+
+      <form
+        v-if="store.range === 'custom'"
+        class="history-custom"
+        aria-label="自定义历史告警时间"
+        @submit.prevent="applyCustomRange"
+      >
+        <label>
+          <span>开始（上海时间）</span>
+          <input
+            v-model="store.customStart"
+            type="datetime-local"
+            required
+          >
+        </label>
+        <span aria-hidden="true">至</span>
+        <label>
+          <span>结束（上海时间）</span>
+          <input
+            v-model="store.customEnd"
+            type="datetime-local"
+            required
+          >
+        </label>
+        <button type="submit" :disabled="store.loading">应用</button>
+        <small>单次最多查询 365 天 · Asia/Shanghai</small>
+      </form>
+
+      <div
+        class="history-filter-row"
+        data-testid="history-level-filter"
+      >
+        <span class="history-filter-label">告警级别</span>
+        <div class="history-chips" data-hide-scrollbar>
+          <button
+            v-for="level in LEVELS"
+            :key="level.value"
+            type="button"
+            :style="levelStyle(level.value)"
+            :class="{ active: store.levels.includes(level.value) }"
+            :aria-pressed="store.levels.includes(level.value)"
+            @click="store.toggleLevel(level.value)"
+          >
+            {{ level.name }}
+          </button>
+        </div>
+      </div>
+
+      <div
+        class="history-filter-row"
+        data-testid="history-type-filter"
+      >
+        <span class="history-filter-label">告警类型</span>
+        <div class="history-chips history-chips--type" data-hide-scrollbar>
+          <button
+            v-for="eventType in EVENT_TYPES"
+            :key="eventType.value"
+            type="button"
+            :class="{ active: store.types.includes(eventType.value) }"
+            :aria-pressed="store.types.includes(eventType.value)"
+            @click="store.toggleType(eventType.value)"
+          >
+            {{ eventType.name }}
+          </button>
+        </div>
+      </div>
+
+      <div
+        class="history-filter-row history-filter-row--state"
+        data-testid="history-state-filter"
+      >
+        <div class="history-state-group">
+          <span>恢复状态</span>
+          <div class="history-state-segments">
+            <button
+              v-for="filter in RECOVERY_FILTERS"
+              :key="String(filter.value)"
+              type="button"
+              :class="{ active: store.recovered === filter.value }"
+              :aria-pressed="store.recovered === filter.value"
+              @click="store.setRecovered(filter.value)"
+            >
+              {{ filter.name }}
+            </button>
+          </div>
+        </div>
+        <div class="history-state-group">
+          <span>处理状态</span>
+          <div class="history-state-segments">
+            <button
+              v-for="filter in ACK_FILTERS"
+              :key="String(filter.value)"
+              type="button"
+              :class="{ active: store.acked === filter.value }"
+              :aria-pressed="store.acked === filter.value"
+              @click="store.setAcked(filter.value)"
+            >
+              {{ filter.name }}
+            </button>
+          </div>
+        </div>
+        <label class="history-silenced">
+          <input
+            type="checkbox"
+            :checked="store.includeSilenced"
+            @change="store.setIncludeSilenced($event.target.checked)"
+          >
+          包含静默
+        </label>
+        <div class="history-toolbar-actions">
+          <span>
+            共 <b>{{ store.total }}</b> 条
+          </span>
+          <UiButton
+            data-testid="history-export"
+            size="small"
+            disabled
+            title="后台导出任务将在 T6-02 接入"
+          >
+            导出 Excel
+          </UiButton>
+          <UiButton size="small" @click="resetFilters">重置</UiButton>
+        </div>
+      </div>
+    </section>
+
+    <p v-if="store.error" class="history-error" role="alert">
+      {{ store.error }}
+    </p>
+
+    <section
+      class="history-table"
+      data-testid="history-table"
+      aria-label="历史告警列表"
+    >
+      <div class="history-grid history-grid--head" role="row">
+        <button type="button" @click="store.setSort('level')">
+          级别 <span>{{ sortMark("level") }}</span>
+        </button>
+        <button type="button" @click="store.setSort('time')">
+          时间 <span>{{ sortMark("time") }}</span>
+        </button>
+        <span>内容 / 设备</span>
+        <span>位置</span>
+        <span>触发值</span>
+        <span>恢复</span>
+        <span>处理</span>
+      </div>
+
+      <div class="history-table__body">
+        <div
+          v-for="alarm in store.items"
+          :key="alarm.guid"
+          class="history-grid history-row"
+          :class="{ 'history-row--silenced': alarm.silenced }"
+          :style="levelStyle(alarm.level)"
+          role="row"
+        >
+          <span class="history-level-tag">
+            {{ levelMeta(alarm.level).name }}
+          </span>
+          <time :datetime="alarm.event_time">
+            <span class="history-time--desktop">
+              {{ formatTime(alarm.event_time) }}
+            </span>
+            <span class="history-time--mobile">
+              {{ formatTime(alarm.event_time, true) }}
+            </span>
+          </time>
+          <div class="history-copy">
+            <strong>{{ alarm.content || "未命名告警" }}</strong>
+            <small>{{ deviceName(alarm) }} · {{ typeName(alarm.event_type) }}</small>
+          </div>
+          <span class="history-location">{{ locationName(alarm) }}</span>
+          <span class="history-snapshot">{{ triggerValue(alarm) }}</span>
+          <span
+            class="history-recovery"
+            :class="{ recovered: alarm.recovered || alarm.manual_closed }"
+          >
+            {{ recoveryName(alarm) }}
+          </span>
+          <span
+            class="history-ack"
+            :class="{ acked: alarm.acked }"
+          >
+            {{ ackName(alarm) }}
+          </span>
+          <span v-if="alarm.silenced" class="history-silenced-tag">已静默</span>
+        </div>
+
+        <div v-if="store.loading && !store.initialized" class="history-empty">
+          正在载入历史告警
+        </div>
+        <div
+          v-else-if="!store.loading && store.items.length === 0"
+          class="history-empty"
+        >
+          当前条件下没有历史告警
+        </div>
+      </div>
+    </section>
+
+    <nav class="history-pagination" aria-label="历史告警分页">
+      <span>
+        第 <b>{{ store.page }}</b> / {{ store.pageCount }} 页
+      </span>
+      <button
+        type="button"
+        :disabled="store.page === 1 || store.loading"
+        @click="store.goToPage(store.page - 1)"
+      >
+        上一页
+      </button>
+      <button
+        v-for="page in pageButtons"
+        :key="page"
+        type="button"
+        :disabled="store.loading"
+        :class="{ active: page === store.page }"
+        :aria-current="page === store.page ? 'page' : undefined"
+        @click="store.goToPage(page)"
+      >
+        {{ page }}
+      </button>
+      <button
+        type="button"
+        :disabled="store.page === store.pageCount || store.loading"
+        @click="store.goToPage(store.page + 1)"
+      >
+        下一页
+      </button>
+    </nav>
+  </div>
+</template>
+
+<style scoped>
+.history-view {
+  display: flex;
+  min-width: 900px;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--color-surface);
+  animation: dv-fade 300ms ease;
+}
+
+.history-toolbar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 11px;
+  border-bottom: 1px solid var(--color-border);
+  padding: 16px 24px;
+  background: var(--color-surface);
+}
+
+.history-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.history-filter-label {
+  width: 64px;
+  flex: none;
+  color: var(--color-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.history-segments,
+.history-chips,
+.history-state-segments {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.history-segments button,
+.history-chips button,
+.history-state-segments button {
+  min-height: 30px;
+  flex: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  padding: 0 11px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.history-segments button,
+.history-chips button {
+  border-radius: var(--radius-pill);
+  padding-inline: 12px;
+  font-size: 13px;
+}
+
+.history-segments button.active,
+.history-state-segments button.active {
+  border-color: var(--color-sidebar);
+  background: var(--color-sidebar);
+  color: #7defe0;
+}
+
+.history-chips button.active {
+  border-color: var(--level-color, #7ed4c9);
+  background: var(--level-soft, #eef7f6);
+  color: var(--level-color, var(--color-primary-hover));
+}
+
+.history-chips--type button.active {
+  border-color: #7ed4c9;
+  background: #eef7f6;
+  color: var(--color-primary-hover);
+}
+
+.history-query {
+  display: flex;
+  min-width: 238px;
+  margin-left: auto;
+}
+
+.history-query input {
+  width: 210px;
+  min-width: 0;
+  border: 1px solid #cdd6df;
+  border-right: 0;
+  border-radius: var(--radius-control) 0 0 var(--radius-control);
+  padding: 0 11px;
+  outline: none;
+  color: var(--color-ink);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.history-query input:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(15, 157, 143, 0.12);
+}
+
+.history-query button,
+.history-custom > button {
+  min-height: 32px;
+  border: 0;
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+  padding: 0 13px;
+  background: var(--color-primary);
+  color: #fff;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.history-query button:disabled,
+.history-custom > button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.history-custom {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  padding-left: 72px;
+}
+
+.history-custom label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+.history-custom input {
+  min-height: 34px;
+  border: 1px solid #cdd6df;
+  border-radius: var(--radius-control);
+  padding: 0 10px;
+  color: var(--color-ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.history-custom > button {
+  border-radius: var(--radius-control);
+}
+
+.history-custom small {
+  align-self: center;
+  color: var(--color-faint);
+  font-size: 11px;
+}
+
+.history-filter-row--state {
+  gap: 16px;
+}
+
+.history-state-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.history-state-group > span {
+  color: var(--color-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.history-silenced {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-muted);
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.history-silenced input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--color-primary);
+}
+
+.history-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.history-toolbar-actions > span {
+  color: var(--color-muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.history-toolbar-actions b {
+  color: var(--color-primary);
+  font-family: var(--font-mono);
+}
+
+.history-error {
+  flex: none;
+  margin: 0;
+  padding: 8px 24px;
+  border-bottom: 1px solid #f0b7b5;
+  background: rgba(229, 50, 47, 0.06);
+  color: #c02f2c;
+  font-size: 12px;
+}
+
+.history-table {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-surface);
+}
+
+.history-grid {
+  display: grid;
+  grid-template-columns: 70px 158px minmax(190px, 1fr) 168px 92px 78px 78px;
+  align-items: center;
+  gap: 10px;
+}
+
+.history-grid--head {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  flex: none;
+  border-bottom: 1px solid var(--color-border);
+  padding: 11px 24px;
+  background: var(--color-surface-muted);
+  color: #8a94a3;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.history-grid--head button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.history-grid--head button span {
+  color: var(--color-faint);
+}
+
+.history-table__body {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+}
+
+.history-row {
+  position: relative;
+  min-height: 61px;
+  border-bottom: 1px solid var(--color-divider);
+  padding: 12px 24px;
+}
+
+.history-row--silenced {
+  background: var(--color-surface-subtle);
+  color: #7b8491;
+  filter: saturate(0.45);
+}
+
+.history-level-tag {
+  border-radius: var(--radius-tag);
+  padding: 3px 0;
+  background: var(--level-soft);
+  color: var(--level-color);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.history-row time {
+  color: var(--color-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.history-time--mobile {
+  display: none;
+}
+
+.history-copy {
+  min-width: 0;
+}
+
+.history-copy strong,
+.history-copy small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-copy strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.history-copy small {
+  margin-top: 2px;
+  color: var(--color-faint);
+  font-size: 12px;
+}
+
+.history-location,
+.history-snapshot {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-location {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.history-snapshot {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.history-recovery,
+.history-ack {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.history-recovery {
+  color: var(--color-orange);
+}
+
+.history-recovery.recovered {
+  color: #8a94a3;
+}
+
+.history-ack {
+  color: var(--color-muted);
+  font-weight: 400;
+}
+
+.history-ack.acked {
+  color: var(--color-primary-hover);
+}
+
+.history-silenced-tag {
+  display: none;
+}
+
+.history-empty {
+  display: flex;
+  min-height: 240px;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-disabled);
+  font-size: 14px;
+}
+
+.history-pagination {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--color-border);
+  padding: 10px 24px;
+  background: var(--color-surface);
+}
+
+.history-pagination > span {
+  margin-right: auto;
+  color: var(--color-faint);
+  font-size: 12px;
+}
+
+.history-pagination b {
+  color: var(--color-ink-secondary);
+  font-family: var(--font-mono);
+}
+
+.history-pagination button {
+  min-width: 34px;
+  min-height: 32px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  padding: 0 10px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.history-pagination button:disabled {
+  cursor: not-allowed;
+  color: var(--color-disabled);
+}
+
+.history-pagination button.active {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: #fff;
+}
+
+@media (max-width: 639px) {
+  .history-view {
+    min-width: 0;
+    height: auto;
+    min-height: 100%;
+    overflow-x: hidden;
+    background: var(--color-canvas);
+  }
+
+  .history-toolbar {
+    gap: 10px;
+    padding: 12px 14px;
+  }
+
+  .history-filter-row {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .history-filter-label {
+    width: auto;
+    font-size: 12px;
+  }
+
+  .history-segments,
+  .history-chips {
+    width: 100%;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+
+  .history-segments::-webkit-scrollbar,
+  .history-chips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .history-segments button,
+  .history-chips button,
+  .history-state-segments button {
+    min-height: 44px;
+  }
+
+  .history-query {
+    width: 100%;
+    min-width: 0;
+    margin-left: 0;
+  }
+
+  .history-query input {
+    width: auto;
+    flex: 1;
+  }
+
+  .history-query button {
+    min-height: 44px;
+  }
+
+  .history-custom {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 7px;
+    padding-left: 0;
+  }
+
+  .history-custom > span {
+    display: none;
+  }
+
+  .history-custom input,
+  .history-custom > button {
+    min-height: 44px;
+  }
+
+  .history-custom small {
+    align-self: flex-start;
+  }
+
+  .history-filter-row--state {
+    gap: 9px;
+  }
+
+  .history-state-group {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .history-state-segments {
+    overflow-x: auto;
+  }
+
+  .history-silenced {
+    min-height: 44px;
+  }
+
+  .history-toolbar-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .history-toolbar-actions > span {
+    margin-right: auto;
+  }
+
+  .history-table {
+    flex: none;
+    overflow: visible;
+    padding: 12px 14px 0;
+    background: transparent;
+  }
+
+  .history-grid--head {
+    display: none;
+  }
+
+  .history-table__body {
+    display: flex;
+    overflow: visible;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .history-row {
+    display: grid;
+    min-height: 0;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 7px 8px;
+    border: 1px solid var(--color-border);
+    border-left: 3px solid var(--level-color);
+    border-radius: var(--radius-panel);
+    padding: 13px 14px;
+    background: var(--color-surface);
+    box-shadow: var(--shadow-card);
+  }
+
+  .history-row--silenced {
+    background: var(--color-surface-subtle);
+  }
+
+  .history-level-tag {
+    grid-area: 1 / 1;
+    min-width: 48px;
+    padding-inline: 8px;
+  }
+
+  .history-row time {
+    grid-area: 1 / 3;
+    align-self: center;
+  }
+
+  .history-time--desktop {
+    display: none;
+  }
+
+  .history-time--mobile {
+    display: inline;
+  }
+
+  .history-copy {
+    grid-area: 2 / 1 / 2 / 4;
+  }
+
+  .history-copy strong {
+    font-size: 15px;
+  }
+
+  .history-location {
+    grid-area: 3 / 1 / 3 / 4;
+  }
+
+  .history-snapshot {
+    grid-area: 4 / 1;
+    color: var(--color-danger);
+    font-weight: 700;
+  }
+
+  .history-recovery {
+    grid-area: 4 / 2;
+    justify-self: end;
+  }
+
+  .history-ack {
+    grid-area: 4 / 3;
+  }
+
+  .history-silenced-tag {
+    display: block;
+    grid-area: 1 / 2;
+    justify-self: end;
+    color: var(--color-faint);
+    font-size: 11px;
+  }
+
+  .history-pagination {
+    flex-wrap: wrap;
+    justify-content: center;
+    border-top: 0;
+    padding: 14px 14px 24px;
+    background: var(--color-canvas);
+  }
+
+  .history-pagination > span {
+    width: 100%;
+    margin: 0;
+    text-align: center;
+  }
+
+  .history-pagination button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+</style>

@@ -167,6 +167,8 @@ async def test_history_alarm_service_uses_utc_half_open_window_and_all_filters()
         q="  故障  ",
         page=1,
         page_size=20,
+        sort="level",
+        order="desc",
     )
 
     assert repository.list_queries == [
@@ -181,6 +183,8 @@ async def test_history_alarm_service_uses_utc_half_open_window_and_all_filters()
             q="故障",
             page=1,
             page_size=20,
+            sort="level",
+            order="desc",
         )
     ]
 
@@ -575,6 +579,8 @@ async def test_database_history_query_applies_every_filter_and_half_open_window(
         q=None,
         page=1,
         page_size=20,
+        sort="level",
+        order="desc",
     )
 
     await repository.list_alarms(query)
@@ -587,7 +593,7 @@ async def test_database_history_query_applies_every_filter_and_half_open_window(
     assert "a.acked = :acked" in sql
     assert "NOT a.silenced" in sql
     assert "a.dedup_parent_guid IS NULL" in sql
-    assert "ORDER BY a.event_time DESC NULLS LAST, a.guid" in sql
+    assert "ORDER BY a.level DESC NULLS LAST" in sql
     assert params["begin"] == begin
     assert params["end"] == NOW
     assert params["types"] == [0, 6, 35]
@@ -742,6 +748,8 @@ async def test_alarm_routes_require_jwt_accept_csv_filters_and_allow_viewer() ->
                     "recovered": "true",
                     "acked": "false",
                     "include_silenced": "false",
+                    "sort": "level",
+                    "order": "asc",
                 },
                 headers=headers,
             )
@@ -785,6 +793,8 @@ async def test_alarm_routes_require_jwt_accept_csv_filters_and_allow_viewer() ->
             "q": None,
             "page": 1,
             "page_size": 20,
+            "sort": "level",
+            "order": "asc",
         },
     )
     assert service.calls[2] == ("detail", {"guid": "alarm-1"})

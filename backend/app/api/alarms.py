@@ -56,6 +56,8 @@ class AlarmHistoryQuery:
     q: str | None = None
     page: int = 1
     page_size: int = 20
+    sort: Literal["level", "time"] = "time"
+    order: Literal["asc", "desc"] = "desc"
 
 
 AlarmListQuery = ActiveAlarmQuery | AlarmHistoryQuery
@@ -190,7 +192,15 @@ class DatabaseAlarmRepository:
                 params["recovered"] = query.recovered
             if not query.include_silenced:
                 conditions.append("NOT a.silenced")
-            order = "a.event_time DESC NULLS LAST, a.guid"
+            direction = query.order.upper()
+            primary_order = {
+                "level": f"a.level {direction} NULLS LAST",
+                "time": f"a.event_time {direction} NULLS LAST",
+            }[query.sort]
+            order = (
+                f"{primary_order}, "
+                "a.event_time DESC NULLS LAST, a.guid"
+            )
         if query.levels:
             conditions.append("a.level = ANY(CAST(:levels AS smallint[]))")
             params["levels"] = list(query.levels)
@@ -646,6 +656,8 @@ class AlarmQueryService:
         q: str | None = None,
         page: int = 1,
         page_size: int = 20,
+        sort: str = "time",
+        order: str = "desc",
     ) -> dict[str, Any]:
         begin_utc = _aware_utc(begin, field="time window")
         end_utc = _aware_utc(end, field="time window")
@@ -682,6 +694,16 @@ class AlarmQueryService:
                 field="page_size",
                 minimum=1,
                 maximum=200,
+            ),
+            sort=_enum_value(
+                sort,
+                field="sort",
+                values={"level", "time"},
+            ),
+            order=_enum_value(
+                order,
+                field="order",
+                values={"asc", "desc"},
             ),
         )
         return await self._page(query)

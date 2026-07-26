@@ -183,6 +183,36 @@ def test_flap_and_storm_rates_have_exact_duration_counts() -> None:
     assert len({item.guid for item in storm_events}) == 3
     assert storm.state()["storms"] == []
 
+    high_rate_flap = FaultState(topology=_topology(), clock=clock)
+    high_rate_flap.flap(
+        point_id="point-1",
+        times_per_min=600,
+        duration_s=1,
+        event_time=int(clock()),
+    )
+    clock.advance(1)
+    high_rate_transitions = high_rate_flap.collect_transitions(
+        event_time=int(clock())
+    )
+    assert len(
+        [item for item in high_rate_transitions if item.msg_type == 0]
+    ) == 10
+    assert len(
+        [item for item in high_rate_transitions if item.msg_type == 1]
+    ) == 10
+
+    high_rate_storm = FaultState(topology=_topology(), clock=clock)
+    high_rate_storm.storm(
+        per_min=3_600,
+        duration_s=1,
+        event_time=int(clock()),
+    )
+    clock.advance(1)
+    high_rate_events = high_rate_storm.collect_transitions(
+        event_time=int(clock())
+    )
+    assert len(high_rate_events) == 60
+
 
 async def _login_and_subscribe(
     client: AsyncClient,

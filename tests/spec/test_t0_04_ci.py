@@ -64,9 +64,15 @@ class ContinuousIntegrationContractTests(unittest.TestCase):
         self.assertRegex(makefile, r"npm ci --prefix frontend(?:\s|$)")
         self.assertIn("npm test --prefix frontend", makefile)
         self.assertIn("npm run build --prefix frontend", makefile)
-        self.assertRegex(
-            makefile,
-            r"(?m)^ci: backend-test frontend-test frontend-build$",
+        ci_line = next(
+            line for line in makefile.splitlines() if line.startswith("ci:")
+        )
+        self.assertTrue(
+            {
+                "backend-test",
+                "frontend-test",
+                "frontend-build",
+            }.issubset(ci_line.split()[1:])
         )
         self.assertIn("mock-ems/mock_ems", makefile)
 

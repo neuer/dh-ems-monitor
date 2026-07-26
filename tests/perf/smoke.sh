@@ -1,0 +1,60 @@
+#!/bin/sh
+set -eu
+
+ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+PROJECT_NAME=${PERF_PROJECT_NAME:-dcm-perf-smoke}
+REPORT=${PERF_REPORT:-"${ROOT_DIR}/tmp/a13-smoke.json"}
+
+export COMPOSE_PROJECT_NAME="$PROJECT_NAME"
+export DB_PORT=${PERF_DB_PORT:-45432}
+export REDIS_PORT=${PERF_REDIS_PORT:-46379}
+export MOCK_EMS_PORT=${PERF_MOCK_PORT:-49000}
+export API_PORT=${PERF_API_PORT:-48000}
+export COLLECTOR_RECV_PORT=${PERF_COLLECTOR_PORT:-48800}
+export FRONTEND_PORT=${PERF_FRONTEND_PORT:-45173}
+export MOCK_DEVICES=500
+export MOCK_POINTS=10000
+export MOCK_PUSH_INTERVAL_S=${PERF_PUSH_INTERVAL_S:-10}
+
+compose() {
+  docker compose \
+    --env-file "${ROOT_DIR}/.env" \
+    -p "$PROJECT_NAME" \
+    -f "${ROOT_DIR}/deploy/docker-compose.dev.yml" \
+    -f "${ROOT_DIR}/tests/e2e/docker-compose.e2e.yml" \
+    "$@"
+}
+
+cleanup() {
+  if [ "${PERF_KEEP:-0}" != "1" ]; then
+    compose down --volumes --remove-orphans
+  fi
+}
+trap cleanup EXIT INT TERM
+
+wait_http() {
+  url=$1
+  attempts=$2
+  while [ "$attempts" -gt 0 ]; do
+    if curl --fail --silent --show-error --max-time 3 "$url" >/dev/null; then
+      return 0
+    fi
+    attempts=$((attempts - 1))
+    sleep 1
+  done
+  return 1
+}
+
+compose up -d --build timescaledb redis mock-ems api collector worker
+wait_http "http://127.0.0.1:${API_PORT}/healthz" 300
+wait_http "http://127.0.0.1:${MOCK_EMS_PORT}/mock/state" 180
+
+"${ROOT_DIR}/.venv/bin/python" \
+  "${ROOT_DIR}/tests/perf/collect_metrics.py" \
+  --api "http://127.0.0.1:${API_PORT}" \
+  --mock "http://127.0.0.1:${MOCK_EMS_PORT}" \
+  --collector "http://127.0.0.1:${COLLECTOR_RECV_PORT}" \
+  --db "postgresql://dcm:dcm_dev@127.0.0.1:${DB_PORT}/dcm" \
+  --redis "redis://127.0.0.1:${REDIS_PORT}/0" \
+  --duration "${PERF_SMOKE_DURATION_S:-30}" \
+  --output "$REPORT"

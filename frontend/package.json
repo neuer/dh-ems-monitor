@@ -10,7 +10,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test tests/*.test.mjs && vitest run"
+    "test": "node --test tests/*.test.mjs && vitest run",
+    "test:e2e": "playwright test --config e2e/playwright.config.mjs"
   },
   "dependencies": {
     "axios": "^1.18.1",
@@ -20,6 +21,7 @@
     "vue-router": "^4.6.4"
   },
   "devDependencies": {
+    "@playwright/test": "1.62.0",
     "@vitejs/plugin-vue": "^5.2.4",
     "@vue/test-utils": "^2.4.6",
     "jsdom": "^25.0.1",

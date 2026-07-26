@@ -48,7 +48,7 @@ backend 同一镜像三入口：`python -m app.entry.api` / `app.entry.collector
 ## 4. 依赖钉死（主版本，禁止替换）
 
 **backend（requirements.txt）**：fastapi~=0.115 · uvicorn[standard] · sqlalchemy[asyncio]~=2.0 · asyncpg · redis~=5.0 · httpx · pydantic-settings~=2.0 · **ldap3**（纯 Python，禁用 python-ldap——需编译原生库）· cryptography（Fernet）· openpyxl · loguru · apscheduler~=3.10（AsyncIOScheduler；**不引入 Celery**）· websockets
-**frontend（package.json）**：vue@3 · vite@5 · pinia · vue-router@4 · echarts@5 · axios
+**frontend（package.json）**：vue@3 · vite@5 · pinia · vue-router@4 · echarts@5 · axios；浏览器验收 devDependency 固定 `@playwright/test@1.62.0`
 **镜像**：python:3.12-slim · node:20-alpine · timescale/timescaledb:2.17.2-pg16 · redis:7-alpine · nginx:1.27-alpine
 
 主版本约束用于表达维护边界，实际构建必须同时提交精确解析结果：后端 `requirements.lock`、前端 `package-lock.json`。CI / Docker 构建只从锁文件安装（Python 使用锁定安装，Node 使用 `npm ci`）；任何依赖更新必须显式更新锁文件并单独审查。
@@ -176,7 +176,8 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 
 - 入口 `tests/e2e/run.sh`：compose 起环境 → 等 healthz → pytest。A6 由 run.sh 内 `docker compose restart api collector worker` 实现（pytest 标记 external）。
 - 时间敏感场景：pytest fixture 先 `PUT /api/v1/settings` 将 `debounce.window_min=0.2`、`storm.summary_interval_min=0.2`、`remind.interval_min=0.2`（分钟为单位允许小数），跑完 reset。
-- `A13-smoke`：`tests/perf/smoke.sh`，以 `MOCK_DEVICES=500 MOCK_POINTS=10000` 启动独立 Compose 项目，等待稳态后短时采样全部 §7.1 指标；进入 Sprint 6 开发 DoD。
+- A14 使用 `frontend/e2e/` 的 Playwright 固定浏览器版本和已提交截图：desktop 1440×900，mobile 393×852 / 430×932，bigscreen 1920×1080 / 1280×720；除时钟、实时值、GUID 与热力色等非确定数据外，不得遮蔽结构、密度、色板边界或交互区域。desktop 逐路由截图，mobile 同时验证搜索、边缘返回、下拉刷新与趋势触控，bigscreen 验证固定画布缩放、60 格热力图和无处置动作。
+- `A13-smoke`：`tests/perf/smoke.sh`，以 `MOCK_DEVICES=500 MOCK_POINTS=10000` 启动独立 Compose 项目，等待稳态后短时采样全部 §7.1 指标；告警延迟窗口固定为 `alarm_msg_log.received_at → notifications.sent_at`，对应平台收到 EMS 推送至通知发出，不包含 Mock 内等待下一推送周期；进入 Sprint 6 开发 DoD。
 - `A13-soak`：`tests/perf/soak.sh`，同规模连续运行 ≥24h，输出含时间窗、样本量、P95、最大队列深度和失败计数的报告；人工 / 夜间触发，不入常规 CI，也不属于目标模式完成条件。
 
 ## 11. 前端工程约定

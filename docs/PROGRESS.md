@@ -5,10 +5,20 @@
 ## 当前状态
 
 - 状态：`READY`
-- 原因：T6-04 已完成并通过全量 CI，下一项按顺序进入 T6-05 e2e 固化
-- 最近完成：T6-04 监控大屏
-- 当前任务：T6-05（待登记开始）
+- 原因：T6-05 已完成并通过统一 CI，下一项按顺序进入 T6-06 交付物
+- 最近完成：T6-05 e2e 固化
+- 当前任务：T6-06（待登记开始）
 - `IN_PROGRESS`：无
+- T6-05 开始时间：2026-07-26T18:06:03+08:00；基线提交：`b5dbbc8`
+- T6-05 完成时间：2026-07-26T19:13:34+08:00
+- T6-05 RED：规格契约先以缺少隔离 e2e runner、A1–A12 场景、Playwright 固定版本 / 五视口基线、A13 smoke / soak 和 CI 入口产生 5 项失败；真实首轮验收继续暴露 Mock 高频 flap / storm 浮点累计多发 1 条、宿主 Docker webhook / collector 测试地址未进入临时策略、Playwright Touch 构造不完整、1280×720 缩放字符串精度、手机下拉刷新滚动前置状态和大屏动态截图不稳定，均先复现再收口。最终统一 CI 又抓到 T0-04 旧规格拒绝新增门禁和只读扫描不允许测试源码出现完整禁用接口字面量，均更新为兼容新增门禁且继续 fail closed 的契约
+- T6-05 黑盒与隔离：新增独立 `dcm-e2e` Compose 项目、端口和命名卷，pytest 真实覆盖 A1–A5、A7–A8、A10–A12；A6 由 runner 实际 restart api / collector / worker 后验证会话重建、补数与恢复。时间场景只在隔离库把 debounce / storm summary / remind 缩至 0.2min，并在 fixture 退出恢复；fake 四渠道、Redis outbox、防抖父子、风暴汇总、静默、35s 断线、viewer RBAC、90 天 Excel / 曲线一致、Webhook HMAC + 重试、重复提醒停止和静默到期恢复均由真实 API / DB / Redis / Mock 事实断言。结束无条件 down volumes，不污染常规开发栈
+- T6-05 Mock 修复：flap / storm 计划改为基于 `rate × duration` 的整数目标数和从 start 重算下一事件时间，避免 600/min × 1s 因浮点累加产生 11 条而非 10 条；高频精确计数进入 Mock 回归
+- T6-05 A14：固定 `@playwright/test@1.62.0`，提交 28 张视觉基线；desktop 1440×900 覆盖 14 条一期路由，mobile 393×852 / 430×932 各覆盖总览、告警、实时、趋势、历史、更多并验证搜索、详情边缘返回、下拉刷新与趋势触控，bigscreen 1920×1080 / 1280×720 验证固定画布等比缩放、60 格热力与无处置动作。仅在测试截图中稳定化时钟、实时值、GUID 和热力色等非确定数据，结构、密度、色板边界与交互保留；每次导航后重新注入稳定样式，标准运行不更新基线且五项目 5/5 通过
+- T6-05 A13：新增同规模独立 smoke / ≥24h soak；soak 只保留人工 / 夜间入口，未伪报执行。最终 CI smoke 实际容量 500 设备 / 10,000 测点，30s 写入 930.53 rows/s，队列 max=8 / end=0，平台收到推送至通知发出 P95=0.4752s、曲线=0.0096s、活动告警=0.0027s、实时=10.4825s、ACK=3.2946ms、Webhook=0.247s，notification / webhook / backfill 失败均为 0
+- T6-05 浏览器验收：应用内浏览器真实登录当前 dev 栈，desktop 导航、概览、实时连接和大屏可见；常规 128 设备数据刷新，bigscreen 实际枚举 60 个热力测点，DOM 无确认 / 静默，也未观察到任何 EMS 写请求。人工检查 desktop、mobile 和两种 bigscreen 代表性基线，原型三端结构、密度与只读边界保持
+- T6-05 验证：`make ci` 最终退出 0 → Python pytest 633/633（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 99/99、Vite production build、黑盒 10/10 + 重启 1/1、Playwright 五项目 5/5、A13-smoke 全指标、Ruff、规格 34/34、只读扫描、OpenAPI / Compose config / diff check 全绿。A13 报告写 `tmp/a13-smoke.json`，所有隔离容器和卷已清理，常规 dev Compose 未中断
+- T6-05 复审：A1–A14 映射、数据清理、时间加速边界、Docker 地址策略仅限测试、Mock 精确计数、截图非确定内容窄范围稳定化、mobile 手势、bigscreen 固定画布、性能测量起点、smoke / soak 边界、CI 可重复和一期禁 EMS 写逐项复核；最终 Critical / Important / Minor = 0 / 0 / 0
 - T6-04 开始时间：2026-07-26T17:49:30+08:00；基线提交：`caa0650`
 - T6-04 完成时间：2026-07-26T18:05:06+08:00
 - T6-04 RED：后端先因 `app.api.bigscreen` 不存在而 collection 失败，前端先因 `src/api/bigscreen.js` 缺失而 import 失败；完成首轮实现后，复审再以首个 overview 快照前连接灯仍显示脚手架默认绿色的失败断言固定“不可伪报在线”边界
@@ -386,6 +396,6 @@
 | Sprint 3 | DONE | T3-08 | desktop / mobile 看数、Mock WebSocket、双桌面与双移动视口、完整手势和全量 CI 通过 |
 | Sprint 4 | DONE | T4-06 | 活动 / 历史 desktop + mobile、A4 / A12、真实 Mock / API / DB 与全量 CI 通过；浏览器真实视口按入口安全策略留待 T6-05 / A14 |
 | Sprint 5 | DONE | T5-05 | 通知矩阵 / 组 / 模板 / 指定成员测试 / 脱敏流水、真实 API / DB / Redis 与全量 CI 通过 |
-| Sprint 6 | IN_PROGRESS | T6-03 | 系统状态 / 任务、严格设置、脱敏审计、真实 API / DB / Redis 与全量 CI 通过 |
+| Sprint 6 | IN_PROGRESS | T6-05 | A1–A12 黑盒、A6 重启、A14 五视口视觉与交互、A13-smoke、统一 CI 和应用内浏览器验收通过 |
 
 执行时只允许出现一个 `IN_PROGRESS` 任务。每项提交后更新：任务号、commit、测试命令与结果；中断恢复必须以本文件、Git 和新鲜测试结果三者交叉确认。

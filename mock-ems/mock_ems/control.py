@@ -34,10 +34,12 @@ class InjectedTransition:
 class FlapSchedule:
     point_id: str
     times_per_min: int
+    total_occurrences: int
     started_at: float
     ends_at: float
     next_at: float
     event_epoch: int
+    transition_sequence: int = 0
     active_guid: str | None = None
     occurrence_time: int = 0
     snapshot: float = 0
@@ -50,6 +52,7 @@ class FlapSchedule:
 @dataclass(slots=True)
 class StormSchedule:
     per_min: int
+    total_events: int
     started_at: float
     ends_at: float
     next_at: float
@@ -160,6 +163,10 @@ class FaultState:
             FlapSchedule(
                 point_id=point_id,
                 times_per_min=times_per_min,
+                total_occurrences=_scheduled_count(
+                    times_per_min,
+                    duration_s,
+                ),
                 started_at=now,
                 ends_at=now + duration_s,
                 next_at=now,
@@ -181,6 +188,7 @@ class FaultState:
         self._storms.append(
             StormSchedule(
                 per_min=per_min,
+                total_events=_scheduled_count(per_min, duration_s),
                 started_at=now,
                 ends_at=now + duration_s,
                 next_at=now,
@@ -257,14 +265,15 @@ class FaultState:
             },
         }
 
-    def _advance_flaps(self, fallback_event_time: int) -> None:
+    def _advance_flaps(self, _fallback_event_time: int) -> None:
         now = self._clock()
         retained: list[FlapSchedule] = []
         for schedule in self._flaps:
             point = self._points[schedule.point_id]
+            total_transitions = schedule.total_occurrences * 2
             while (
                 schedule.next_at <= now
-                and schedule.next_at < schedule.ends_at
+                and schedule.transition_sequence < total_transitions
                 and self._has_alarm_capacity()
             ):
                 transition_time = schedule.event_epoch + int(
@@ -297,28 +306,14 @@ class FaultState:
                         )
                     )
                     schedule.active_guid = None
-                schedule.next_at += schedule.half_interval_s
-            if (
-                now >= schedule.ends_at
-                and schedule.active_guid is not None
-                and self._has_alarm_capacity()
-            ):
-                self._pending.append(
-                    InjectedTransition(
-                        guid=schedule.active_guid,
-                        point_id=point.resource_id,
-                        level=2,
-                        content="Mock 告警抖动",
-                        msg_type=1,
-                        occurrence_time=schedule.occurrence_time,
-                        transition_time=fallback_event_time,
-                        snapshot=schedule.snapshot,
-                        source="flap",
-                    )
+                schedule.transition_sequence += 1
+                schedule.next_at = (
+                    schedule.started_at
+                    + schedule.transition_sequence
+                    * schedule.half_interval_s
                 )
-                schedule.active_guid = None
             if (
-                schedule.next_at < schedule.ends_at
+                schedule.transition_sequence < total_transitions
                 or schedule.active_guid is not None
             ):
                 retained.append(schedule)
@@ -330,7 +325,7 @@ class FaultState:
         for schedule in self._storms:
             while (
                 schedule.next_at <= now
-                and schedule.next_at < schedule.ends_at
+                and schedule.sequence < schedule.total_events
                 and self._has_alarm_capacity()
             ):
                 point = self._point_order[
@@ -349,8 +344,11 @@ class FaultState:
                     )
                 )
                 schedule.sequence += 1
-                schedule.next_at += schedule.interval_s
-            if schedule.next_at < schedule.ends_at:
+                schedule.next_at = (
+                    schedule.started_at
+                    + schedule.sequence * schedule.interval_s
+                )
+            if schedule.sequence < schedule.total_events:
                 retained.append(schedule)
         self._storms = retained
 
@@ -417,3 +415,7 @@ class FaultState:
 
 def _remaining(deadline: float, now: float) -> int:
     return max(0, math.ceil(deadline - now))
+
+
+def _scheduled_count(rate_per_min: int, duration_s: int) -> int:
+    return max(1, (rate_per_min * duration_s + 59) // 60)

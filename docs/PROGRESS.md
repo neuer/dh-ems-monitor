@@ -4,11 +4,22 @@
 
 ## 当前状态
 
-- 状态：`COMPLETED`
-- 原因：T6-02 后台导出、下载中心与 7 天清理已完成，等待登记下一任务
-- 最近完成：T6-02 后台 Excel 导出与下载中心
-- 当前任务：无
-- `COMPLETED`：T6-02
+- 状态：`READY`
+- 原因：T6-03 已完成并通过全量 CI，下一项按顺序进入 T6-04 监控大屏
+- 最近完成：T6-03 系统状态、系统设置与审计日志页
+- 当前任务：T6-04（待登记开始）
+- `IN_PROGRESS`：无
+- T6-03 开始时间：2026-07-26T16:48:44+08:00；基线提交：`bdd4e8d`
+- T6-03 完成时间：2026-07-26T17:47:19+08:00
+- T6-03 RED：后端目标测试先因 `app.services.system_console` 不存在而 collection 失败，前端先因 `src/api/system.js` 缺失而失败；连续健康次数 Redis 键也先以 KeyError 证明缺口。真实 Compose 验收再依次抓到 health SQL 把 `manual_closed` 写成不存在的 `manually_closed`、数据库任务 / 审计行在 repository 与 service 重复规范化，以及新库 EMS 占位 URL 令未配置设置页不可读，均补定向回归后关闭。最终 FR-702 复核再以 `app.worker.system_monitoring` 不存在的 collection 失败固定磁盘告警缺口
+- T6-03 健康与任务：新增 admin / viewer 可读的 `/system/health` 与 `/system/jobs`，以上海自然日聚合测点 / 告警、会话建立 / 最后健康心跳 / 连续次数、数据 / 告警推送、对账、两条入口 Stream、通知 / Webhook 自监控、备份与导出卷磁盘；active token 只读存在性且响应绝不含值。状态页 5s 轮询把非零队列积压按上海当日 TTL 记录观测峰值，记录失败不拖垮健康读取；任务各取最近 100 条同步 / 补数并严格校验状态、时间、进度与有限错误。worker 每 60s 检查同一持久导出卷，严格 `>85%` 产生 level=1 的 `platform:disk_usage`，降到 85% 或以下恢复，复用现有幂等平台告警管道
+- T6-03 设置与审计：新增 admin-only `/settings` 与 `/audit`。设置固定 11 组 allowlist 部分更新，所有存量完整校验并逐行锁；EMS password 只写不读、即时 Fernet 加密，省略保留原密文，审计只写 `password_changed` 布尔值；15s / 2 次心跳、100 点 / ≥2s 补数、提醒 / 恢复 / voice 路由等铁律不可改。审计默认 30 天、最长 365 天、`[begin,end)`、服务端筛选 / 分页 / 稳定排序，递归遮蔽敏感键并限制 JSON 大小 / 深度
+- T6-03 UI：系统状态页按 handoff 保留双列白卡、连接 / heart / 会话、推送指标与 V2.23 错误码密度，移除 token、重登 / 登出及无事实源请求日志，改为真实同步 / 补数任务表和 admin 本地管理入口。设置 / 审计页复用 desktop shell、tokens、卡片、筛选和高密度表格；mobile“更多”仅显示桌面端功能提示，bigscreen 不增加入口，handoff 原件未改
+- T6-03 真实验收：真实 admin / viewer 登录依次验证 health / jobs 双角色 200、未认证 401、viewer 设置 / 审计 403；健康返回 EMS online、连续心跳、积压与推送事实且无 token，任务实际读取 28+ 条同步 / 补数。真实设置先以锁定心跳 422，再把 debounce 改值并验证同事务 config_change 审计、筛选与响应脱敏，最后把设置 value / updated_at / updated_by、两位用户 last_login 与新增审计逐项恢复；最终直连服务再次读取 11 组设置、29 条同步 / 30 条补数和 20 条审计页数据。重建后的 worker 实际加载磁盘监测器，导出卷使用率 33.3%、无 `disk_usage` 活动告警且运行日志无探测异常
+- T6-03 schema 与清理：初始 schema 与幂等 `012_system_console.sql` 同步审计 username / action 两个组合索引、EMS trusted_proxies 和空值“未配置”语义；现有库迁移连续执行两次，全新 `dcm_t603_schema_probe` 执行完整 schema + 012×2 后验证三个 EMS 空字段、trusted_proxies 与索引并删除。验收设置 / users / audit 已恢复，临时脚本与数据库均删除；无 EMS 写调用、无密码 / token / 密文残留
+- T6-03 验证：系统控制台 / 同步 / 会话定向后端 55/55，磁盘监测 / worker 生命周期 11/11（均 warnings-as-errors），前端系统控制台 8/8；`make ci` → Python pytest 630/630（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 93/93、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿。最终 API / collector / worker 镜像与容器分别一致为 `acacbfb43373...` / `455e107066d4...` / `5b35a351ed12...`，pip check 无破损，两个 health 体正确且 7 服务持续运行，当前启动日志无 ERROR / CRITICAL / traceback
+- T6-03 UI 验证边界：继续遵守既有浏览器策略，未访问应用内浏览器的 `127.0.0.1:25173`，也未绕过到 Chrome、Computer Use 或 raw CDP；以 handoff / UI_BASELINE 映射、Vue/jsdom 交互、production build、Vite `/system` / `/settings` / `/audit` 与三个 Vue 模块 HTTP 200、真实 API / DB / Redis 组成替代证据，真实 desktop 视口视觉回归留由 T6-05 / A14 在允许入口恢复后闭合
+- T6-03 复审：只读边界、角色、token / 密文 / 审计脱敏、Webhook URL、首次未配置、设置事务与铁律、时间窗 / 分页、首轮轮询卸载竞态、Redis 可选指标、磁盘 `>85%` 告警与恢复、旧任务 / 审计数据兼容、迁移重入、desktop / mobile / bigscreen 映射和真实清理逐项复核；最终 Critical / Important / Minor = 0 / 0 / 0
 - T6-02 开始时间：2026-07-26T16:11:44+08:00；基线提交：`cd18fad`
 - T6-02 完成时间：2026-07-26T16:46:00+08:00
 - T6-02 RED：后端先因 `app.services.exports` / `app.worker.exports` 缺失而 collection 失败，前端先因 `src/api/exports.js` 缺失而失败；用例逐项固定任务私有性、请求 canonical 化、审计原子性、Redis 非耐久边界、DB 崩溃恢复、流式行数上限、文件安全与 7 天清理、历史 / 趋势精确筛选和 strict response。复审再用失败测试暴露 write-only 超限路径未关闭 openpyxl generator，随后显式关闭 writer 并清理临时文件
@@ -365,6 +376,6 @@
 | Sprint 3 | DONE | T3-08 | desktop / mobile 看数、Mock WebSocket、双桌面与双移动视口、完整手势和全量 CI 通过 |
 | Sprint 4 | DONE | T4-06 | 活动 / 历史 desktop + mobile、A4 / A12、真实 Mock / API / DB 与全量 CI 通过；浏览器真实视口按入口安全策略留待 T6-05 / A14 |
 | Sprint 5 | DONE | T5-05 | 通知矩阵 / 组 / 模板 / 指定成员测试 / 脱敏流水、真实 API / DB / Redis 与全量 CI 通过 |
-| Sprint 6 | IN_PROGRESS | T6-02 | 后台 Excel 导出、下载中心、7 天过期清理、真实 A8 与全量 CI 通过 |
+| Sprint 6 | IN_PROGRESS | T6-03 | 系统状态 / 任务、严格设置、脱敏审计、真实 API / DB / Redis 与全量 CI 通过 |
 
 执行时只允许出现一个 `IN_PROGRESS` 任务。每项提交后更新：任务号、commit、测试命令与结果；中断恢复必须以本文件、Git 和新鲜测试结果三者交叉确认。

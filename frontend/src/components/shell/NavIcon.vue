@@ -72,6 +72,14 @@ defineProps({
       <path d="M8 12l-3.5 3.5a2.5 2.5 0 0 1-3.5-3.5L4.5 8.5M12 8l3.5-3.5a2.5 2.5 0 0 1 3.5 3.5L15.5 11.5" />
       <line x1="8" y1="12" x2="12" y2="8" />
     </template>
+    <template v-else-if="name === 'settings'">
+      <circle cx="10" cy="10" r="2.5" />
+      <path d="M10 2.2v2M10 15.8v2M2.2 10h2M15.8 10h2M4.5 4.5l1.4 1.4M14.1 14.1l1.4 1.4M15.5 4.5l-1.4 1.4M5.9 14.1l-1.4 1.4" />
+    </template>
+    <template v-else-if="name === 'audit'">
+      <rect x="3" y="2.5" width="14" height="15" rx="2" />
+      <path d="M6 6h8M6 9.5h8M6 13h5" />
+    </template>
   </svg>
   <svg
     v-else

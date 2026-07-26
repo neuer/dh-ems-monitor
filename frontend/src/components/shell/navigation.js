@@ -39,6 +39,18 @@ export const desktopNavigation = [
         icon: "notification-log",
       },
       { name: "system", label: "系统与连接", icon: "system" },
+      {
+        name: "settings",
+        label: "系统设置",
+        icon: "settings",
+        adminOnly: true,
+      },
+      {
+        name: "audit",
+        label: "审计日志",
+        icon: "audit",
+        adminOnly: true,
+      },
     ],
   },
 ];
@@ -85,4 +97,18 @@ export const moreNavigation = [
   { name: "topology", label: "空间设备拓扑", titleEn: "TOPOLOGY", desktop: true },
   { name: "event-rules", label: "告警规则配置", titleEn: "EVENT RULES", desktop: true },
   { name: "system", label: "系统与连接", titleEn: "SYSTEM", desktop: true },
+  {
+    name: "settings",
+    label: "系统设置",
+    titleEn: "SYSTEM SETTINGS",
+    desktop: true,
+    adminOnly: true,
+  },
+  {
+    name: "audit",
+    label: "审计日志",
+    titleEn: "AUDIT TRAIL",
+    desktop: true,
+    adminOnly: true,
+  },
 ];

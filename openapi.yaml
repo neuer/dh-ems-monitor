@@ -761,12 +761,15 @@ paths:
     get:
       tags: [system]
       summary: 采集链路与平台自监控（FR-701）
+      description: 所有已认证用户可读；不返回 EMS token、口令或任何通知/Webhook 密钥。
       responses:
         '200':
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SystemHealth' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/system/sync:
     post:
       tags: [system]
@@ -777,6 +780,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SyncJob' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/system/backfill:
     post:
       tags: [system]
@@ -795,6 +801,10 @@ paths:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/BackfillJob' }
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/system/initialize:
     post:
       tags: [system]
@@ -813,6 +823,11 @@ paths:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/BackfillJob' }
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '409': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/system/jobs:
     get:
       tags: [system]
@@ -824,15 +839,9 @@ paths:
           description: OK
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  sync:
-                    type: array
-                    items: { $ref: '#/components/schemas/SyncJob' }
-                  backfill:
-                    type: array
-                    items: { $ref: '#/components/schemas/BackfillJob' }
+              schema: { $ref: '#/components/schemas/SystemJobs' }
+        '401': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/settings:
     get:
       tags: [system]
@@ -841,8 +850,11 @@ paths:
         '200':
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Settings' }
+              schema: { $ref: '#/components/schemas/SystemSettings' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
     put:
       tags: [system]
       summary: 更新系统参数（仅管理员，部分提交；写审计）
@@ -850,20 +862,31 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/Settings' }
+            schema: { $ref: '#/components/schemas/SystemSettingsPatch' }
       responses:
-        '200': { $ref: '#/components/responses/Ok' }
+        '200':
+          description: 保存后的完整脱敏设置
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SystemSettings' }
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/audit:
     get:
       tags: [system]
       summary: 审计日志（仅管理员）
+      description: 默认最近 30 天，窗口最长 365 天，end 为开区间；before/after 中密钥、口令、token 与凭据字段递归脱敏。
       parameters:
-        - { name: username, in: query, schema: { type: string } }
-        - { name: action, in: query, schema: { type: string } }
+        - { name: username, in: query, schema: { type: string, maxLength: 256 } }
+        - { name: action, in: query, schema: { type: string, maxLength: 64 } }
         - { name: begin, in: query, schema: { type: string, format: date-time } }
         - { name: end, in: query, schema: { type: string, format: date-time } }
         - { $ref: '#/components/parameters/Page' }
-        - { $ref: '#/components/parameters/PageSize' }
+        - name: page_size
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
       responses:
         '200':
           content:
@@ -877,6 +900,10 @@ paths:
                         type: array
                         items: { $ref: '#/components/schemas/AuditLog' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
 
   # ================= EMS 推送接收（平台实现服务端） =================
   /north/online_data_push:
@@ -1711,30 +1738,54 @@ components:
 
     SyncJob:
       type: object
+      additionalProperties: false
+      required: [id, trigger, started_at, ended_at, status, stats, error]
       properties:
-        id: { type: integer }
+        id: { type: integer, format: int64, minimum: 1 }
         trigger: { type: string, enum: [startup, schedule, manual] }
         started_at: { type: string, format: date-time }
         ended_at: { type: string, format: date-time, nullable: true }
         status: { type: string, enum: [running, success, failed] }
-        stats: { type: object, nullable: true }
-        error: { type: string, nullable: true }
+        stats:
+          type: object
+          additionalProperties: true
+          nullable: true
+        error: { type: string, minLength: 1, maxLength: 256, nullable: true }
 
     BackfillJob:
       type: object
+      additionalProperties: false
+      required: [id, kind, window_start, window_end, status, batches_total, batches_done, trigger, error, created_at, ended_at]
       properties:
-        id: { type: integer }
+        id: { type: integer, format: int64, minimum: 1 }
         kind: { type: string, enum: [data, alarm, init_data, init_alarm] }
         window_start: { type: string, format: date-time }
         window_end: { type: string, format: date-time }
         status: { type: string, enum: [queued, running, success, failed] }
-        batches_total: { type: integer, nullable: true }
-        batches_done: { type: integer }
+        batches_total: { type: integer, minimum: 0, nullable: true }
+        batches_done: { type: integer, minimum: 0 }
         trigger: { type: string, enum: [reconnect, manual, deploy] }
-        error: { type: string, nullable: true }
+        error: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        created_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time, nullable: true }
+
+    SystemJobs:
+      type: object
+      additionalProperties: false
+      required: [sync, backfill]
+      properties:
+        sync:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/SyncJob' }
+        backfill:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/BackfillJob' }
 
     ManualBackfillRequest:
       type: object
+      additionalProperties: false
       required: [kind, window_start, window_end]
       properties:
         kind: { type: string, enum: [data, alarm, both] }
@@ -1748,77 +1799,332 @@ components:
 
     InitializeRequest:
       type: object
+      additionalProperties: false
       properties:
         alarm_days: { type: integer, minimum: 1, maximum: 30, default: 30 }
         data_days: { type: integer, minimum: 0, maximum: 7, default: 7 }
 
     SystemHealth:
       type: object
+      additionalProperties: false
+      required: [ems_session, data_push, alarm_push, reconcile, queue, storm_active, selfmon]
       properties:
         ems_session:
           type: object
+          additionalProperties: false
+          required: [online, connected_since, last_heartbeat_at, heartbeat_streak, token_refreshed_at]
           properties:
             online: { type: boolean }
             connected_since: { type: string, format: date-time, nullable: true }
             last_heartbeat_at: { type: string, format: date-time, nullable: true }
-            heartbeat_streak: { type: integer }
+            heartbeat_streak: { type: integer, minimum: 0 }
             token_refreshed_at: { type: string, format: date-time, nullable: true }
         data_push:
           type: object
+          additionalProperties: false
+          required: [last_at, period, pages, latency_ms, rows_today, stalled]
           properties:
             last_at: { type: string, format: date-time, nullable: true }
-            period: { type: integer, nullable: true }
-            pages: { type: integer, nullable: true }
-            latency_ms: { type: integer, nullable: true }
-            rows_today: { type: integer }
+            period: { type: integer, format: int64, minimum: 0, nullable: true }
+            pages: { type: integer, minimum: 0, nullable: true }
+            latency_ms: { type: integer, minimum: 0, nullable: true }
+            rows_today: { type: integer, format: int64, minimum: 0 }
             stalled: { type: boolean, description: '>60s 无推送' }
         alarm_push:
           type: object
+          additionalProperties: false
+          required: [last_at, today_occur, today_recover]
           properties:
             last_at: { type: string, format: date-time, nullable: true }
-            today_occur: { type: integer }
-            today_recover: { type: integer }
+            today_occur: { type: integer, format: int64, minimum: 0 }
+            today_recover: { type: integer, format: int64, minimum: 0 }
         reconcile:
           type: object
+          additionalProperties: false
+          required: [status, last_at, fixed, trigger]
           properties:
+            status: { type: string, enum: [never, running, success, failed] }
             last_at: { type: string, format: date-time, nullable: true }
-            fixed: { type: integer }
+            fixed: { type: integer, minimum: 0 }
+            trigger: { type: string, enum: [schedule, backfill, manual, reconnect], nullable: true }
         queue:
           type: object
+          additionalProperties: false
+          required: [backlog, peak_today, rate_per_s]
           properties:
-            backlog: { type: integer }
-            peak_today: { type: integer }
-            rate_per_s: { type: number }
+            backlog: { type: integer, minimum: 0 }
+            peak_today: { type: integer, minimum: 0 }
+            rate_per_s: { type: number, minimum: 0 }
         storm_active: { type: boolean }
         selfmon:
           type: object
+          additionalProperties: false
+          required: [credentials_ok, channels_ok, webhooks_ok, disk_used_pct, last_backup_at]
           properties:
             credentials_ok: { type: boolean }
             channels_ok: { type: boolean }
             webhooks_ok: { type: boolean }
-            disk_used_pct: { type: number }
+            disk_used_pct: { type: number, minimum: 0, maximum: 100 }
             last_backup_at: { type: string, format: date-time, nullable: true }
 
-    Settings:
+    EmsSystemSettings:
       type: object
-      description: 键集合 = app_settings（ems，含 allowed_sources / heartbeat / debounce / storm / remind / recover_notice / freshness / backfill / reconcile / voice / webhook，含 allowed_cidrs）。PUT 部分提交；密钥字段仅写不读。
-      additionalProperties: true
-      example:
-        heartbeat: { interval_s: 15, fail_threshold: 2 }
-        storm: { global_per_min: 50, device_per_min: 10, summary_interval_min: 5 }
+      additionalProperties: false
+      required: [base_url, username, password_configured, version, recv_host, recv_port, allowed_sources, trusted_proxies]
+      properties:
+        base_url: { type: string, maxLength: 2048, description: 空串表示尚未配置 }
+        username: { type: string, maxLength: 128 }
+        password_configured: { type: boolean, description: 仅返回是否已配置，绝不返回密文或明文 }
+        version: { type: string, minLength: 1, maxLength: 128 }
+        recv_host: { type: string, maxLength: 253 }
+        recv_port: { type: integer, minimum: 1, maximum: 65535 }
+        allowed_sources:
+          type: array
+          maxItems: 64
+          uniqueItems: true
+          items: { type: string, maxLength: 64 }
+        trusted_proxies:
+          type: array
+          maxItems: 64
+          uniqueItems: true
+          items: { type: string, maxLength: 64 }
+
+    SystemSettings:
+      type: object
+      additionalProperties: false
+      description: 只返回系统控制台白名单键；EMS password 仅以 password_configured 表示，通知/Webhook 密钥不在此接口返回。
+      required: [ems, heartbeat, debounce, storm, remind, recover_notice, freshness, backfill, reconcile, voice, webhook]
+      properties:
+        ems: { $ref: '#/components/schemas/EmsSystemSettings' }
+        heartbeat:
+          type: object
+          additionalProperties: false
+          required: [interval_s, fail_threshold]
+          properties:
+            interval_s: { type: integer, enum: [15] }
+            fail_threshold: { type: integer, enum: [2] }
+        debounce:
+          type: object
+          additionalProperties: false
+          required: [window_min]
+          properties:
+            window_min: { type: number, minimum: 0.01, maximum: 1440 }
+        storm:
+          type: object
+          additionalProperties: false
+          required: [global_per_min, device_per_min, summary_interval_min]
+          properties:
+            global_per_min: { type: integer, minimum: 1, maximum: 100000 }
+            device_per_min: { type: integer, minimum: 1, maximum: 100000 }
+            summary_interval_min: { type: number, minimum: 0.01, maximum: 1440 }
+        remind:
+          type: object
+          additionalProperties: false
+          required: [levels, interval_min]
+          properties:
+            levels:
+              type: array
+              minItems: 2
+              maxItems: 2
+              items: { type: integer, enum: [1, 2] }
+            interval_min: { type: number, minimum: 0.01, maximum: 1440 }
+        recover_notice:
+          type: object
+          additionalProperties: false
+          required: [enabled, levels, channels]
+          properties:
+            enabled: { type: boolean }
+            levels:
+              type: array
+              minItems: 3
+              maxItems: 3
+              items: { type: integer, enum: [1, 2, 3] }
+            channels:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items: { type: string, enum: [wecom] }
+        freshness:
+          type: object
+          additionalProperties: false
+          required: [data_stall_alarm_s]
+          properties:
+            data_stall_alarm_s: { type: integer, minimum: 60, maximum: 3600 }
+        backfill:
+          type: object
+          additionalProperties: false
+          required: [batch_points, batch_gap_s, init_data_days, init_alarm_days]
+          properties:
+            batch_points: { type: integer, enum: [100] }
+            batch_gap_s: { type: number, minimum: 2, maximum: 60 }
+            init_data_days: { type: integer, minimum: 0, maximum: 7 }
+            init_alarm_days: { type: integer, minimum: 1, maximum: 30 }
+        reconcile:
+          type: object
+          additionalProperties: false
+          required: [daily_at]
+          properties:
+            daily_at: { type: string, pattern: '^(?:[01]\d|2[0-3]):[0-5]\d$' }
+        voice:
+          type: object
+          additionalProperties: false
+          required: [provider, fallback]
+          properties:
+            provider: { type: string, enum: [none] }
+            fallback: { type: string, enum: [sms] }
+        webhook:
+          type: object
+          additionalProperties: false
+          required: [allowed_cidrs, allowed_ports]
+          properties:
+            allowed_cidrs:
+              type: array
+              minItems: 1
+              maxItems: 64
+              uniqueItems: true
+              items: { type: string, maxLength: 64 }
+            allowed_ports:
+              type: array
+              minItems: 1
+              maxItems: 64
+              uniqueItems: true
+              items: { type: integer, minimum: 1, maximum: 65535 }
+
+    SystemSettingsPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: 顶层和嵌套对象均为部分提交；password 仅写入，password_enc/password_configured 均拒绝。
+      properties:
+        ems:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            base_url: { type: string, minLength: 1, maxLength: 2048 }
+            username: { type: string, minLength: 1, maxLength: 128 }
+            password: { type: string, format: password, minLength: 1, maxLength: 1024, writeOnly: true }
+            version: { type: string, minLength: 1, maxLength: 128 }
+            recv_host: { type: string, minLength: 1, maxLength: 253 }
+            recv_port: { type: integer, minimum: 1, maximum: 65535 }
+            allowed_sources:
+              type: array
+              maxItems: 64
+              uniqueItems: true
+              items: { type: string, maxLength: 64 }
+            trusted_proxies:
+              type: array
+              maxItems: 64
+              uniqueItems: true
+              items: { type: string, maxLength: 64 }
+        heartbeat:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            interval_s: { type: integer, enum: [15] }
+            fail_threshold: { type: integer, enum: [2] }
+        debounce:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            window_min: { type: number, minimum: 0.01, maximum: 1440 }
+        storm:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            global_per_min: { type: integer, minimum: 1, maximum: 100000 }
+            device_per_min: { type: integer, minimum: 1, maximum: 100000 }
+            summary_interval_min: { type: number, minimum: 0.01, maximum: 1440 }
+        remind:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            levels:
+              type: array
+              minItems: 2
+              maxItems: 2
+              items: { type: integer, enum: [1, 2] }
+            interval_min: { type: number, minimum: 0.01, maximum: 1440 }
+        recover_notice:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            enabled: { type: boolean }
+            levels:
+              type: array
+              minItems: 3
+              maxItems: 3
+              items: { type: integer, enum: [1, 2, 3] }
+            channels:
+              type: array
+              minItems: 1
+              maxItems: 1
+              items: { type: string, enum: [wecom] }
+        freshness:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            data_stall_alarm_s: { type: integer, minimum: 60, maximum: 3600 }
+        backfill:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            batch_points: { type: integer, enum: [100] }
+            batch_gap_s: { type: number, minimum: 2, maximum: 60 }
+            init_data_days: { type: integer, minimum: 0, maximum: 7 }
+            init_alarm_days: { type: integer, minimum: 1, maximum: 30 }
+        reconcile:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            daily_at: { type: string, pattern: '^(?:[01]\d|2[0-3]):[0-5]\d$' }
+        voice:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            provider: { type: string, enum: [none] }
+            fallback: { type: string, enum: [sms] }
+        webhook:
+          type: object
+          additionalProperties: false
+          minProperties: 1
+          properties:
+            allowed_cidrs:
+              type: array
+              minItems: 1
+              maxItems: 64
+              uniqueItems: true
+              items: { type: string, maxLength: 64 }
+            allowed_ports:
+              type: array
+              minItems: 1
+              maxItems: 64
+              uniqueItems: true
+              items: { type: integer, minimum: 1, maximum: 65535 }
 
     AuditLog:
       type: object
+      additionalProperties: false
+      required: [id, created_at, username, action, object_type, object_id, before, after, client_ip]
       properties:
-        id: { type: integer }
+        id: { type: integer, format: int64, minimum: 1 }
         created_at: { type: string, format: date-time }
-        username: { type: string }
-        action: { type: string }
-        object_type: { type: string, nullable: true }
-        object_id: { type: string, nullable: true }
-        before: { type: object, nullable: true }
-        after: { type: object, nullable: true }
-        client_ip: { type: string, nullable: true }
+        username: { type: string, minLength: 1, maxLength: 256 }
+        action: { type: string, minLength: 1, maxLength: 64 }
+        object_type: { type: string, minLength: 1, maxLength: 128, nullable: true }
+        object_id: { type: string, minLength: 1, maxLength: 512, nullable: true }
+        before: { type: object, additionalProperties: true, nullable: true }
+        after: { type: object, additionalProperties: true, nullable: true }
+        client_ip: { type: string, maxLength: 256, nullable: true }
 
     # -------- EMS 推送报文（V2.23，含键名容错说明） --------
     EmsDataPush:

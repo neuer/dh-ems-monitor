@@ -1,0 +1,616 @@
+<script setup>
+import {
+  computed,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from "vue";
+
+import UiButton from "../components/base/UiButton.vue";
+import { useAuthStore } from "../stores/auth.js";
+import { useSystemStore } from "../stores/system.js";
+
+
+defineOptions({ name: "SystemSettingsView" });
+
+const store = useSystemStore();
+const auth = useAuthStore();
+const feedback = ref("");
+const isAdmin = computed(() => auth.user?.role === "admin");
+const draft = reactive({
+  ems: {
+    base_url: "",
+    username: "",
+    password: "",
+    version: "",
+    recv_host: "",
+    recv_port: 8800,
+    allowed_sources: "",
+    trusted_proxies: "",
+  },
+  debounce_window_min: 5,
+  storm_global: 50,
+  storm_device: 10,
+  storm_summary: 5,
+  remind_interval: 30,
+  recover_enabled: true,
+  freshness_seconds: 60,
+  backfill_gap: 2,
+  init_data_days: 7,
+  init_alarm_days: 30,
+  reconcile_at: "02:30",
+  webhook_cidrs: "",
+  webhook_ports: "",
+});
+
+watch(
+  () => store.settings,
+  (settings) => {
+    if (!settings) return;
+    Object.assign(draft.ems, {
+      base_url: settings.ems.base_url,
+      username: settings.ems.username,
+      password: "",
+      version: settings.ems.version,
+      recv_host: settings.ems.recv_host,
+      recv_port: settings.ems.recv_port,
+      allowed_sources: settings.ems.allowed_sources.join("\n"),
+      trusted_proxies: settings.ems.trusted_proxies.join("\n"),
+    });
+    draft.debounce_window_min = settings.debounce.window_min;
+    draft.storm_global = settings.storm.global_per_min;
+    draft.storm_device = settings.storm.device_per_min;
+    draft.storm_summary = settings.storm.summary_interval_min;
+    draft.remind_interval = settings.remind.interval_min;
+    draft.recover_enabled = settings.recover_notice.enabled;
+    draft.freshness_seconds = settings.freshness.data_stall_alarm_s;
+    draft.backfill_gap = settings.backfill.batch_gap_s;
+    draft.init_data_days = settings.backfill.init_data_days;
+    draft.init_alarm_days = settings.backfill.init_alarm_days;
+    draft.reconcile_at = settings.reconcile.daily_at;
+    draft.webhook_cidrs = settings.webhook.allowed_cidrs.join("\n");
+    draft.webhook_ports = settings.webhook.allowed_ports.join(", ");
+  },
+  { immediate: true, deep: true },
+);
+
+onMounted(() => {
+  if (isAdmin.value && !store.settingsLoaded) void store.loadSettings();
+});
+
+async function save() {
+  feedback.value = "";
+  const ems = {
+    base_url: draft.ems.base_url.trim(),
+    username: draft.ems.username.trim(),
+    version: draft.ems.version.trim(),
+    recv_host: draft.ems.recv_host.trim(),
+    recv_port: Number(draft.ems.recv_port),
+    allowed_sources: lines(draft.ems.allowed_sources),
+    trusted_proxies: lines(draft.ems.trusted_proxies),
+  };
+  if (draft.ems.password) ems.password = draft.ems.password;
+  const patch = {
+    ems,
+    debounce: { window_min: Number(draft.debounce_window_min) },
+    storm: {
+      global_per_min: Number(draft.storm_global),
+      device_per_min: Number(draft.storm_device),
+      summary_interval_min: Number(draft.storm_summary),
+    },
+    remind: { interval_min: Number(draft.remind_interval) },
+    recover_notice: { enabled: draft.recover_enabled },
+    freshness: {
+      data_stall_alarm_s: Number(draft.freshness_seconds),
+    },
+    backfill: {
+      batch_gap_s: Number(draft.backfill_gap),
+      init_data_days: Number(draft.init_data_days),
+      init_alarm_days: Number(draft.init_alarm_days),
+    },
+    reconcile: { daily_at: draft.reconcile_at },
+    webhook: {
+      allowed_cidrs: lines(draft.webhook_cidrs),
+      allowed_ports: draft.webhook_ports
+        .split(/[\s,]+/u)
+        .filter(Boolean)
+        .map(Number),
+    },
+  };
+  try {
+    await store.saveSettings(patch);
+    draft.ems.password = "";
+    feedback.value = "系统设置已保存；EMS 连接项在下次重连时生效";
+  } catch {
+    feedback.value = store.settingsError;
+  }
+}
+
+function lines(value) {
+  return value
+    .split(/[\n,]+/u)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+</script>
+
+<template>
+  <section v-if="!isAdmin" class="settings-access" role="status">
+    <strong>仅管理员可访问系统设置</strong>
+    <span>系统状态页仍向所有已认证值守用户开放。</span>
+  </section>
+
+  <section v-else class="system-settings">
+    <header class="system-settings__hero">
+      <div>
+        <span>SYSTEM PARAMETERS · ENCRYPTED CREDENTIALS</span>
+        <h1>系统设置</h1>
+        <p>EMS 连接与平台参数；一期只读仅表示绝不向 EMS 写规则或控制量。</p>
+      </div>
+      <div>
+        <strong>凭据密文落库</strong>
+        <small>密钥字段仅写不读</small>
+      </div>
+    </header>
+
+    <div v-if="store.settingsError" class="settings-feedback" role="alert">
+      {{ store.settingsError }}
+    </div>
+
+    <template v-if="store.settings">
+      <section class="settings-card settings-card--ems">
+        <header>
+          <div>
+            <span>EMS CONNECTION</span>
+            <h2>EMS 连接配置</h2>
+          </div>
+          <b>
+            {{ store.settings.ems.password_configured ? "口令已配置" : "口令未配置" }}
+          </b>
+        </header>
+        <div class="settings-form settings-form--three">
+          <label class="settings-field settings-field--wide">
+            <span>北向地址 base_url</span>
+            <input v-model="draft.ems.base_url" name="ems-base-url">
+          </label>
+          <label class="settings-field">
+            <span>账号 username</span>
+            <input v-model="draft.ems.username" name="ems-username" autocomplete="off">
+          </label>
+          <label class="settings-field">
+            <span>
+              口令 password
+              <i>{{ store.settings.ems.password_configured ? "已配置" : "未配置" }}</i>
+            </span>
+            <input
+              v-model="draft.ems.password"
+              name="ems-password"
+              type="password"
+              autocomplete="new-password"
+              placeholder="留空则保留现有口令"
+            >
+          </label>
+          <label class="settings-field">
+            <span>协议版本 version</span>
+            <input v-model="draft.ems.version" name="ems-version">
+          </label>
+          <label class="settings-field">
+            <span>接收主机 recv_host</span>
+            <input v-model="draft.ems.recv_host" name="ems-recv-host">
+          </label>
+          <label class="settings-field">
+            <span>接收端口 recv_port</span>
+            <input
+              v-model.number="draft.ems.recv_port"
+              name="ems-recv-port"
+              type="number"
+              min="1"
+              max="65535"
+            >
+          </label>
+          <label class="settings-field">
+            <span>推送来源白名单 allowed_sources</span>
+            <textarea
+              v-model="draft.ems.allowed_sources"
+              name="ems-allowed-sources"
+              rows="4"
+              placeholder="每行一个 IP 或 CIDR"
+            />
+          </label>
+          <label class="settings-field">
+            <span>可信代理 trusted_proxies</span>
+            <textarea
+              v-model="draft.ems.trusted_proxies"
+              name="ems-trusted-proxies"
+              rows="4"
+              placeholder="默认留空"
+            />
+          </label>
+        </div>
+        <p class="settings-note">
+          保存 EMS 项不会调用任何 EMS 写接口；collector 在下一次安全重连时读取新配置。
+        </p>
+      </section>
+
+      <div class="settings-grid">
+        <section class="settings-card">
+          <header>
+            <div>
+              <span>ALARM NOISE</span>
+              <h2>降噪与提醒</h2>
+            </div>
+          </header>
+          <div class="settings-form settings-form--two">
+            <label class="settings-field">
+              <span>防抖窗口 · min</span>
+              <input v-model.number="draft.debounce_window_min" type="number" min="0.01">
+            </label>
+            <label class="settings-field">
+              <span>重复提醒 · min</span>
+              <input v-model.number="draft.remind_interval" type="number" min="0.01">
+            </label>
+            <label class="settings-field">
+              <span>全局风暴阈值 · /min</span>
+              <input v-model.number="draft.storm_global" type="number" min="1">
+            </label>
+            <label class="settings-field">
+              <span>单设备风暴阈值 · /min</span>
+              <input v-model.number="draft.storm_device" type="number" min="1">
+            </label>
+            <label class="settings-field">
+              <span>风暴汇总间隔 · min</span>
+              <input v-model.number="draft.storm_summary" type="number" min="0.01">
+            </label>
+            <label class="settings-toggle">
+              <input v-model="draft.recover_enabled" type="checkbox">
+              <span>
+                <strong>恢复通知</strong>
+                <small>固定 1–3 级 · 企业微信</small>
+              </span>
+            </label>
+          </div>
+        </section>
+
+        <section class="settings-card">
+          <header>
+            <div>
+              <span>COLLECTION SAFETY</span>
+              <h2>采集与补数</h2>
+            </div>
+          </header>
+          <div class="settings-lock">
+            <strong>心跳协议锁定</strong>
+            <span>15 秒 · 连续 2 次失败</span>
+          </div>
+          <div class="settings-form settings-form--two">
+            <label class="settings-field">
+              <span>数据断流告警 · s</span>
+              <input v-model.number="draft.freshness_seconds" type="number" min="60">
+            </label>
+            <label class="settings-field">
+              <span>补数批间隔 · s</span>
+              <input v-model.number="draft.backfill_gap" type="number" min="2">
+            </label>
+            <label class="settings-field">
+              <span>初始化数据 · days</span>
+              <input v-model.number="draft.init_data_days" type="number" min="0" max="7">
+            </label>
+            <label class="settings-field">
+              <span>初始化告警 · days</span>
+              <input v-model.number="draft.init_alarm_days" type="number" min="1" max="30">
+            </label>
+            <label class="settings-field">
+              <span>每日对账时间</span>
+              <input v-model="draft.reconcile_at" type="time">
+            </label>
+          </div>
+          <p class="settings-note">
+            每批固定 ≤100 测点、≤1 天，严格串行且间隔 ≥2 秒。
+          </p>
+        </section>
+
+        <section class="settings-card settings-card--wide">
+          <header>
+            <div>
+              <span>NETWORK ALLOWLIST</span>
+              <h2>Webhook 网络策略</h2>
+            </div>
+            <b>端点仍在 Webhook 配置页管理</b>
+          </header>
+          <div class="settings-form settings-form--two">
+            <label class="settings-field">
+              <span>允许网段 allowed_cidrs</span>
+              <textarea
+                v-model="draft.webhook_cidrs"
+                rows="4"
+                placeholder="每行一个 CIDR"
+              />
+            </label>
+            <label class="settings-field">
+              <span>允许端口 allowed_ports</span>
+              <textarea
+                v-model="draft.webhook_ports"
+                rows="4"
+                placeholder="80, 443"
+              />
+            </label>
+          </div>
+          <div class="settings-lock settings-lock--inline">
+            <strong>语音降级锁定</strong>
+            <span>provider=none · fallback=sms</span>
+          </div>
+        </section>
+      </div>
+
+      <footer class="settings-actions">
+        <span v-if="feedback" role="status">{{ feedback }}</span>
+        <UiButton
+          data-action="save-settings"
+          variant="primary"
+          :disabled="store.settingsLoading"
+          @click="save"
+        >
+          {{ store.settingsLoading ? "保存中…" : "保存系统设置" }}
+        </UiButton>
+      </footer>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.system-settings {
+  min-width: 920px;
+  padding: 24px 26px 110px;
+  color: #16202e;
+}
+
+.system-settings__hero {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: 20px;
+  padding: 20px 22px;
+  border: 1px solid #dfe5ec;
+  border-radius: 16px;
+  background: linear-gradient(115deg, #fff, #f4faf9);
+}
+
+.system-settings__hero > div:first-child > span,
+.settings-card header span {
+  color: #0f9d8f;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 1.2px;
+}
+
+.system-settings__hero h1 {
+  margin: 4px 0 5px;
+  font-size: 24px;
+}
+
+.system-settings__hero p {
+  margin: 0;
+  color: #64708a;
+  font-size: 13px;
+}
+
+.system-settings__hero > div:last-child {
+  display: grid;
+  gap: 3px;
+  text-align: right;
+}
+
+.system-settings__hero small {
+  color: #9aa4b2;
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.settings-access {
+  display: grid;
+  place-content: center;
+  height: 100%;
+  gap: 8px;
+  color: #64708a;
+  text-align: center;
+}
+
+.settings-access strong {
+  color: #16202e;
+  font-size: 18px;
+}
+
+.settings-feedback {
+  margin-bottom: 14px;
+  padding: 10px 13px;
+  border: 1px solid #f1c6c4;
+  border-radius: 9px;
+  background: #fff5f4;
+  color: #b6312e;
+  font-size: 13px;
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 20px;
+  margin-top: 20px;
+}
+
+.settings-card {
+  padding: 20px 22px;
+  border: 1px solid #e4e8ee;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(20, 32, 50, 0.04);
+}
+
+.settings-card--wide {
+  grid-column: 1 / -1;
+}
+
+.settings-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.settings-card h2 {
+  margin: 3px 0 0;
+  font-size: 16px;
+}
+
+.settings-card header > b {
+  padding: 4px 9px;
+  border-radius: 20px;
+  background: rgba(15, 157, 143, 0.1);
+  color: #0c837a;
+  font-size: 11px;
+}
+
+.settings-form {
+  display: grid;
+  gap: 14px;
+}
+
+.settings-form--three {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.settings-form--two {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.settings-field {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+}
+
+.settings-field--wide {
+  grid-column: span 2;
+}
+
+.settings-field > span {
+  display: flex;
+  justify-content: space-between;
+  color: #64708a;
+  font-size: 12px;
+}
+
+.settings-field i {
+  color: #0f9d8f;
+  font-size: 10px;
+  font-style: normal;
+}
+
+.settings-field input,
+.settings-field textarea {
+  width: 100%;
+  min-height: 42px;
+  border: 1px solid #cdd6df;
+  border-radius: 9px;
+  outline: none;
+  background: #fff;
+  padding: 9px 11px;
+  color: #16202e;
+  font: inherit;
+  font-size: 13px;
+}
+
+.settings-field textarea {
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.settings-field input:focus,
+.settings-field textarea:focus {
+  border-color: #0f9d8f;
+  box-shadow: 0 0 0 3px rgba(15, 157, 143, 0.12);
+}
+
+.settings-toggle {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 11px;
+  border: 1px solid #e4e8ee;
+  border-radius: 9px;
+}
+
+.settings-toggle input {
+  accent-color: #0f9d8f;
+}
+
+.settings-toggle span {
+  display: grid;
+  gap: 2px;
+}
+
+.settings-toggle strong {
+  font-size: 12px;
+}
+
+.settings-toggle small {
+  color: #9aa4b2;
+  font-size: 10px;
+}
+
+.settings-note {
+  margin: 13px 0 0;
+  color: #9aa4b2;
+  font-size: 11px;
+}
+
+.settings-lock {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px solid #d9e8e5;
+  border-radius: 9px;
+  background: #f4faf9;
+  font-size: 12px;
+}
+
+.settings-lock strong {
+  color: #0c837a;
+}
+
+.settings-lock span {
+  color: #64708a;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.settings-lock--inline {
+  margin: 14px 0 0;
+}
+
+.settings-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
+  margin-top: 20px;
+  padding: 12px 16px;
+  border: 1px solid #dfe5ec;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 -6px 18px rgba(20, 32, 50, 0.06);
+  backdrop-filter: blur(10px);
+}
+
+.settings-actions span {
+  color: #0c837a;
+  font-size: 12px;
+}
+</style>

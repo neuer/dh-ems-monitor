@@ -48,6 +48,7 @@ from app.worker.exports import (
     ExportProcessor,
     ExportScheduler,
 )
+from app.worker.system_monitoring import DiskUsageMonitor
 
 
 class ConsumerLifecycle(Protocol):
@@ -194,6 +195,7 @@ async def run_worker(
     consumer_started = False
     try:
         if active_consumer is None:
+            platform_alarm_publisher = PlatformAlarmPublisher(redis=redis)
             notification_adapters = await NotificationAdapterFactory(
                 mode=resolved_settings.notify_mode,
                 redis=redis,
@@ -208,7 +210,7 @@ async def run_worker(
                 database=active_database,
                 adapters=notification_adapters,
                 reporter=PlatformChannelHealthReporter(
-                    PlatformAlarmPublisher(redis=redis)
+                    platform_alarm_publisher
                 ),
             )
             webhook_router = DatabaseWebhookRouter()
@@ -222,7 +224,7 @@ async def run_worker(
                 ),
                 sender=webhook_sender,
                 reporter=PlatformWebhookHealthReporter(
-                    PlatformAlarmPublisher(redis=redis)
+                    platform_alarm_publisher
                 ),
             )
             export_repository = DatabaseExportRepository(
@@ -258,6 +260,10 @@ async def run_worker(
                     ),
                     WebhookDeliveryScheduler(
                         pipeline=webhook_pipeline,
+                    ),
+                    DiskUsageMonitor(
+                        publisher=platform_alarm_publisher,
+                        disk_path=resolved_settings.export_dir,
                     ),
                     ExportScheduler(
                         processor=ExportProcessor(

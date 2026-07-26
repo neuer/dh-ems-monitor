@@ -534,6 +534,10 @@ CREATE TABLE audit_logs (
   client_ip   text
 );
 CREATE INDEX idx_audit_time ON audit_logs(created_at DESC);
+CREATE INDEX idx_audit_username_time
+  ON audit_logs(lower(username), created_at DESC, id DESC);
+CREATE INDEX idx_audit_action_time
+  ON audit_logs(action, created_at DESC, id DESC);
 CREATE INDEX idx_audit_object
   ON audit_logs(object_type, object_id, created_at DESC)
   WHERE object_id IS NOT NULL;
@@ -559,7 +563,7 @@ INSERT INTO notify_matrix(level, voice, sms, wecom, email, group_id) VALUES
   (5, false, false, true,  false, 1);
 
 INSERT INTO app_settings(key, value) VALUES
-  ('ems',            '{"base_url":"http://EMS_IP:PORT","username":"","password_enc":"","version":"20170714124155","recv_host":"","recv_port":8800,"allowed_sources":[],"trusted_proxies":[]}'),
+  ('ems',            '{"base_url":"","username":"","password_enc":"","version":"20170714124155","recv_host":"","recv_port":8800,"allowed_sources":[],"trusted_proxies":[]}'),
   ('heartbeat',      '{"interval_s":15,"fail_threshold":2}'),
   ('debounce',       '{"window_min":5}'),
   ('storm',          '{"global_per_min":50,"device_per_min":10,"summary_interval_min":5}'),

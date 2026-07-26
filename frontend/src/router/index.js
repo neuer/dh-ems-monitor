@@ -16,6 +16,10 @@ const NotificationConfigView = () =>
   import("../views/NotificationConfigView.vue");
 const NotificationLogView = () =>
   import("../views/NotificationLogView.vue");
+const SystemStatusView = () => import("../views/SystemStatusView.vue");
+const SystemSettingsView = () =>
+  import("../views/SystemSettingsView.vue");
+const AuditLogView = () => import("../views/AuditLogView.vue");
 
 const routes = [
   {
@@ -77,8 +81,30 @@ const routes = [
   {
     path: "/system",
     name: "system",
-    component: FoundationView,
+    component: SystemStatusView,
     meta: { title: "系统与连接", titleEn: "SYSTEM", section: "configuration" },
+  },
+  {
+    path: "/settings",
+    name: "settings",
+    component: SystemSettingsView,
+    meta: {
+      title: "系统设置",
+      titleEn: "SYSTEM SETTINGS",
+      section: "configuration",
+      adminOnly: true,
+    },
+  },
+  {
+    path: "/audit",
+    name: "audit",
+    component: AuditLogView,
+    meta: {
+      title: "审计日志",
+      titleEn: "AUDIT TRAIL",
+      section: "configuration",
+      adminOnly: true,
+    },
   },
   {
     path: "/silences",

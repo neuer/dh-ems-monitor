@@ -200,6 +200,8 @@ test("mobile more preserves desktop-only handoff entries and their toast feedbac
     "通知配置",
     "通知记录",
     "系统与连接",
+    "系统设置",
+    "审计日志",
   ]) {
     assert.match(navigation, new RegExp(label));
   }
@@ -220,6 +222,8 @@ test("read-only phase-one navigation contains no EMS write surface", () => {
     "/trends",
     "/history",
     "/system",
+    "/settings",
+    "/audit",
     "/bigscreen",
   ]) {
     assert.match(router, new RegExp(`path:\\s*["']${path.replace("/", "\\/")}["']`));

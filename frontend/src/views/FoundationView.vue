@@ -138,7 +138,11 @@ onBeforeUnmount(() => window.clearTimeout(desktopToastTimer));
       <h2>更多功能 · 建议桌面端</h2>
       <div class="more-view__list">
         <button
-          v-for="item in moreNavigation.filter((entry) => entry.desktop)"
+          v-for="item in moreNavigation.filter(
+            (entry) =>
+              entry.desktop
+              && (!entry.adminOnly || authStore.user?.role === 'admin'),
+          )"
           :key="item.name"
           type="button"
           class="more-view__item more-view__item--desktop"

@@ -106,6 +106,12 @@ from app.services.exports import (
     InvalidExportRequestError,
     RedisExportNotifier,
 )
+from app.services.system_console import (
+    DatabaseSystemConsoleRepository,
+    InvalidSystemRequestError,
+    SystemConsoleService,
+    SystemDataError,
+)
 from app.services.webhook_security import WebhookTargetValidator
 from app.services.webhooks import (
     DatabaseWebhookEndpointService,
@@ -252,6 +258,18 @@ class ExportServiceProtocol(Protocol):
         job_id: int,
         username: str,
     ) -> Any: ...
+
+
+class SystemServiceProtocol(Protocol):
+    async def health(self) -> dict[str, Any]: ...
+
+    async def jobs(self, *, kind: str) -> dict[str, Any]: ...
+
+    async def settings(self) -> dict[str, Any]: ...
+
+    async def update_settings(self, **kwargs: Any) -> dict[str, Any]: ...
+
+    async def audit(self, **kwargs: Any) -> dict[str, Any]: ...
 
 
 class SilenceServiceProtocol(Protocol):
@@ -466,6 +484,150 @@ class ExportJobRequest(BaseModel):
 
     kind: Literal["point_data", "alarm_list"]
     params: dict[str, Any]
+
+
+class EmsSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str | None = Field(default=None, min_length=1, max_length=2_048)
+    username: str | None = Field(default=None, min_length=1, max_length=128)
+    password: SecretStr | None = Field(
+        default=None,
+        min_length=1,
+        max_length=1_024,
+    )
+    version: str | None = Field(default=None, min_length=1, max_length=128)
+    recv_host: str | None = Field(default=None, min_length=1, max_length=253)
+    recv_port: int | None = Field(default=None, ge=1, le=65_535)
+    allowed_sources: list[str] | None = Field(
+        default=None,
+        max_length=64,
+    )
+    trusted_proxies: list[str] | None = Field(
+        default=None,
+        max_length=64,
+    )
+
+
+class HeartbeatSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    interval_s: int | None = Field(default=None, ge=1, le=3_600)
+    fail_threshold: int | None = Field(default=None, ge=1, le=100)
+
+
+class DebounceSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    window_min: float | None = Field(default=None, gt=0, le=1_440)
+
+
+class StormSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    global_per_min: int | None = Field(
+        default=None,
+        ge=1,
+        le=100_000,
+    )
+    device_per_min: int | None = Field(
+        default=None,
+        ge=1,
+        le=100_000,
+    )
+    summary_interval_min: float | None = Field(
+        default=None,
+        gt=0,
+        le=1_440,
+    )
+
+
+class RemindSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    levels: list[int] | None = Field(default=None, min_length=1, max_length=2)
+    interval_min: float | None = Field(default=None, gt=0, le=1_440)
+
+
+class RecoverNoticeSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = None
+    levels: list[int] | None = Field(default=None, min_length=1, max_length=3)
+    channels: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=1,
+    )
+
+
+class FreshnessSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    data_stall_alarm_s: int | None = Field(default=None, ge=60, le=3_600)
+
+
+class BackfillSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    batch_points: int | None = Field(default=None, ge=1, le=100)
+    batch_gap_s: float | None = Field(default=None, ge=2, le=60)
+    init_data_days: int | None = Field(default=None, ge=0, le=7)
+    init_alarm_days: int | None = Field(default=None, ge=1, le=30)
+
+
+class ReconcileSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    daily_at: str | None = Field(
+        default=None,
+        pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$",
+    )
+
+
+class VoiceSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str | None = Field(default=None, min_length=1, max_length=32)
+    fallback: str | None = Field(default=None, min_length=1, max_length=32)
+
+
+class WebhookSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    allowed_cidrs: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+    )
+    allowed_ports: list[int] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+    )
+
+
+class SystemSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ems: EmsSettingsPatch | None = None
+    heartbeat: HeartbeatSettingsPatch | None = None
+    debounce: DebounceSettingsPatch | None = None
+    storm: StormSettingsPatch | None = None
+    remind: RemindSettingsPatch | None = None
+    recover_notice: RecoverNoticeSettingsPatch | None = None
+    freshness: FreshnessSettingsPatch | None = None
+    backfill: BackfillSettingsPatch | None = None
+    reconcile: ReconcileSettingsPatch | None = None
+    voice: VoiceSettingsPatch | None = None
+    webhook: WebhookSettingsPatch | None = None
+
+    @model_validator(mode="after")
+    def require_patch(self) -> SystemSettingsPatch:
+        selected = self.model_dump(exclude_unset=True)
+        if not selected or any(not value for value in selected.values()):
+            raise ValueError("settings patch must not be empty")
+        return self
 
 
 class SilenceRuleRequest(BaseModel):
@@ -747,6 +909,7 @@ def create_app(
     alarm_service: AlarmServiceProtocol | None = None,
     alarm_stats_service: AlarmStatsServiceProtocol | None = None,
     export_service: ExportServiceProtocol | None = None,
+    system_service: SystemServiceProtocol | None = None,
     silence_service: SilenceServiceProtocol | None = None,
     webhook_service: WebhookServiceProtocol | None = None,
     notification_service: NotificationServiceProtocol | None = None,
@@ -767,6 +930,7 @@ def create_app(
     resolved_alarm_service = alarm_service
     resolved_alarm_stats_service = alarm_stats_service
     resolved_export_service = export_service
+    resolved_system_service = system_service
     resolved_silence_service = silence_service
     resolved_webhook_service = webhook_service
     resolved_notification_service = notification_service
@@ -783,6 +947,7 @@ def create_app(
         or resolved_overview_service is None
         or resolved_alarm_service is None
         or resolved_export_service is None
+        or resolved_system_service is None
         or resolved_silence_service is None
         or resolved_websocket_gateway is None
     ):
@@ -853,6 +1018,15 @@ def create_app(
             notifier=RedisExportNotifier(active_redis),
             export_dir=resolved_settings.export_dir,
         )
+    if resolved_system_service is None:
+        resolved_system_service = SystemConsoleService(
+            repository=DatabaseSystemConsoleRepository(
+                resolved_database
+            ),
+            redis=active_redis,
+            secret_key=resolved_settings.secret_key,
+            disk_path=resolved_settings.export_dir,
+        )
     if resolved_silence_service is None:
         resolved_silence_service = SilenceRuleService(
             repository=DatabaseSilenceRepository(resolved_database),
@@ -910,6 +1084,7 @@ def create_app(
     app.state.alarm_service = resolved_alarm_service
     app.state.alarm_stats_service = resolved_alarm_stats_service
     app.state.export_service = resolved_export_service
+    app.state.system_service = resolved_system_service
     app.state.silence_service = resolved_silence_service
     app.state.webhook_service = resolved_webhook_service
     app.state.webhook_sender = None
@@ -1634,6 +1809,79 @@ def create_app(
             ) from exc
         return asdict(result)
 
+    @app.get("/api/v1/system/health")
+    async def system_health(
+        _principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> dict[str, Any]:
+        return await _system_response(
+            app.state.system_service.health(),
+            unavailable="system health unavailable",
+        )
+
+    @app.get("/api/v1/system/jobs")
+    async def system_jobs(
+        kind: Literal["sync", "backfill", "all"] = Query(
+            default="all"
+        ),
+        _principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> dict[str, Any]:
+        return await _system_response(
+            app.state.system_service.jobs(kind=kind),
+            unavailable="system jobs unavailable",
+        )
+
+    @app.get("/api/v1/settings")
+    async def system_settings(
+        _principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await _system_response(
+            app.state.system_service.settings(),
+            unavailable="system settings unavailable",
+        )
+
+    @app.put("/api/v1/settings")
+    async def update_system_settings(
+        payload: SystemSettingsPatch,
+        request: Request,
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await _system_response(
+            app.state.system_service.update_settings(
+                patch=payload.model_dump(exclude_unset=True),
+                username=principal.username,
+                client_ip=_client_ip(request),
+            ),
+            invalid="invalid system settings",
+            unavailable="system settings unavailable",
+        )
+
+    @app.get("/api/v1/audit")
+    async def audit_logs(
+        username: str | None = Query(default=None, max_length=256),
+        action: str | None = Query(default=None, max_length=64),
+        begin: datetime | None = Query(default=None),
+        end: datetime | None = Query(default=None),
+        page: int = Query(default=1, ge=1, le=1_000_000),
+        page_size: int = Query(default=20, ge=1, le=100),
+        _principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await _system_response(
+            app.state.system_service.audit(
+                username=username,
+                action=action,
+                begin=begin,
+                end=end,
+                page=page,
+                page_size=page_size,
+            ),
+            invalid="invalid audit query",
+            unavailable="audit query unavailable",
+        )
+
     @app.post(
         "/api/v1/system/backfill",
         status_code=status.HTTP_202_ACCEPTED,
@@ -1810,6 +2058,31 @@ async def _export_response(operation: Awaitable[Any]) -> Any:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="export service unavailable",
+        ) from None
+
+
+async def _system_response(
+    operation: Awaitable[Any],
+    *,
+    unavailable: str,
+    invalid: str = "invalid system request",
+) -> Any:
+    try:
+        return await operation
+    except InvalidSystemRequestError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=invalid,
+        ) from None
+    except SystemDataError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=unavailable,
+        ) from None
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=unavailable,
         ) from None
 
 

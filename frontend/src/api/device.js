@@ -1,0 +1,572 @@
+import { fetchDevices, normalizeDevicePage } from "./assets.js";
+import { apiClient } from "./client.js";
+
+const MAX_CATALOG_PAGES = 50;
+const MAX_POINTS_PER_DEVICE = 10_000;
+const MAX_RULES_PER_POINT = 100;
+const MAX_SERIES_POINTS = 10_000;
+const SERIES_GRANULARITIES = new Set(["raw", "5m", "1h"]);
+const SERIES_SOURCES = new Set(["realtime", "backfill", "init"]);
+const SPOT_TYPES = {
+  1: { name: "模拟量 AI", background: "#eaf1ff", color: "#3b6fd6" },
+  2: { name: "状态量 DI", background: "#f2f0fb", color: "#6b5bd0" },
+  3: { name: "控制量 AO", background: "#e9f7f3", color: "#0f9d8f" },
+};
+
+export async function fetchDeviceCatalog() {
+  const catalog = [];
+  const ids = new Set();
+  let expectedTotal = null;
+  for (let page = 1; page <= MAX_CATALOG_PAGES; page += 1) {
+    const payload = await fetchDevices({
+      page,
+      pageSize: 200,
+      spaceId: null,
+      q: "",
+      deviceType: "",
+      commStatus: null,
+    });
+    if (expectedTotal === null) expectedTotal = payload.total;
+    if (payload.total !== expectedTotal) {
+      throw new TypeError("device catalog changed during pagination");
+    }
+    for (const device of payload.items) {
+      if (ids.has(device.resource_id)) {
+        throw new TypeError("duplicate device catalog resource_id");
+      }
+      ids.add(device.resource_id);
+      catalog.push(device);
+    }
+    if (catalog.length === expectedTotal) return catalog;
+    if (
+      payload.items.length === 0 ||
+      catalog.length > expectedTotal
+    ) {
+      throw new TypeError("invalid device catalog pagination");
+    }
+  }
+  throw new TypeError("device catalog exceeds safe bounds");
+}
+
+export async function fetchDeviceSnapshot(deviceId) {
+  const encoded = encodeResourceId(deviceId);
+  const [deviceResponse, pointsResponse] = await Promise.all([
+    apiClient.get(`/devices/${encoded}`),
+    apiClient.get(`/devices/${encoded}/points`),
+  ]);
+  return {
+    device: normalizeDeviceDetail(deviceResponse.data),
+    points: normalizeDevicePoints(pointsResponse.data, deviceId),
+  };
+}
+
+export async function fetchPointSeries({
+  pointId,
+  start,
+  end,
+  granularity = "auto",
+}) {
+  const encoded = encodeResourceId(pointId);
+  const response = await apiClient.get(`/points/${encoded}/values`, {
+    params: {
+      start: requireIsoDate(start, "series start"),
+      end: requireIsoDate(end, "series end"),
+      granularity,
+    },
+  });
+  return normalizePointSeries(response.data, pointId);
+}
+
+export function normalizeDeviceDetail(payload) {
+  requireObject(payload, "device");
+  const status = payload.comm_status;
+  if (status !== 0 && status !== 1) {
+    throw new TypeError("invalid device comm_status");
+  }
+  const pointCount = requireCount(payload.point_count, "device point_count");
+  const activeAlarms = requireCount(
+    payload.active_alarms,
+    "device active_alarms",
+  );
+  return normalizeDevicePage({
+    total: 1,
+    page: 1,
+    page_size: 1,
+    summary: {
+      devices: 1,
+      online: status === 1 ? 1 : 0,
+      offline: status === 0 ? 1 : 0,
+      point_count: pointCount,
+      active_alarms: activeAlarms,
+    },
+    items: [payload],
+  }).items[0];
+}
+
+export function normalizeDevicePoints(payload, deviceId) {
+  const normalizedDeviceId = requireText(deviceId, "device resource_id");
+  if (
+    !Array.isArray(payload) ||
+    payload.length > MAX_POINTS_PER_DEVICE
+  ) {
+    throw new TypeError("invalid device points bounds");
+  }
+  const ids = new Set();
+  return payload.map((point) => {
+    requireObject(point, "point");
+    const resourceId = requireText(
+      point.resource_id,
+      "point resource_id",
+    );
+    if (ids.has(resourceId)) {
+      throw new TypeError("duplicate point resource_id");
+    }
+    ids.add(resourceId);
+    if (point.parent_id !== normalizedDeviceId) {
+      throw new TypeError("invalid point parent_id");
+    }
+    const spotType = point.spot_type;
+    if (
+      spotType !== null &&
+      (!Number.isInteger(spotType) || !SPOT_TYPES[spotType])
+    ) {
+      throw new TypeError("invalid point spot_type");
+    }
+    if (typeof point.access !== "string") {
+      throw new TypeError("invalid point access");
+    }
+    const rules = normalizeRules(point.event_rules);
+    const realtime = normalizeRealtime(point.realtime);
+    const definition = SPOT_TYPES[spotType] || {
+      name: "未知类型",
+      background: "#f2f4f7",
+      color: "#64708a",
+    };
+    return {
+      resource_id: resourceId,
+      name: requireText(point.name, "point name"),
+      spot_type: spotType,
+      spotTypeName: definition.name,
+      spotTypeStyle: {
+        "--point-type-bg": definition.background,
+        "--point-type-color": definition.color,
+      },
+      unit: optionalString(point.unit, "point unit"),
+      mapper: optionalString(point.mapper, "point mapper"),
+      mapperValues: parseMapper(point.mapper),
+      access: point.access,
+      event_rules: rules,
+      filter: optionalString(point.filter, "point filter"),
+      parent_id: normalizedDeviceId,
+      realtime,
+      readOnly: true,
+    };
+  });
+}
+
+export function normalizePointSeries(payload, expectedPointId) {
+  requireObject(payload, "point series");
+  const pointId = requireText(payload.point_id, "series point_id");
+  if (
+    expectedPointId !== undefined &&
+    pointId !== requireText(expectedPointId, "expected point_id")
+  ) {
+    throw new TypeError("point series resource mismatch");
+  }
+  if (!SERIES_GRANULARITIES.has(payload.granularity)) {
+    throw new TypeError("invalid point series granularity");
+  }
+  if (
+    !Array.isArray(payload.points) ||
+    payload.points.length > MAX_SERIES_POINTS
+  ) {
+    throw new TypeError("invalid point series bounds");
+  }
+  let previousTime = -1;
+  const normalizedPoints = payload.points.map((sample) => {
+    requireObject(sample, "series sample");
+    const timestamp = parseDate(sample.t, "series sample time");
+    if (timestamp <= previousTime) {
+      throw new TypeError("invalid point series order");
+    }
+    previousTime = timestamp;
+    const value = requireFiniteNumber(sample.v, "series value");
+    const minimum = optionalFiniteNumber(sample.min, "series minimum");
+    const maximum = optionalFiniteNumber(sample.max, "series maximum");
+    const last = optionalFiniteNumber(sample.last, "series last");
+    if (
+      (minimum !== null && maximum !== null && minimum > maximum) ||
+      (minimum !== null && value < minimum) ||
+      (maximum !== null && value > maximum) ||
+      (minimum !== null && last !== null && last < minimum) ||
+      (maximum !== null && last !== null && last > maximum)
+    ) {
+      throw new TypeError("invalid point series aggregate");
+    }
+    if (
+      sample.src !== null &&
+      !SERIES_SOURCES.has(sample.src)
+    ) {
+      throw new TypeError("invalid point series source");
+    }
+    return {
+      t: new Date(timestamp).toISOString(),
+      timestamp,
+      v: value,
+      min: minimum,
+      max: maximum,
+      last,
+      src: sample.src,
+    };
+  });
+  return {
+    point_id: pointId,
+    unit: optionalString(payload.unit, "series unit"),
+    granularity: payload.granularity,
+    points: normalizedPoints,
+  };
+}
+
+export function formatPointValue(point) {
+  if (!point?.realtime) {
+    return { display: "—", unit: point?.unit || "", tone: "muted" };
+  }
+  if (point.spot_type === 2) {
+    const display =
+      point.mapperValues?.[point.realtime.value] ??
+      point.realtime.value;
+    return {
+      display,
+      unit: "",
+      tone: pointMatchesRule(point, point.realtime.value)
+        ? "danger"
+        : "success",
+    };
+  }
+  const numeric = Number(point.realtime.value);
+  return {
+    display: formatNumericValue(numeric, point.unit),
+    unit: point.unit || "",
+    tone: pointMatchesRule(point, numeric) ? "warning" : "default",
+  };
+}
+
+export function mergeDeviceValues(points, event) {
+  const normalized = normalizeDeviceValueEvent(event);
+  const updates = new Map(
+    normalized.points.map((point) => [point.id, point]),
+  );
+  return {
+    status: normalized.status,
+    points: points.map((point) => {
+      const update = updates.get(point.resource_id);
+      if (!update) return point;
+      const currentTime = point.realtime
+        ? Date.parse(point.realtime.save_time) / 1_000
+        : -1;
+      if (update.t < currentTime) return point;
+      return {
+        ...point,
+        realtime: {
+          value: update.v,
+          save_time: unixSecondsToIso(update.t),
+        },
+      };
+    }),
+  };
+}
+
+export function createDeviceSocket({
+  token,
+  deviceId,
+  onReady,
+  onEvent,
+  onClose = () => {},
+  WebSocketImpl = window.WebSocket,
+  location = window.location,
+}) {
+  if (typeof token !== "string" || token.length === 0) {
+    throw new TypeError("missing WebSocket token");
+  }
+  const normalizedDeviceId = requireText(
+    deviceId,
+    "device WebSocket resource_id",
+  );
+  if (normalizedDeviceId.length > 256) {
+    throw new TypeError("invalid device WebSocket resource_id");
+  }
+  const channel = `device:${normalizedDeviceId}`;
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const socket = new WebSocketImpl(
+    `${protocol}//${location.host}/api/v1/ws`,
+  );
+  socket.onopen = () => {
+    socket.send(JSON.stringify({ token }));
+    socket.send(JSON.stringify({ sub: [channel] }));
+  };
+  socket.onmessage = ({ data }) => {
+    let message;
+    try {
+      message = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (
+      message?.type === "ready" &&
+      Array.isArray(message.sub) &&
+      message.sub.includes(channel)
+    ) {
+      onReady();
+      return;
+    }
+    if (
+      message?.ch !== channel ||
+      message?.type !== "values"
+    ) {
+      return;
+    }
+    try {
+      onEvent(normalizeDeviceValueEvent(message.data));
+    } catch {
+      // Invalid realtime frames are ignored; the next REST snapshot
+      // remains the source of truth.
+    }
+  };
+  socket.onclose = (event) => onClose(event);
+  return socket;
+}
+
+export function seriesStatistics(series, point) {
+  const values = series.points.map((sample) =>
+    point.spot_type === 2 && sample.last !== null
+      ? sample.last
+      : sample.v,
+  );
+  if (values.length === 0) {
+    return { min: "—", max: "—", average: "—" };
+  }
+  const minimum = Math.min(...values);
+  const maximum = Math.max(...values);
+  const average =
+    values.reduce((sum, value) => sum + value, 0) / values.length;
+  return {
+    min: formatNumericValue(minimum, point.unit),
+    max: formatNumericValue(maximum, point.unit),
+    average: formatNumericValue(average, point.unit),
+  };
+}
+
+function normalizeDeviceValueEvent(event) {
+  requireObject(event, "device realtime event");
+  if (event.status !== 0 && event.status !== 1) {
+    throw new TypeError("invalid device realtime status");
+  }
+  if (
+    !Array.isArray(event.points) ||
+    event.points.length > MAX_POINTS_PER_DEVICE
+  ) {
+    throw new TypeError("invalid device realtime points");
+  }
+  const ids = new Set();
+  return {
+    status: event.status,
+    points: event.points.map((point) => {
+      requireObject(point, "device realtime point");
+      const id = requireText(point.id, "device realtime point id");
+      if (ids.has(id)) {
+        throw new TypeError("duplicate device realtime point");
+      }
+      ids.add(id);
+      if (
+        typeof point.v !== "string" ||
+        point.v.length === 0 ||
+        !Number.isFinite(Number(point.v))
+      ) {
+        throw new TypeError("invalid device realtime value");
+      }
+      if (
+        !Number.isInteger(point.t) ||
+        point.t < 0
+      ) {
+        throw new TypeError("invalid device realtime timestamp");
+      }
+      unixSecondsToIso(point.t);
+      return { id, v: point.v, t: point.t };
+    }),
+  };
+}
+
+function normalizeRealtime(realtime) {
+  if (realtime === null) return null;
+  requireObject(realtime, "point realtime");
+  if (
+    typeof realtime.value !== "string" ||
+    realtime.value.length === 0 ||
+    !Number.isFinite(Number(realtime.value))
+  ) {
+    throw new TypeError("invalid point realtime value");
+  }
+  return {
+    value: realtime.value,
+    save_time: compactIso(
+      new Date(
+        parseDate(realtime.save_time, "point realtime save_time"),
+      ).toISOString(),
+    ),
+  };
+}
+
+function normalizeRules(rules) {
+  if (
+    !Array.isArray(rules) ||
+    rules.length > MAX_RULES_PER_POINT
+  ) {
+    throw new TypeError("invalid point event_rules");
+  }
+  return rules.map((rule) => {
+    requireObject(rule, "point event_rule");
+    const normalized = {};
+    for (const [key, value] of Object.entries(rule)) {
+      if (
+        typeof key !== "string" ||
+        key.length === 0 ||
+        typeof value !== "string"
+      ) {
+        throw new TypeError("invalid point event_rule value");
+      }
+      normalized[key] = value;
+    }
+    return normalized;
+  });
+}
+
+function parseMapper(mapper) {
+  if (mapper === null || mapper === undefined || mapper === "") {
+    return {};
+  }
+  if (typeof mapper !== "string") {
+    throw new TypeError("invalid point mapper");
+  }
+  const values = {};
+  for (const fragment of mapper.split(";")) {
+    if (!fragment) continue;
+    const [key, ...rest] = fragment.split("=");
+    if (!key || rest.length === 0 || key in values) continue;
+    values[key.trim()] = rest.join("=").trim();
+  }
+  return values;
+}
+
+function pointMatchesRule(point, value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return false;
+  return point.event_rules.some((rule) => {
+    if (rule.disabled === "true") return false;
+    const operand = Number(rule.operand);
+    return (
+      Number.isFinite(operand) &&
+      compare(numeric, rule.operator, operand)
+    );
+  });
+}
+
+function compare(value, operator, operand) {
+  if (operator === ">") return value > operand;
+  if (operator === "<") return value < operand;
+  if (operator === "=") return value === operand;
+  if (operator === "<>") return value !== operand;
+  if (operator === "<=") return value <= operand;
+  if (operator === ">=") return value >= operand;
+  return false;
+}
+
+function formatNumericValue(value, unit) {
+  let precision = 1;
+  if (unit === "MPa" || unit === "Hz") precision = 2;
+  if (unit === "%RH" || unit === "kW") precision = 0;
+  return value.toFixed(precision);
+}
+
+function encodeResourceId(value) {
+  const resourceId = requireText(value, "resource_id");
+  if (
+    resourceId.length > 256 ||
+    [...resourceId].some((character) => character.charCodeAt(0) < 32)
+  ) {
+    throw new TypeError("invalid resource_id");
+  }
+  return encodeURIComponent(resourceId);
+}
+
+function requireObject(value, field) {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value)
+  ) {
+    throw new TypeError(`invalid ${field}`);
+  }
+  return value;
+}
+
+function requireText(value, field) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new TypeError(`invalid ${field}`);
+  }
+  return value;
+}
+
+function optionalString(value, field) {
+  if (value === null) return null;
+  if (typeof value !== "string") {
+    throw new TypeError(`invalid ${field}`);
+  }
+  return value;
+}
+
+function requireCount(value, field) {
+  if (!Number.isInteger(value) || value < 0) {
+    throw new TypeError(`invalid ${field}`);
+  }
+  return value;
+}
+
+function requireFiniteNumber(value, field) {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value)
+  ) {
+    throw new TypeError(`invalid ${field}`);
+  }
+  return value;
+}
+
+function optionalFiniteNumber(value, field) {
+  return value === null ? null : requireFiniteNumber(value, field);
+}
+
+function parseDate(value, field) {
+  const timestamp =
+    typeof value === "string" ? Date.parse(value) : Number.NaN;
+  if (!Number.isFinite(timestamp)) {
+    throw new TypeError(`invalid ${field}`);
+  }
+  return timestamp;
+}
+
+function requireIsoDate(value, field) {
+  const timestamp = parseDate(value, field);
+  return new Date(timestamp).toISOString();
+}
+
+function unixSecondsToIso(value) {
+  const date = new Date(value * 1_000);
+  if (!Number.isFinite(date.getTime())) {
+    throw new TypeError("invalid Unix timestamp");
+  }
+  return compactIso(date.toISOString());
+}
+
+function compactIso(value) {
+  return value.replace(".000Z", "Z");
+}

@@ -55,7 +55,7 @@
 - [x] T3-04 前端脚手架：Vite + Vue3 + Pinia + Router + ECharts；完整阅读 `docs/design_handoff_dcim_monitoring/`，从主 HTML 精确迁移 tokens 与基础组件（button/tag/dot/card/table/chip/modal/chart/tree）；建立 desktop / mobile / bigscreen 三种原型 shell，共享字体、色板、圆角、阴影与状态语义；不移植 `support.js`，不出现 EMS 写入口（边界见 `docs/UI_BASELINE.md`）
 - [x] T3-05 概览页（FR-101~105）
 - [x] T3-06 资产监控页（树 + 设备表，FR-201/202/206）
-- [ ] T3-07 设备详情页（测点表实时刷新 + ECharts 曲线：阈值 markLine、DI 阶梯 step:'end'、backfill 段虚线样式，FR-203~205/601/602）
+- [x] T3-07 设备详情页（测点表实时刷新 + ECharts 曲线：阈值 markLine、DI 阶梯 step:'end'、backfill 段虚线样式，FR-203~205/601/602）
 - [ ] T3-08 移动端 shell 与看数页面：视口 `<640px` 启用深色 app bar、活动告警角标和总览 / 告警 / 实时 / 更多四 tab；交付总览、实时、趋势和更多，更多列出历史及 desktop-only 页面标签；点位详情使用全屏 sheet，完整实现 pull-to-refresh（56px）、左边缘 swipe-back（46px 起始 / 92px 关闭）、趋势 touch-cursor、safe-area 与 ≥44px 点击区；AO / DO 只读展示，不提供控制写入
 
 **DoD**：浏览器对 Mock 实时看数：值 10s 级刷新、曲线三档粒度切换正确；desktop 的监控总览、拓扑、实时与趋势在 1440×900 / 1366×768，mobile 的总览、实时、趋势与更多在 393×852 / 430×932 与原型逐页截图对照，无未经确认的结构或视觉改版。

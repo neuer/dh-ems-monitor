@@ -4,6 +4,8 @@ const FoundationView = () => import("../views/FoundationView.vue");
 const BigscreenFoundationView = () => import("../views/BigscreenFoundationView.vue");
 const OverviewView = () => import("../views/OverviewView.vue");
 const AssetView = () => import("../views/AssetView.vue");
+const RealtimeView = () => import("../views/RealtimeView.vue");
+const TrendView = () => import("../views/TrendView.vue");
 
 const routes = [
   {
@@ -27,13 +29,13 @@ const routes = [
   {
     path: "/realtime",
     name: "realtime",
-    component: FoundationView,
+    component: RealtimeView,
     meta: { title: "实时数据 · 测点", titleEn: "REALTIME", section: "resource" },
   },
   {
     path: "/trends",
     name: "trends",
-    component: FoundationView,
+    component: TrendView,
     meta: { title: "历史趋势分析", titleEn: "TREND", section: "analysis" },
   },
   {

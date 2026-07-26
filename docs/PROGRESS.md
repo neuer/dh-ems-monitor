@@ -1,14 +1,22 @@
 # PROGRESS · 无人值守开发断点
 
-最后更新：2026-07-24
+最后更新：2026-07-26
 
 ## 当前状态
 
 - 状态：`READY`
-- 原因：T3-06 资产监控页已完成并通过独立终审，下一项按顺序执行 T3-07
-- 最近完成：T3-06 资产监控页（本提交）
-- 当前任务：T3-07（下一项，尚未开始）
+- 原因：T3-07 设备详情、实时曲线与历史趋势已完成，下一项按顺序执行 T3-08
+- 最近完成：T3-07 设备详情页（本提交）
+- 当前任务：T3-08（下一项，尚未开始）
 - `IN_PROGRESS`：无
+- T3-07 开始时间：2026-07-26T09:23:16+08:00；基线提交：`99a14ff`
+- T3-07 完成时间：2026-07-26T09:47:21+08:00
+- T3-07 RED：先从缺失 `device.js` 数据边界、设备状态机、实时 / 趋势页面和图表契约起步，覆盖点类型与 DI mapper、规则阈值、backfill 来源、时间顺序 / 容量、WS 首帧鉴权与频道隔离、事件时间合并、上海时间范围和一期只读结构；真实浏览器继续复现实时曲线 Date 参数在请求前被拒、无单位高度令 ECharts 为 0 高，以及来源切换产生不可见单点段
+- T3-07 GREEN：设备详情在 ready 后先缓冲 WS 增量、拉 REST 快照再按服务端时间合并，30s 对账、1→60s 重连、设备切换和请求 generation 均隔离旧状态；桌面保留 220px 设备列、测点表和 300px 详情列，属性 / filter / 告警规则只读展示。实时曲线支持 1h / 6h / 24h，趋势页支持同设备多测点、24h / 7d / 30d 与最长 365 天上海时间范围；ECharts 保留阈值 markLine、DI `last + step:'end'`、补数 / 初始化虚线和来源切换连续线段
+- T3-07 原型与只读：按 handoff 保留时间分段、测点 chip、逐点趋势卡、当前值、最高 / 最低 / 均值和桌面密度；AO / 可写点只展示 `access` 与“一期只读”，不渲染控制表单，不实现或调用 `set_event_rules` / `/north/setting`，浏览器仅访问 `/api/v1/*` 与首帧 JWT 的 `/api/v1/ws`
+- T3-07 真实验收：dev Compose 7 服务持续运行；实际 Mock 登录后 1#UPS 24 点通过设备频道实时刷新，观察值 / 采集时间从 `68.7% / 09:43:50` 更新至 `68.2% / 09:44:10`；1h / 6h / 24h 实时曲线、24h / 7d / 30d 自动粒度趋势、输出负载率 + 旁路状态双卡、DI 阶梯与阈值线均成功出图且无页面告警
+- T3-07 浏览器与复审：1440×900、1366×768 对照原型验证实时 / 趋势，设备列 220px、详情列 300px、图表 180 / 150px，页面 `scrollWidth` 等于视口；最终代码复核关闭设备切换继承旧 buffer、非法上海时间抛出、实时 Date 参数、0 高图表和混合来源断线问题，Critical / Important / Minor = 0 / 0 / 0
+- T3-07 最终验证：`make ci` → Python pytest 422/422（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 42/42、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿；ECharts 懒加载 chunk 500.99kB（gzip 168.64kB）仅有既有 Vite 500kB 提示
 - T3-06 开始时间：2026-07-24T11:19:43+08:00；基线提交：`f54bed5`
 - T3-06 完成时间：2026-07-24T11:51:29+08:00
 - T3-06 RED：先从缺失资产页与设备全集摘要入手，覆盖 V2.23 空间类型 1–7 / -1、树路径与分支范围、筛选分页、通信中断与 stale 状态、真实中断时长、实时刷新、缩页竞态、无坐标热力图空态及设备详情跳转；复审继续用失败用例复现告警 resource_id 跨类型碰撞、分页外脏 comm_status 被静默算作离线，以及总览 `comm_status=0` 深链未在首轮加载前生效
@@ -176,8 +184,10 @@
 | 无人值守控制面 | READY | AUTOPILOT、READINESS、preflight |
 | UI 视觉事实源 | READY | `docs/design_handoff_dcim_monitoring/` + `docs/UI_BASELINE.md`，原件 hash 锁定 |
 
-## 最近验证（2026-07-24）
+## 最近验证（2026-07-26）
 
+- T3-07 回归 → Python pytest 422/422（backend + Mock）、前端 12 项源码契约 + 42 项 Vitest/jsdom 运行时回归、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
+- 实际 Vite / Mock → 设备频道实时值更新，1h / 6h / 24h 与 24h / 7d / 30d 曲线成功；实时 / 趋势在 1440×900 和 1366×768 无横向溢出，AO / 规则只读且无 EMS 写入口。
 - T3-06 回归 → Python pytest 422/422（backend + Mock）、前端 12 项源码契约 + 32 项 Vitest/jsdom 运行时回归、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
 - 实际只读资产 API → 机房301 为 117 台设备 / 600 测点 / 2 条活动告警，`comm_status=0` 与设备类型筛选的 total / summary 一致；最新 API 镜像运行且业务进程日志无错误。
 - T3-05 回归 → Python pytest 421/421（backend + Mock）、前端 12 项源码契约 + 23 项 Vitest/jsdom 运行时回归、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
@@ -195,7 +205,7 @@
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
 | Sprint 2 | DONE | T2-07 | A5 断线恢复、补数 / 对账、自监控恢复、真实 Compose 与终审通过 |
-| Sprint 3 | IN_PROGRESS | T3-06 | 资产树、设备全集摘要 / 筛选 / 实时状态、真实 Compose 与独立终审通过；下一项 T3-07 |
+| Sprint 3 | IN_PROGRESS | T3-07 | 设备详情、实时 / 历史曲线、Mock WebSocket、双桌面视口与全量 CI 通过；下一项 T3-08 |
 | Sprint 4 | NOT_STARTED | — | — |
 | Sprint 5 | NOT_STARTED | — | — |
 | Sprint 6 | NOT_STARTED | — | — |

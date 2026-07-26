@@ -4,11 +4,24 @@
 
 ## 当前状态
 
-- 状态：`READY`
-- 原因：T5-02 已完成统一适配器、真实本地 Redis / HTTP 验收、数据库迁移与全量 CI；下一项为 T5-03
-- 最近完成：T5-02 渠道适配器
-- 当前任务：—
-- `IN_PROGRESS`：无
+- 状态：`COMPLETED`
+- 原因：T5-03 路由与可靠性已完成，等待本任务单独提交
+- 最近完成：T5-03 路由与可靠性（本次提交）
+- 当前任务：T5-03
+- `COMPLETED`：T5-03
+- T5-03 开始时间：2026-07-26T13:33:32+08:00；基线提交：`786adae`
+- T5-03 完成时间：2026-07-26T14:12:32+08:00
+- T5-03 RED：通知流水测试先因 `app.worker.notification_pipeline` 不存在而 collection 失败；随后告警事务路由、恢复 / 静默 / 确认取消、1 / 5 / 15min 重试、10 次熔断、半开恢复、风暴汇总与 schema / migration 契约逐项先失败。复审又以真实失败证明调度器任一前置阶段异常会阻断实际投递，并以 schema 测试证明初始库与升级库缺少一致的命名约束，均先保留失败证据再修复
+- T5-03 GREEN：告警产生 / 恢复与逐成员逐渠道通知意图在同一数据库事务提交，唯一 dedupe_key 保证意图幂等；worker 独立调度风暴汇总、1–2 级重复提醒和实际投递，三个阶段异常隔离。通知保存不经 API 回显的纯文本快照，模板去链接；初始化、静默、masked、防抖子 guid 与风暴明细不越过降噪边界。恢复按 `recover_notice` 开关与级别组路由，种子为 1–3 级仅企微
+- T5-03 重试与熔断：初次失败后分别在 1 / 5 / 15min 重试，总尝试上限 4；同渠道每次失败累加，任一成功归零。连续第 10 次失败持久化 5min 熔断并产生 1 级平台自监控告警，熔断期推迟而不增加 attempt，半开成功清零并恢复告警、失败重新熔断。坏流水 fail closed，adapter exception / 非法结果只落有限分类，不记录正文、联系人、URL、响应或密钥
+- T5-03 提醒停止：重复提醒每轮重读当前矩阵并以 `guid + sequence + channel + member` 去重；确认、关闭、恢复与快速静默在各自业务事务内把 pending / retrying 提醒改为 cancelled，发送前再按活动、未确认、未关闭、未静默、非风暴事实复核。新增快速静默数据库测试固定验证“标记告警→取消提醒→审计→commit”的同事务顺序
+- T5-03 真实 A1：真实 Mock `trigger_alarm` 产生 1 级专用告警，同一告警形成 voice / sms / wecom / email 四条唯一流水并全部首发成功；Redis `fake_outbox` 实际得到 email / wecom / sms / voice-fallback-sms 四条，语音流水 detail=`fallback:sms;fake`。EMS event_time 到最慢 sent_at 为 9.716s，满足 A1 ≤10s
+- T5-03 真实 A11：把 `remind.interval_min` 临时缩短到 0.05 后在独立测点产生专用告警，实际得到首次四渠道与多轮四渠道提醒；管理员通过真实登录 / ack API 确认时，最后一轮 4 条尚未发送流水原子变为 cancelled。`created_after_ack=0`，等待超过两个加速周期后无新增 / pending 提醒；配置的 value / updated_at / updated_by 随即原样恢复 30min 种子
+- T5-03 真实恢复：真实 Mock 短 flap 在同一 guid 先产生再恢复，数据库 `occurred=true / recovered=true`；首发四渠道后仅新增 1 条 wecom recover 流水，提醒为 0。熔断 / 半开 / 自监控边沿因 fake 渠道不会真实失败，以可控 adapter 与持久状态单测覆盖，不伪报真实供应商故障
+- T5-03 数据库与清理：008 在现有库连续执行两次安全，notifications 的 kind / channel / status / attempt / text 五个命名约束、唯一 dedupe、nullable next_attempt_at 与 notification_channel_state 齐全；全新 `dcm_t503_schema_probe` 成功执行 schema + 008×2 后自动删除。4 个专用 guid、109 条专用流水、5 条原报文、4 条验收审计、合成成员、渠道状态、Redis fake_outbox / 5 个 ingress 幂等键与 Mock 状态均精确清理，提醒设置与 tong.last_login 恢复
+- T5-03 污染复核：加速提醒期间合成成员也匹配到两条既有 T2 活动告警，额外生成 200 条 sent 提醒并把各自 remind_count 推到 25；按合成联系人、成员 1 去重键和验收时间窗确认 200/200 后精确删除，并依据各自唯一原始报文 received_at 把 remind_count=0、last_remind_at=NULL、updated_at=created_at 原样恢复。最终 notifications=0、channel_state=0、fake_outbox=0、探针成员 / 告警 / 临时库=0
+- T5-03 验证：定向后端 120/120（warnings-as-errors）；`make ci` → Python pytest 533/533（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 68/68、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿。最终 API / worker 镜像与容器分别一致为 `36d7eb37c869...` / `62ff75343961...`，worker 可导入路由 / 调度类且 pip check 无破损；7 个 dev 服务持续运行，API / Mock health 正常，最终启动日志无 ERROR / FATAL / PANIC / traceback
+- T5-03 复审：事务 / 幂等、初始化与降噪边界、矩阵 / 联系方式、恢复开关、重试次数、熔断持久化 / 半开、提醒竞态、调度阶段隔离、正文 / 错误脱敏、外发至少一次崩溃窗、迁移重入、真实清理和一期禁 EMS 写逐项复核；最终代码 Critical / Important / Minor = 0 / 0 / 0
 - T5-02 开始时间：2026-07-26T13:10:47+08:00；基线提交：`28c0503`
 - T5-02 完成时间：2026-07-26T13:30:18+08:00
 - T5-02 RED：新增 worker 测试先因 `app.worker.notifications` 不存在而 collection 失败；通知降级流水字段继续先因 `007_notification_adapter_detail.sql` 缺失而失败。回归覆盖四渠道统一接口、fake 精确 JSON、企微 / 短信响应、SMTP TLS、voice→SMS、密文配置、生产模式门禁、日志 query key 脱敏、重复键 / 深层 JSON 和坏配置 fail closed

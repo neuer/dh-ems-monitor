@@ -8,8 +8,10 @@ from loguru import logger
 from redis.asyncio import Redis
 
 from app.core.config import Settings, get_settings
+from app.core.credentials import CredentialCipher
 from app.core.database import Database
 from app.core.logging import configure_logging
+from app.collector.monitoring import PlatformAlarmPublisher
 from app.services.silences import DatabaseSilenceMatcher
 from app.worker.alarm_consumer import (
     AlarmStreamConsumer,
@@ -23,6 +25,15 @@ from app.worker.noise import (
     DatabaseNoiseReducer,
     DatabaseStormSummaryRepository,
     StormSummaryScheduler,
+)
+from app.worker.notification_pipeline import (
+    DatabaseNotificationPipeline,
+    NotificationPipelineScheduler,
+    PlatformChannelHealthReporter,
+)
+from app.worker.notifications import (
+    NotificationAdapterFactory,
+    NotificationAdapters,
 )
 
 
@@ -159,30 +170,7 @@ async def run_worker(
             decode_responses=True,
         )
     active_consumer = consumer
-    if active_consumer is None:
-        active_consumer = WorkerConsumerGroup(
-            (
-                DataStreamConsumer(
-                    redis=redis,
-                    repository=DatabaseRealtimeRepository(
-                        database=active_database,
-                    ),
-                ),
-                AlarmStreamConsumer(
-                    redis=redis,
-                    repository=DatabaseAlarmRepository(
-                        database=active_database,
-                        silence_matcher=DatabaseSilenceMatcher(),
-                        noise_reducer=DatabaseNoiseReducer(),
-                    ),
-                ),
-                StormSummaryScheduler(
-                    repository=DatabaseStormSummaryRepository(
-                        database=active_database,
-                    )
-                ),
-            )
-        )
+    notification_adapters: NotificationAdapters | None = None
     active_shutdown = shutdown_event or asyncio.Event()
     loop = asyncio.get_running_loop()
     registered_signals = install_shutdown_handlers(
@@ -190,8 +178,55 @@ async def run_worker(
         active_shutdown,
     )
     consumer_started = False
-    logger.info("worker started")
     try:
+        if active_consumer is None:
+            notification_adapters = await NotificationAdapterFactory(
+                mode=resolved_settings.notify_mode,
+                redis=redis,
+                database=active_database,
+                cipher=(
+                    CredentialCipher(resolved_settings.secret_key)
+                    if resolved_settings.notify_mode == "real"
+                    else None
+                ),
+            ).load()
+            notification_pipeline = DatabaseNotificationPipeline(
+                database=active_database,
+                adapters=notification_adapters,
+                reporter=PlatformChannelHealthReporter(
+                    PlatformAlarmPublisher(redis=redis)
+                ),
+            )
+            active_consumer = WorkerConsumerGroup(
+                (
+                    DataStreamConsumer(
+                        redis=redis,
+                        repository=DatabaseRealtimeRepository(
+                            database=active_database,
+                        ),
+                    ),
+                    AlarmStreamConsumer(
+                        redis=redis,
+                        repository=DatabaseAlarmRepository(
+                            database=active_database,
+                            silence_matcher=DatabaseSilenceMatcher(),
+                            noise_reducer=DatabaseNoiseReducer(),
+                            notification_router=(
+                                notification_pipeline
+                            ),
+                        ),
+                    ),
+                    StormSummaryScheduler(
+                        repository=DatabaseStormSummaryRepository(
+                            database=active_database,
+                        )
+                    ),
+                    NotificationPipelineScheduler(
+                        pipeline=notification_pipeline,
+                    ),
+                )
+            )
+        logger.info("worker started")
         await active_consumer.start()
         consumer_started = True
         await wait_for_worker_exit(
@@ -206,9 +241,13 @@ async def run_worker(
                 await active_consumer.stop()
         finally:
             try:
-                await redis.aclose()
+                if notification_adapters is not None:
+                    await notification_adapters.aclose()
             finally:
-                await active_database.dispose()
+                try:
+                    await redis.aclose()
+                finally:
+                    await active_database.dispose()
         logger.info("worker stopped")
 
 

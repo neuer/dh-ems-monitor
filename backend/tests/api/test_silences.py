@@ -12,6 +12,7 @@ from app.api.application import create_app
 from app.api.auth import AuthenticatedPrincipal, JwtCodec
 from app.core.config import Settings
 from app.services.silences import (
+    DatabaseSilenceRepository,
     InvalidSilenceRuleError,
     SilenceRuleDraft,
     SilenceRuleService,
@@ -58,6 +59,91 @@ def rule_row(**overrides: Any) -> dict[str, Any]:
     }
     row.update(overrides)
     return row
+
+
+class RepositoryResult:
+    def __init__(
+        self,
+        *,
+        scalar: object = None,
+        rows: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.scalar = scalar
+        self.rows = rows or []
+
+    def scalar_one(self) -> object:
+        return self.scalar
+
+    def scalar_one_or_none(self) -> object:
+        return self.scalar
+
+    def mappings(self) -> RepositoryResult:
+        return self
+
+    def one_or_none(self) -> dict[str, Any] | None:
+        return self.rows[0] if self.rows else None
+
+    def all(self) -> list[dict[str, Any]]:
+        return self.rows
+
+
+class QuickSilenceSession:
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    async def execute(
+        self,
+        statement: Any,
+        _params: Any = None,
+    ) -> RepositoryResult:
+        sql = str(statement)
+        if "SELECT resource_id" in sql and "FROM points" in sql:
+            self.events.append("scope")
+            return RepositoryResult(scalar="point-1")
+        if "INSERT INTO silence_rules" in sql:
+            self.events.append("insert_rule")
+            return RepositoryResult(scalar=7)
+        if "SELECT id FROM silence_rules" in sql:
+            self.events.append("lock_rule")
+            return RepositoryResult(scalar=7)
+        if "FROM silence_rules AS sr" in sql:
+            self.events.append("read_rule")
+            return RepositoryResult(rows=[rule_row(quick=True)])
+        if "UPDATE alarms" in sql:
+            self.events.append("silence_alarms")
+            return RepositoryResult(
+                rows=[{"guid": "alarm-2"}, {"guid": "alarm-1"}]
+            )
+        if "INSERT INTO audit_logs" in sql:
+            self.events.append("audit")
+            return RepositoryResult()
+        raise AssertionError(sql)
+
+    async def commit(self) -> None:
+        self.events.append("commit")
+
+
+class QuickSilenceDatabase:
+    def __init__(self, session: QuickSilenceSession) -> None:
+        self.session_value = session
+
+    class _Context:
+        def __init__(self, session: QuickSilenceSession) -> None:
+            self.session = session
+
+        async def __aenter__(self) -> QuickSilenceSession:
+            return self.session
+
+        async def __aexit__(
+            self,
+            _exc_type: object,
+            _exc: object,
+            _traceback: object,
+        ) -> None:
+            return None
+
+    def session(self) -> _Context:
+        return self._Context(self.session_value)
 
 
 @dataclass
@@ -168,6 +254,76 @@ class FakePublisher:
 
     async def publish(self, mutation: AlarmMutation) -> None:
         self.mutations.append(mutation)
+
+
+@pytest.mark.asyncio
+async def test_database_quick_silence_cancels_pending_reminders_atomically(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = QuickSilenceSession()
+    database = QuickSilenceDatabase(session)
+    cancellation: dict[str, Any] = {}
+
+    async def fake_cancel(
+        active_session: Any,
+        *,
+        alarm_guids: list[str],
+        now: datetime,
+        detail: str,
+    ) -> None:
+        assert active_session is session
+        cancellation.update(
+            {
+                "alarm_guids": alarm_guids,
+                "now": now,
+                "detail": detail,
+            }
+        )
+        session.events.append("cancel")
+
+    monkeypatch.setattr(
+        "app.services.silences.cancel_pending_reminders",
+        fake_cancel,
+    )
+    repository = DatabaseSilenceRepository(database)
+    draft = SilenceRuleDraft(
+        scope_type="point",
+        scope_id="point-1",
+        include_children=False,
+        window_type="once",
+        once_start=NOW,
+        once_end=NOW + timedelta(minutes=30),
+        daily_start=None,
+        daily_end=None,
+        weekdays=(),
+        levels=(),
+        reason="检修",
+        quick=True,
+        enabled=True,
+    )
+
+    _row, mutations = await repository.quick(
+        draft,
+        username="tong",
+        client_ip="127.0.0.1",
+        occurred_at=NOW,
+    )
+
+    assert cancellation == {
+        "alarm_guids": ["alarm-1", "alarm-2"],
+        "now": NOW,
+        "detail": "alarm_silenced",
+    }
+    assert [mutation.guid for mutation in mutations] == [
+        "alarm-1",
+        "alarm-2",
+    ]
+    assert session.events[-4:] == [
+        "silence_alarms",
+        "cancel",
+        "audit",
+        "commit",
+    ]
 
 
 @pytest.mark.asyncio

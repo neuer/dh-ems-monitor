@@ -349,6 +349,7 @@ async def test_database_ack_locks_batch_updates_only_new_and_audits_each_change(
             ),
             FakeResult([{"guid": "alarm-1"}]),
             FakeResult(),
+            FakeResult(),
         ]
     )
     repository = DatabaseAlarmRepository(FakeDatabase(session))
@@ -365,6 +366,7 @@ async def test_database_ack_locks_batch_updates_only_new_and_audits_each_change(
     select_sql, select_params = session.calls[0]
     update_sql, update_params = session.calls[1]
     audit_sql, audit_params = session.calls[2]
+    cancel_sql, cancel_params = session.calls[3]
     assert "FOR UPDATE" in select_sql
     assert "ORDER BY a.guid" in select_sql
     assert "a.occurred" in select_sql
@@ -389,6 +391,14 @@ async def test_database_ack_locks_batch_updates_only_new_and_audits_each_change(
         "by": "tong",
         "time": NOW.isoformat(),
         "note": "已检查",
+    }
+    assert "UPDATE notifications" in cancel_sql
+    assert "status = 'cancelled'" in cancel_sql
+    assert "kind = 'remind'" in cancel_sql
+    assert cancel_params == {
+        "alarm_guids": ["alarm-1"],
+        "now": NOW,
+        "detail": "alarm_acked",
     }
     assert [item.guid for item in mutations] == ["alarm-1"]
     assert mutations[0].data["ack_time"] == NOW.isoformat()
@@ -478,6 +488,7 @@ async def test_database_close_locks_active_alarm_and_audits_transition() -> None
             FakeResult([selected_alarm("alarm-1")]),
             FakeResult([{"guid": "alarm-1"}]),
             FakeResult(),
+            FakeResult(),
         ]
     )
     repository = DatabaseAlarmRepository(FakeDatabase(session))
@@ -494,6 +505,7 @@ async def test_database_close_locks_active_alarm_and_audits_transition() -> None
     select_sql, _ = session.calls[0]
     update_sql, update_params = session.calls[1]
     audit_sql, audit_params = session.calls[2]
+    cancel_sql, cancel_params = session.calls[3]
     assert "FOR UPDATE" in select_sql
     assert "a.occurred" in select_sql
     assert "NOT recovered" in update_sql
@@ -512,6 +524,13 @@ async def test_database_close_locks_active_alarm_and_audits_transition() -> None
         "by": "tong",
         "time": NOW.isoformat(),
         "note": "长期无恢复报文",
+    }
+    assert "UPDATE notifications" in cancel_sql
+    assert "status = 'cancelled'" in cancel_sql
+    assert cancel_params == {
+        "alarm_guids": ["alarm-1"],
+        "now": NOW,
+        "detail": "alarm_closed",
     }
     assert mutation.action == "close"
     assert mutation.data["closed_time"] == NOW.isoformat()

@@ -10,6 +10,8 @@ from typing import Any, Literal, Protocol
 
 from sqlalchemy import text
 
+from app.services.notification_state import cancel_pending_reminders
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -456,6 +458,12 @@ class DatabaseAlarmRepository:
                 ),
                 audit_params,
             )
+            await cancel_pending_reminders(
+                session,
+                alarm_guids=changed,
+                now=occurred_at,
+                detail="alarm_acked",
+            )
             await session.commit()
         timestamp = occurred_at.isoformat()
         return tuple(
@@ -568,6 +576,12 @@ class DatabaseAlarmRepository:
                     "client_ip": client_ip,
                     "occurred_at": occurred_at,
                 },
+            )
+            await cancel_pending_reminders(
+                session,
+                alarm_guids=[guid],
+                now=occurred_at,
+                detail="alarm_closed",
             )
             await session.commit()
         timestamp = occurred_at.isoformat()

@@ -501,7 +501,7 @@ paths:
       summary: 通知流水（FR-504）
       parameters:
         - { name: channel, in: query, schema: { type: string, enum: [voice, sms, wecom, email] } }
-        - { name: status, in: query, schema: { type: string, enum: [pending, retrying, sent, failed] } }
+        - { name: status, in: query, schema: { type: string, enum: [pending, retrying, sent, failed, cancelled] } }
         - { name: q, in: query, schema: { type: string } }
         - { $ref: '#/components/parameters/Page' }
         - { $ref: '#/components/parameters/PageSize' }
@@ -1328,7 +1328,7 @@ components:
         kind: { type: string, enum: [alarm, remind, recover, storm_summary, selfmon, test] }
         channel: { type: string, enum: [voice, sms, wecom, email] }
         receiver: { type: string }
-        status: { type: string, enum: [pending, retrying, sent, failed] }
+        status: { type: string, enum: [pending, retrying, sent, failed, cancelled] }
         attempt: { type: integer }
         next_attempt_at: { type: string, format: date-time, nullable: true }
         sent_at: { type: string, format: date-time, nullable: true }

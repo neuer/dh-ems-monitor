@@ -88,6 +88,9 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
   - `sms`（内部短信平台，**占位契约**，真实参数 M0 回填）：`POST {base_url}/api/send`，body `{"phones":[],"content":"","app_key":"","sign":""}` → `{"code":0,"msg_id":""}`；适配器按此实现，真实差异只改该适配器
   - `voice`：`{"provider":"none","fallback":"sms"}`，provider=none 时自动降级短信并在流水 detail 标注
 - 所有模板输入在适配器边界再次拒绝空文本、NUL、`http://` / `https://` / `www.` 链接、未知 kind、缺失渠道联系方式和超过 100 个接收人。HTTP 客户端固定 10s、禁环境代理、禁重定向、响应上限 64KiB，并拒绝重复 JSON 键 / NaN / Inf；SMTP 固定隐式 TLS + 系统 CA 验证。`SendResult.detail` 只使用有限错误分类或 `fallback:sms;...`，不得包含 URL、接收人、正文、响应体或密钥，并持久化到 `notifications.detail`。
+- 告警发生 / 恢复与逐成员逐渠道 `notifications` 意图在同一数据库事务提交，`dedupe_key` 唯一；流水保存最多 4096 字符的纯文本快照供重试，正文不由通知 API 回显。`init_alarm`、静默、masked、防抖子 guid 与风暴明细不建普通渠道流水；风暴只路由持久化汇总。worker 调度的风暴路由、重复提醒、实际投递各有独立异常边界，任一损坏记录或设置不得阻断其余阶段。
+- 投递与告警入库解耦，单条流水初次发送失败后分别在 1 / 5 / 15 分钟执行三次重试（总尝试上限 4）。同渠道每次适配器失败累计一次，任意成功归零；达到连续 10 次后写 `notification_channel_state.circuit_open_until=now()+5min` 并产生 1 级平台自监控告警。熔断期到期只允许队首请求试探，成功清零并恢复自监控告警，失败重新熔断 5 分钟。外部供应商未提供统一幂等键，故数据库保证意图恰好一次、实际外发为至少一次语义；“供应商已收、数据库提交前进程退出”可能重发，M0 若提供供应商幂等字段再透传 `dedupe_key`。
+- `recover_notice` 严格读取 `enabled / levels / channels`，种子为 1–3 级仅企微；恢复先在告警事务内取消待发提醒，再按开关路由。`remind` 严格读取 `levels / interval_min`，种子为 1–2 级每 30 分钟；只锁定活动、未确认、未关闭、未静默、非 masked、非风暴、非防抖子行。每轮重新按当前级别矩阵建流水并递增 `remind_count`；确认、关闭、恢复和快速静默在各自业务事务内把待发 / 重试中提醒改为 `cancelled`，投递前再按告警事实复核，风暴或状态竞态不得穿透发送。
 
 ## 7. Mock 控制面报文（`POST /mock/<cmd>`，均返回 `{"ok":true}`）
 

@@ -248,24 +248,44 @@ CREATE TABLE notify_matrix (
 
 CREATE TABLE notifications (
   id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  dedupe_key text NOT NULL,
   alarm_guid text,
   kind       text NOT NULL DEFAULT 'alarm',      -- alarm|remind|recover|storm_summary|selfmon|test
   channel    text NOT NULL,                      -- voice|sms|wecom|email
-  receiver   text,
-  status     text NOT NULL DEFAULT 'pending',    -- pending|retrying|sent|failed
-  attempt    smallint NOT NULL DEFAULT 0,        -- 已执行次数；失败后按 1/5/15min，最多 3 次（FR-505）
-  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  receiver   text NOT NULL,
+  text       text NOT NULL,                      -- 纯文本发送快照，供重试；不经 API 回显
+  status     text NOT NULL DEFAULT 'pending',    -- pending|retrying|sent|failed|cancelled
+  attempt    smallint NOT NULL DEFAULT 0,        -- 已执行次数：初次 + 1/5/15min 三次重试
+  next_attempt_at timestamptz DEFAULT now(),
   sent_at    timestamptz,
   error      text,
   detail     text,                               -- 适配器结果分类；含 voice→sms 降级标记
   cost_ms    integer,
   created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT ck_notifications_kind
+    CHECK (kind IN ('alarm', 'remind', 'recover', 'storm_summary', 'selfmon', 'test')),
+  CONSTRAINT ck_notifications_channel
+    CHECK (channel IN ('voice', 'sms', 'wecom', 'email')),
+  CONSTRAINT ck_notifications_status
+    CHECK (status IN ('pending', 'retrying', 'sent', 'failed', 'cancelled')),
+  CONSTRAINT ck_notifications_attempt CHECK (attempt >= 0),
+  CONSTRAINT ck_notifications_text CHECK (char_length(text) <= 4096)
 );
+CREATE UNIQUE INDEX ux_notifications_dedupe ON notifications(dedupe_key);
 CREATE INDEX idx_notif_alarm ON notifications(alarm_guid);
 CREATE INDEX idx_notif_time  ON notifications(created_at DESC);
 CREATE INDEX idx_notif_due   ON notifications(next_attempt_at, id)
   WHERE status IN ('pending', 'retrying');
+
+CREATE TABLE notification_channel_state (
+  channel              text PRIMARY KEY,
+  consecutive_failures integer NOT NULL DEFAULT 0
+    CHECK (consecutive_failures >= 0),
+  circuit_open_until   timestamptz,
+  updated_at           timestamptz NOT NULL DEFAULT now(),
+  CHECK (channel IN ('voice', 'sms', 'wecom', 'email'))
+);
 
 CREATE TABLE silence_rules (
   id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

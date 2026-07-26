@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 
 from app.api.alarms import AlarmEventPublisher, AlarmMutation
+from app.services.notification_state import cancel_pending_reminders
 
 LOGGER = logging.getLogger(__name__)
 
@@ -351,6 +352,13 @@ class DatabaseSilenceRepository:
                 str(item["guid"])
                 for item in updated_result.mappings().all()
             )
+            if guids:
+                await cancel_pending_reminders(
+                    session,
+                    alarm_guids=guids,
+                    now=occurred_at,
+                    detail="alarm_silenced",
+                )
             await self._audit(
                 session,
                 action="silence_create",

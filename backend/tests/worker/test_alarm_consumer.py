@@ -4,7 +4,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Mapping
 
 import pytest
 
@@ -280,6 +280,22 @@ class FakeDatabase:
         yield self.session_value
 
 
+class FakeNotificationRouter:
+    def __init__(self) -> None:
+        self.calls: list[
+            tuple[FakeSession, AlarmMessage, Mapping[str, Any]]
+        ] = []
+
+    async def route_lifecycle(
+        self,
+        session: FakeSession,
+        message: AlarmMessage,
+        row: Mapping[str, Any],
+    ) -> int:
+        self.calls.append((session, message, row))
+        return 4
+
+
 @pytest.mark.asyncio
 async def test_occurrence_logs_raw_upserts_and_emits_alarm_event_atomically() -> None:
     database = FakeDatabase(alarm_row=_alarm_row(occurred=True))
@@ -320,6 +336,39 @@ async def test_occurrence_logs_raw_upserts_and_emits_alarm_event_atomically() ->
     assert event["type"] == "alarm"
     assert event["data"]["occurred"] is True
     assert database.session_value.committed is True
+
+
+@pytest.mark.asyncio
+async def test_notification_intents_are_routed_before_alarm_commit() -> None:
+    database = FakeDatabase(alarm_row=_alarm_row(occurred=True))
+    router = FakeNotificationRouter()
+    repository = DatabaseAlarmRepository(
+        database=database,
+        notification_router=router,
+    )
+    message = parse_alarm_entry(
+        _entry(_occurrence_payload()),
+        now=datetime.fromtimestamp(100, UTC),
+    )
+
+    await repository.apply("10-3", message)
+
+    assert router.calls == [
+        (
+            database.session_value,
+            message,
+            _alarm_row(occurred=True),
+        )
+    ]
+    assert database.session_value.committed is True
+    outbox_index = next(
+        index
+        for index, (sql, _params) in enumerate(
+            database.session_value.commands
+        )
+        if "INSERT INTO alarm_ingest_outbox" in sql
+    )
+    assert outbox_index == len(database.session_value.commands) - 1
 
 
 @pytest.mark.asyncio
@@ -426,7 +475,11 @@ async def test_initialization_alarm_is_stored_without_realtime_event() -> None:
     row = _alarm_row(occurred=True)
     row["guid"] = "history-only"
     database = FakeDatabase(alarm_row=row)
-    repository = DatabaseAlarmRepository(database=database)
+    router = FakeNotificationRouter()
+    repository = DatabaseAlarmRepository(
+        database=database,
+        notification_router=router,
+    )
     message = parse_alarm_entry(
         _entry(payload),
         now=datetime.fromtimestamp(200, UTC),
@@ -435,6 +488,7 @@ async def test_initialization_alarm_is_stored_without_realtime_event() -> None:
     result = await repository.apply("14-1", message)
 
     assert result.events == ()
+    assert router.calls == []
     raw_parameters = next(
         parameters
         for sql, parameters in database.session_value.commands

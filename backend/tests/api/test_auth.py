@@ -251,6 +251,10 @@ def test_jwt_is_hs256_scoped_and_expires_after_eight_hours() -> None:
     token = codec.issue(principal)
 
     assert codec.decode(token) == principal
+    validated = codec.decode_with_expiry(token)
+    assert validated.principal == principal
+    assert validated.expires_at == now + timedelta(hours=8)
+    assert validated.expires_in_s == 8 * 60 * 60
     assert "devpass" not in token
 
     expired_codec = JwtCodec(

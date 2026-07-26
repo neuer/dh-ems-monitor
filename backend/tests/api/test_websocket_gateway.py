@@ -219,6 +219,32 @@ async def test_gateway_authenticates_then_routes_only_subscribed_channel() -> No
 
 
 @pytest.mark.asyncio
+async def test_gateway_closes_connection_when_access_token_expires() -> None:
+    delays: list[float] = []
+
+    async def expire_now(delay: float) -> None:
+        delays.append(delay)
+
+    websocket = FakeWebSocket()
+    await websocket.incoming.put(json.dumps({"token": token()}))
+    await websocket.incoming.put(json.dumps({"sub": ["overview"]}))
+    gateway = WebSocketGateway(
+        redis=FakeRedis(),
+        token_codec=codec(),
+        expiry_sleep=expire_now,
+    )
+    await gateway.start()
+
+    await gateway.serve(websocket)
+
+    assert websocket.sent == [ready_payload("overview")]
+    assert websocket.closed == [4401]
+    assert delays == [8 * 60 * 60]
+    assert gateway.connection_count == 0
+    await gateway.stop()
+
+
+@pytest.mark.asyncio
 async def test_subscription_ready_waits_for_redis_subscription() -> None:
     class GatedPubSub(FakePubSub):
         subscribe_started = asyncio.Event()

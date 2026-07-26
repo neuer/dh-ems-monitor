@@ -99,6 +99,13 @@ class DatabaseProvider(Protocol):
     def session(self) -> Any: ...
 
 
+@dataclass(frozen=True, slots=True)
+class ValidatedAccessToken:
+    principal: AuthenticatedPrincipal
+    expires_at: datetime
+    expires_in_s: float
+
+
 class JwtCodec:
     """Issue and validate the platform's scoped HS256 access token."""
 
@@ -159,6 +166,12 @@ class JwtCodec:
         return token
 
     def decode(self, token: str) -> AuthenticatedPrincipal:
+        return self.decode_with_expiry(token).principal
+
+    def decode_with_expiry(
+        self,
+        token: str,
+    ) -> ValidatedAccessToken:
         if not isinstance(token, str) or not token or len(token) > 4096:
             raise TokenValidationError("invalid bearer token")
         try:
@@ -184,7 +197,8 @@ class JwtCodec:
             )
         except jwt.PyJWTError as exc:
             raise TokenValidationError("invalid bearer token") from exc
-        now = int(_aware_utc(self._wall_clock(), "JWT clock").timestamp())
+        now_value = _aware_utc(self._wall_clock(), "JWT clock")
+        now = int(now_value.timestamp())
         issued_at = claims.get("iat")
         expires_at = claims.get("exp")
         username = claims.get("sub")
@@ -215,10 +229,16 @@ class JwtCodec:
             raise TokenValidationError(
                 "invalid bearer token"
             ) from exc
-        return AuthenticatedPrincipal(
+        principal = AuthenticatedPrincipal(
             username=normalized,
             display_name=display_name or normalized,
             role=role,
+        )
+        expiry = datetime.fromtimestamp(expires_at, tz=UTC)
+        return ValidatedAccessToken(
+            principal=principal,
+            expires_at=expiry,
+            expires_in_s=(expiry - now_value).total_seconds(),
         )
 
 

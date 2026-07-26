@@ -51,6 +51,9 @@ class WebSocketGateway:
         max_channels: int = 100,
         outbound_queue_size: int = 32,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        expiry_sleep: Callable[
+            [float], Awaitable[None]
+        ] = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         if (
@@ -79,6 +82,7 @@ class WebSocketGateway:
         self._max_channels = max_channels
         self._outbound_queue_size = outbound_queue_size
         self._sleep = sleep
+        self._expiry_sleep = expiry_sleep
         self._monotonic = monotonic
         self._connections: set[_ClientConnection] = set()
         self._pending: dict[int, WebSocket] = {}
@@ -159,7 +163,7 @@ class WebSocketGateway:
                     timeout=self._authentication_timeout,
                 )
                 token = self._authentication_token(auth_message)
-                self._token_codec.decode(token)
+                access = self._token_codec.decode_with_expiry(token)
             except (
                 TimeoutError,
                 TokenValidationError,
@@ -212,7 +216,14 @@ class WebSocketGateway:
                 self._receive_loop(connection),
                 name=f"dcm-ws-client-receive-{id(connection)}",
             )
-            tasks = (sender, receiver)
+            expiry = asyncio.create_task(
+                self._expire_connection(
+                    connection,
+                    access.expires_in_s,
+                ),
+                name=f"dcm-ws-client-expiry-{id(connection)}",
+            )
+            tasks = (sender, receiver, expiry)
             try:
                 _, unfinished = await asyncio.wait(
                     tasks,
@@ -390,6 +401,14 @@ class WebSocketGateway:
             await self._evict(connection, code=1013)
         except (OSError, RuntimeError, WebSocketDisconnect):
             return
+
+    async def _expire_connection(
+        self,
+        connection: _ClientConnection,
+        delay_s: float,
+    ) -> None:
+        await self._expiry_sleep(max(0, delay_s))
+        await self._close_active(connection, code=4401)
 
     async def _receive_loop(
         self,

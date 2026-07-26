@@ -290,6 +290,10 @@ def test_jwt_is_hs256_scoped_and_expires_after_eight_hours() -> None:
 def test_weak_jwt_secret_is_rejected() -> None:
     with pytest.raises(AuthConfigurationError):
         JwtCodec(secret="x", expire_hours=8)
+    with pytest.raises(AuthConfigurationError):
+        JwtCodec(secret="x" * 31, expire_hours=8)
+
+    JwtCodec(secret="x" * 32, expire_hours=8)
 
 
 def test_production_authentication_configuration_is_fail_closed() -> None:

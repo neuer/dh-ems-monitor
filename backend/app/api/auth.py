@@ -115,7 +115,7 @@ class JwtCodec:
     ) -> None:
         if (
             not isinstance(secret, str)
-            or len(secret.encode("utf-8")) < 16
+            or len(secret.encode("utf-8")) < 32
             or not 1 <= expire_hours <= 24
         ):
             raise AuthConfigurationError("invalid JWT configuration")

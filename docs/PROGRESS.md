@@ -9,6 +9,11 @@
 - 最近完成：T4-01 告警查询 API（本提交）
 - 当前任务：T4-02（下一项，尚未开始）
 - `IN_PROGRESS`：无
+- T3-01 认证运行时回归补丁完成时间：2026-07-26T10:30:53+08:00
+- T3-01 认证运行时回归 RED：T4-01 真实 API 验收发现 `.env.example` 的 29-byte HS256 开发密钥会在签发与解码时触发 PyJWT `InsecureKeyLengthWarning`；新增边界测试先证明 31-byte 密钥仍被 `JwtCodec` 接受
+- T3-01 认证运行时回归 GREEN：`JwtCodec` 统一要求 UTF-8 密钥至少 32 bytes，32-byte 边界通过；`.env.example` 同步安全开发占位值，本地 dev `.env` 已轮换且未纳入版本控制，既有生产占位值拒绝与 8h 约束保持不变
+- T3-01 认证运行时回归真实验收：最终 API 镜像 `a4bea461ed76...` 重新创建后，健康检查与新签发 JWT 访问活动告警均 200；新容器日志无 `InsecureKeyLengthWarning`、ERROR 或 traceback
+- T3-01 认证运行时回归最终验证：auth 定向 pytest 25/25（`-W error`）及 Ruff 先行全绿；`make ci` → Python pytest 439/439、前端源码契约 12/12 + Vitest/jsdom 47/47、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿
 - T4-01 开始时间：2026-07-26T10:03:56+08:00；基线提交：`4efe5ee`
 - T4-01 完成时间：2026-07-26T10:25:36+08:00
 - T4-01 RED：目标测试先因 `app.api.alarms` 不存在而 collection 失败；随后逐项覆盖 active / history 组合过滤、CSV 协议参数、UTC `[begin,end)`、级别优先与历史倒序、分页、展示层防抖聚合、骨架隐藏、详情四类来源、原文 / PII 隐藏、依赖错误脱敏、存量状态一致性和现有库增量索引

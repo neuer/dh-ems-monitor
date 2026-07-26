@@ -164,7 +164,7 @@ export const useTrendStore = defineStore("trends", {
         generation !== this.generation ||
         this.stopped
       ) {
-        return;
+        return false;
       }
       const requestId = this.requestId + 1;
       this.requestId = requestId;
@@ -189,7 +189,9 @@ export const useTrendStore = defineStore("trends", {
         ) {
           this.seriesByPoint = Object.fromEntries(entries);
           this.error = "";
+          return true;
         }
+        return false;
       } catch {
         if (
           generation === this.generation &&
@@ -198,12 +200,41 @@ export const useTrendStore = defineStore("trends", {
         ) {
           this.error = "历史趋势暂时不可用";
         }
+        return false;
       } finally {
         if (
           generation === this.generation &&
           requestId === this.requestId &&
           !this.stopped
         ) {
+          this.loading = false;
+        }
+      }
+    },
+    async refresh() {
+      if (!this.selectedDeviceId || this.stopped) return;
+      const generation = this.generation;
+      const selected = new Set(this.selectedPointIds);
+      this.loading = true;
+      try {
+        const snapshot = await fetchDeviceSnapshot(
+          this.selectedDeviceId,
+        );
+        if (generation !== this.generation || this.stopped) return;
+        this.device = snapshot.device;
+        this.points = snapshot.points;
+        this.selectedPointIds = snapshot.points
+          .filter((point) => selected.has(point.resource_id))
+          .map((point) => point.resource_id);
+        const refreshed = await this.loadSeries(generation);
+        if (!refreshed) throw new Error("trend refresh failed");
+      } catch {
+        if (generation === this.generation && !this.stopped) {
+          this.error = "历史趋势暂时不可用";
+        }
+        throw new Error("trend refresh failed");
+      } finally {
+        if (generation === this.generation && !this.stopped) {
           this.loading = false;
         }
       }

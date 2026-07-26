@@ -5,10 +5,18 @@
 ## 当前状态
 
 - 状态：`READY`
-- 原因：T3-07 设备详情、实时曲线与历史趋势已完成，下一项按顺序执行 T3-08
-- 最近完成：T3-07 设备详情页（本提交）
-- 当前任务：T3-08（下一项，尚未开始）
+- 原因：Sprint 3 已按顺序完成并通过全量门禁，下一项按顺序执行 T4-01
+- 最近完成：T3-08 移动端 shell 与看数页面（本提交）
+- 当前任务：T4-01（下一项，尚未开始）
 - `IN_PROGRESS`：无
+- T3-08 开始时间：2026-07-26T09:48:48+08:00；基线提交：`d91f106`
+- T3-08 完成时间：2026-07-26T10:02:40+08:00
+- T3-08 RED：先从缺失移动手势工具和交互接线起步，覆盖 pull-to-refresh 的 0.5 阻尼 / 88px 上限 / 56px 触发、左边缘 46px 起始 / 纵向意图取消 / 92px 关闭、全屏测点 sheet 实际关闭，以及趋势虚线吸附游标与白色强调点
+- T3-08 GREEN：移动 shell 为当前看数页面注册真实刷新操作并保留 ready 期间增量缓冲；实时点卡恢复类型与资源 ID，全屏详情支持边缘右滑；趋势刷新保留测点选择并重新取数，canvas 使用纵向滚动兼容的 touch action；更多页绑定真实登录身份并明确 desktop-only 页面
+- T3-08 原型与只读：总览 / 实时 / 趋势 / 更多沿用 handoff 的深色 app bar、活动告警角标、四 tab、页面标题、卡片密度、safe-area 与 ≥44px 点击区；AO / DO、event_rules 仅只读展示，无控制表单，源码没有实现或调用 `set_event_rules` / `/north/setting`
+- T3-08 真实验收：在实际 Vite + Mock 会话中逐页核对 393×852 与 430×932；四页 `scrollWidth` 等于视口，430px app bar 为 60px、四 tab 最小 44px；1#UPS 实时点卡、全屏详情三档曲线、只读规则、24h 趋势和更多页身份 / desktop 标签均成功显示
+- T3-08 最终验证：Sprint 3 `make ci` → Python pytest 422/422（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 47/47、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿；ECharts 懒加载 chunk 500.99kB（gzip 168.64kB）仅有既有 Vite 500kB 提示
+- T3-08 复审：移动手势阈值、页面刷新一致性、sheet 视口定位、响应式布局和一期禁写边界逐项复核；最终 Critical / Important / Minor = 0 / 0 / 0
 - T3-07 开始时间：2026-07-26T09:23:16+08:00；基线提交：`99a14ff`
 - T3-07 完成时间：2026-07-26T09:47:21+08:00
 - T3-07 RED：先从缺失 `device.js` 数据边界、设备状态机、实时 / 趋势页面和图表契约起步，覆盖点类型与 DI mapper、规则阈值、backfill 来源、时间顺序 / 容量、WS 首帧鉴权与频道隔离、事件时间合并、上海时间范围和一期只读结构；真实浏览器继续复现实时曲线 Date 参数在请求前被拒、无单位高度令 ECharts 为 0 高，以及来源切换产生不可见单点段
@@ -186,6 +194,8 @@
 
 ## 最近验证（2026-07-26）
 
+- T3-08 / Sprint 3 回归 → Python pytest 422/422（backend + Mock）、前端 12 项源码契约 + 47 项 Vitest/jsdom 运行时回归、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
+- 实际 Vite / Mock 移动端 → 393×852 与 430×932 的总览、实时、趋势、更多逐页对照通过；全屏点位 sheet、三档曲线、只读规则、四 tab、safe-area 与最小点击区符合原型且无 EMS 写入口。
 - T3-07 回归 → Python pytest 422/422（backend + Mock）、前端 12 项源码契约 + 42 项 Vitest/jsdom 运行时回归、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
 - 实际 Vite / Mock → 设备频道实时值更新，1h / 6h / 24h 与 24h / 7d / 30d 曲线成功；实时 / 趋势在 1440×900 和 1366×768 无横向溢出，AO / 规则只读且无 EMS 写入口。
 - T3-06 回归 → Python pytest 422/422（backend + Mock）、前端 12 项源码契约 + 32 项 Vitest/jsdom 运行时回归、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
@@ -205,7 +215,7 @@
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
 | Sprint 2 | DONE | T2-07 | A5 断线恢复、补数 / 对账、自监控恢复、真实 Compose 与终审通过 |
-| Sprint 3 | IN_PROGRESS | T3-07 | 设备详情、实时 / 历史曲线、Mock WebSocket、双桌面视口与全量 CI 通过；下一项 T3-08 |
+| Sprint 3 | DONE | T3-08 | desktop / mobile 看数、Mock WebSocket、双桌面与双移动视口、完整手势和全量 CI 通过 |
 | Sprint 4 | NOT_STARTED | — | — |
 | Sprint 5 | NOT_STARTED | — | — |
 | Sprint 6 | NOT_STARTED | — | — |

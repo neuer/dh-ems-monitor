@@ -8,6 +8,7 @@ import UiButton from "../components/base/UiButton.vue";
 import UiCard from "../components/base/UiCard.vue";
 import UiTag from "../components/base/UiTag.vue";
 import { useOverviewStore } from "../stores/overview.js";
+import { useMobileRefresh } from "../utils/mobileGestures.js";
 import { formatShanghaiTime } from "../utils/time.js";
 
 defineOptions({ name: "OverviewView" });
@@ -186,6 +187,7 @@ function retry() {
   void store.start();
 }
 
+useMobileRefresh(() => store.manualRefresh());
 </script>
 
 <template>

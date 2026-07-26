@@ -180,7 +180,7 @@ export const useOverviewStore = defineStore("overview", {
         this.realtime !== "live" ||
         this.snapshotSyncGeneration === generation
       ) {
-        return;
+        return false;
       }
       this.snapshotSyncGeneration = generation;
       const bufferedEvents = [];
@@ -200,14 +200,29 @@ export const useOverviewStore = defineStore("overview", {
         this.bufferedEvents = [];
         this.syncInterface();
         if (bufferedEvents.length > 0) this.scheduleRefresh();
+        return true;
       } catch {
         // The WebSocket remains live; expose the snapshot error without
         // incorrectly turning a healthy realtime connection stale.
+        return false;
       } finally {
         if (this.snapshotSyncGeneration === generation) {
           this.snapshotSyncGeneration = null;
         }
       }
+    },
+    async manualRefresh() {
+      if (
+        !this.stopped &&
+        this.realtime === "live"
+      ) {
+        const refreshed = await this.backgroundRefresh(
+          this.connectionGeneration,
+        );
+        if (!refreshed) throw new Error("overview refresh failed");
+        return;
+      }
+      await this.refresh();
     },
     receiveEvent(event, generation = this.connectionGeneration) {
       if (generation !== this.connectionGeneration || this.stopped) {

@@ -119,4 +119,10 @@ onBeforeUnmount(() => {
   color: var(--color-disabled);
   font-size: 13px;
 }
+
+@media (max-width: 639px) {
+  .trend-chart__canvas {
+    touch-action: pan-y;
+  }
+}
 </style>

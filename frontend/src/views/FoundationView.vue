@@ -14,10 +14,12 @@ import {
   UiTag,
 } from "../components/base/index.js";
 import { moreNavigation } from "../components/shell/navigation.js";
+import { useAuthStore } from "../stores/auth.js";
 
 defineOptions({ name: "FoundationView" });
 
 const route = useRoute();
+const authStore = useAuthStore();
 const selectedStatus = ref("全部");
 const modalOpen = ref(false);
 const expandedIds = ref(new Set(["root", "building"]));
@@ -26,6 +28,12 @@ const desktopToast = ref("");
 let desktopToastTimer = null;
 
 const isMore = computed(() => route.name === "more");
+const profileInitial = computed(
+  () =>
+    authStore.user?.display_name?.trim().charAt(0) ||
+    authStore.user?.username?.trim().charAt(0).toUpperCase() ||
+    "运",
+);
 const statuses = ["全部", "未受理", "处理中", "已确认"];
 const columns = [
   { key: "level", label: "级别", width: "76px" },
@@ -145,10 +153,18 @@ onBeforeUnmount(() => window.clearTimeout(desktopToastTimer));
       </div>
     </section>
     <div class="more-view__profile">
-      <span>运</span>
+      <span>{{ profileInitial }}</span>
       <div>
-        <strong>运维值班</strong>
-        <small>一期只读 · 平台已连接</small>
+        <strong>
+          {{ authStore.user?.display_name || "运维值班" }} ·
+          {{ authStore.user?.username || "—" }}
+        </strong>
+        <small>
+          {{
+            authStore.user?.role === "admin" ? "管理员" : "查看者"
+          }}
+          · 一期只读
+        </small>
       </div>
       <StatusDot tone="success" pulse />
     </div>

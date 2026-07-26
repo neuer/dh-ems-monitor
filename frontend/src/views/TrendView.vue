@@ -10,6 +10,7 @@ import { buildPointChartOption } from "../charts/pointChart.js";
 import StatusDot from "../components/base/StatusDot.vue";
 import TrendChart from "../components/base/TrendChart.vue";
 import { useTrendStore } from "../stores/trends.js";
+import { useMobileRefresh } from "../utils/mobileGestures.js";
 
 defineOptions({ name: "TrendView" });
 
@@ -105,6 +106,8 @@ function pointColor(point) {
   if (point.spot_type === 3) return "#2f8fed";
   return "#0f9d8f";
 }
+
+useMobileRefresh(() => store.refresh());
 
 onMounted(() => {
   void store.start({
@@ -591,16 +594,7 @@ onBeforeUnmount(() => store.stop());
   }
 
   .trend-device {
-    width: 100%;
-    max-width: none;
-    margin: 0;
-    padding: 0 14px;
-  }
-
-  .trend-device select {
-    width: 100%;
-    max-width: none;
-    min-height: 44px;
+    display: none;
   }
 
   .trend-segments,

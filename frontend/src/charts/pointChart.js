@@ -47,8 +47,18 @@ export function buildPointChartOption(point, series) {
     },
     tooltip: {
       trigger: "axis",
+      triggerOn: "mousemove|click",
       renderMode: "richText",
-      axisPointer: { type: "line", snap: true },
+      axisPointer: {
+        type: "line",
+        snap: true,
+        lineStyle: {
+          color,
+          width: 1.2,
+          type: "dashed",
+          opacity: 0.55,
+        },
+      },
       valueFormatter: (value) =>
         point.spot_type === 2
           ? point.mapperValues?.[String(value)] ?? String(value)
@@ -106,6 +116,14 @@ export function buildPointChartOption(point, series) {
             : "solid",
       },
       itemStyle: { color },
+      emphasis: {
+        scale: 7,
+        itemStyle: {
+          color: "#fff",
+          borderColor: color,
+          borderWidth: 2.5,
+        },
+      },
       areaStyle:
         run.source === "realtime" || run.source === "aggregate"
           ? { color, opacity: 0.08 }

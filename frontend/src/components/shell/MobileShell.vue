@@ -1,10 +1,21 @@
 <script setup>
 import { storeToRefs } from "pinia";
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  provide,
+  ref,
+} from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { useInterfaceStore } from "../../stores/interface.js";
 import { formatShanghaiTime } from "../../utils/time.js";
+import {
+  MOBILE_REFRESH_KEY,
+  pullOffset,
+  shouldTriggerRefresh,
+} from "../../utils/mobileGestures.js";
 import BrandMark from "./BrandMark.vue";
 import NavIcon from "./NavIcon.vue";
 import { mobileNavigation } from "./navigation.js";
@@ -16,11 +27,52 @@ const router = useRouter();
 const interfaceStore = useInterfaceStore();
 const { activeAlarmCount } = storeToRefs(interfaceStore);
 const now = ref(new Date());
+const pull = ref(0);
+const refreshing = ref(false);
+const refreshMessage = ref("");
+const refreshHandler = ref(null);
 let timer = null;
+let refreshMessageTimer = null;
+let pullGesture = null;
 
 const moreRouteNames = new Set(["more", "trends", "history"]);
+const mobileTitles = {
+  overview: ["监控总览", "OVERVIEW"],
+  alarms: ["告警中心", "ALARM CENTER"],
+  realtime: ["实时数据", "REALTIME"],
+  more: ["更多", "MORE"],
+  trends: ["历史趋势", "TREND ANALYSIS"],
+  history: ["历史告警查询", "ALARM HISTORY"],
+};
 const showBack = computed(() => ["trends", "history"].includes(String(route.name)));
 const mobileTime = computed(() => formatShanghaiTime(now.value));
+const mobileTitle = computed(
+  () => mobileTitles[String(route.name)]?.[0] || route.meta.title,
+);
+const mobileTitleEn = computed(
+  () => mobileTitles[String(route.name)]?.[1] || route.meta.titleEn,
+);
+const pullLabel = computed(() => {
+  if (refreshing.value) return "正在刷新…";
+  return shouldTriggerRefresh(pull.value) ? "释放刷新" : "下拉刷新";
+});
+const pullStyle = computed(() => ({
+  "--pull-distance": `${pull.value}px`,
+  transform: `translate(-50%, ${Math.max(0, pull.value - 38)}px)`,
+  opacity: String(Math.min(1, pull.value / 30)),
+  transition: pullGesture
+    ? "none"
+    : "transform .25s ease, opacity .25s ease",
+}));
+
+provide(MOBILE_REFRESH_KEY, (handler) => {
+  refreshHandler.value = handler;
+  return () => {
+    if (refreshHandler.value === handler) {
+      refreshHandler.value = null;
+    }
+  };
+});
 
 function active(name) {
   return name === "more" ? moreRouteNames.has(String(route.name)) : route.name === name;
@@ -30,13 +82,103 @@ function back() {
   router.push({ name: "more" });
 }
 
+function touchPoint(event) {
+  const touch = event.touches?.[0];
+  if (
+    !touch ||
+    !Number.isFinite(touch.clientX) ||
+    !Number.isFinite(touch.clientY)
+  ) {
+    return null;
+  }
+  return { x: touch.clientX, y: touch.clientY };
+}
+
+function scrollTarget(start, root) {
+  let element = start instanceof Element ? start : root;
+  while (element && element !== root) {
+    const style = window.getComputedStyle(element);
+    if (
+      /(auto|scroll)/.test(style.overflowY) &&
+      element.scrollHeight > element.clientHeight
+    ) {
+      return element;
+    }
+    element = element.parentElement;
+  }
+  return root;
+}
+
+function startPull(event) {
+  if (refreshing.value || !refreshHandler.value) return;
+  const point = touchPoint(event);
+  if (!point) return;
+  const target = scrollTarget(event.target, event.currentTarget);
+  pullGesture = {
+    target,
+    startX: point.x,
+    startY: point.y,
+    enabled: target.scrollTop <= 0,
+  };
+}
+
+function movePull(event) {
+  if (!pullGesture?.enabled || refreshing.value) return;
+  const point = touchPoint(event);
+  if (!point) return;
+  const deltaX = point.x - pullGesture.startX;
+  const deltaY = point.y - pullGesture.startY;
+  if (Math.abs(deltaX) > Math.abs(deltaY) + 6) {
+    pull.value = 0;
+    pullGesture = null;
+    return;
+  }
+  if (deltaY > 0 && pullGesture.target.scrollTop <= 0) {
+    if (event.cancelable) event.preventDefault();
+    pull.value = pullOffset(deltaY);
+  } else if (pull.value) {
+    pull.value = 0;
+  }
+}
+
+async function endPull() {
+  const shouldRefresh = shouldTriggerRefresh(pull.value);
+  pullGesture = null;
+  if (!shouldRefresh || !refreshHandler.value) {
+    pull.value = 0;
+    return;
+  }
+  pull.value = 50;
+  refreshing.value = true;
+  const handler = refreshHandler.value;
+  try {
+    await handler();
+    refreshMessage.value = `已更新 · ${formatShanghaiTime(
+      new Date(),
+      true,
+    )}`;
+  } catch {
+    refreshMessage.value = "刷新失败，请稍后重试";
+  } finally {
+    pull.value = 0;
+    refreshing.value = false;
+    window.clearTimeout(refreshMessageTimer);
+    refreshMessageTimer = window.setTimeout(() => {
+      refreshMessage.value = "";
+    }, 2_200);
+  }
+}
+
 onMounted(() => {
   timer = window.setInterval(() => {
     now.value = new Date();
   }, 1000);
 });
 
-onBeforeUnmount(() => window.clearInterval(timer));
+onBeforeUnmount(() => {
+  window.clearInterval(timer);
+  window.clearTimeout(refreshMessageTimer);
+});
 </script>
 
 <template>
@@ -64,8 +206,8 @@ onBeforeUnmount(() => window.clearInterval(timer));
       </button>
       <BrandMark v-else />
       <div class="mobile-shell__title">
-        <strong>{{ route.meta.title }}</strong>
-        <span>{{ route.meta.titleEn }}</span>
+        <strong>{{ mobileTitle }}</strong>
+        <span>{{ mobileTitleEn }}</span>
       </div>
       <RouterLink :to="{ name: 'alarms' }" class="mobile-shell__alarm-link" aria-label="告警中心">
         <NavIcon name="alarm" :size="21" />
@@ -75,9 +217,41 @@ onBeforeUnmount(() => window.clearInterval(timer));
       </RouterLink>
     </header>
 
-    <main class="mobile-shell__content">
+    <main
+      class="mobile-shell__content"
+      @touchstart="startPull"
+      @touchmove="movePull"
+      @touchend="endPull"
+      @touchcancel="endPull"
+    >
+      <div
+        v-if="pull > 0 || refreshing"
+        class="mobile-shell__pull"
+        :style="pullStyle"
+        aria-live="polite"
+      >
+        <span
+          v-if="refreshing"
+          class="mobile-shell__pull-spinner"
+          aria-hidden="true"
+        />
+        <span v-else class="mobile-shell__pull-arrow" aria-hidden="true">
+          ↓
+        </span>
+        <strong>{{ pullLabel }}</strong>
+      </div>
       <slot />
     </main>
+
+    <Transition name="mobile-shell-toast">
+      <div
+        v-if="refreshMessage"
+        class="mobile-shell__toast"
+        role="status"
+      >
+        {{ refreshMessage }}
+      </div>
+    </Transition>
 
     <nav class="mobile-shell__tabs" aria-label="移动端主导航">
       <RouterLink
@@ -183,7 +357,7 @@ onBeforeUnmount(() => window.clearInterval(timer));
   flex: none;
   align-items: center;
   gap: 12px;
-  padding: 13px 18px;
+  padding: 8px 18px;
   background: var(--color-sidebar);
   color: var(--color-sidebar-strong);
 }
@@ -256,11 +430,82 @@ onBeforeUnmount(() => window.clearInterval(timer));
 }
 
 .mobile-shell__content {
+  position: relative;
   min-height: 0;
   flex: 1;
   overflow: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+}
+
+.mobile-shell__pull {
+  position: absolute;
+  z-index: 36;
+  top: 6px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  padding: 7px 15px;
+  background: #fff;
+  box-shadow: 0 4px 14px rgba(20, 32, 50, 0.12);
+  color: var(--color-ink-secondary);
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.mobile-shell__pull strong {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mobile-shell__pull-arrow {
+  color: var(--color-primary);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.mobile-shell__pull-spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid #d4dae2;
+  border-top-color: var(--color-primary);
+  border-radius: 50%;
+  animation: mobile-pull-spin 0.8s linear infinite;
+}
+
+.mobile-shell__toast {
+  position: absolute;
+  z-index: 55;
+  right: 16px;
+  bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  left: 16px;
+  border-radius: var(--radius-panel);
+  padding: 12px 16px;
+  background: rgba(13, 21, 38, 0.94);
+  box-shadow: var(--shadow-sheet);
+  color: var(--color-sidebar-strong);
+  font-size: 13px;
+  text-align: center;
+}
+
+.mobile-shell-toast-enter-active,
+.mobile-shell-toast-leave-active {
+  transition: opacity 0.2s ease;
+}
+
+.mobile-shell-toast-enter-from,
+.mobile-shell-toast-leave-to {
+  opacity: 0;
+}
+
+@keyframes mobile-pull-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .mobile-shell__tabs {

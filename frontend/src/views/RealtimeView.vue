@@ -1,5 +1,10 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+} from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import {
@@ -11,6 +16,11 @@ import StatusDot from "../components/base/StatusDot.vue";
 import TrendChart from "../components/base/TrendChart.vue";
 import { useDeviceStore } from "../stores/device.js";
 import {
+  edgeSwipeOffset,
+  shouldCloseEdgeSwipe,
+  useMobileRefresh,
+} from "../utils/mobileGestures.js";
+import {
   formatShanghaiDate,
   formatShanghaiTime,
 } from "../utils/time.js";
@@ -20,6 +30,9 @@ defineOptions({ name: "RealtimeView" });
 const route = useRoute();
 const router = useRouter();
 const store = useDeviceStore();
+const sheetOffset = ref(0);
+const sheetDragging = ref(false);
+let sheetGesture = null;
 const rangeOptions = [
   { value: "1h", label: "近 1 小时" },
   { value: "6h", label: "近 6 小时" },
@@ -47,6 +60,15 @@ const statistics = computed(() => {
   }
   return seriesStatistics(store.series, store.selectedPoint);
 });
+const pointSheetStyle = computed(() => ({
+  transform: `translateX(${sheetOffset.value}px)`,
+  transition: sheetDragging.value
+    ? "none"
+    : "transform .24s cubic-bezier(.4,0,.2,1)",
+  boxShadow: sheetOffset.value
+    ? "-14px 0 34px rgba(0,0,0,.22)"
+    : undefined,
+}));
 
 function queryValue(value) {
   const candidate = Array.isArray(value) ? value[0] : value;
@@ -124,6 +146,82 @@ function emptyChartOption() {
     series: [],
   };
 }
+
+async function refreshMobile() {
+  if (!store.selectedDeviceId) {
+    await store.start({
+      deviceId: queryValue(route.query.device),
+      pointId: queryValue(route.query.point),
+    });
+    if (store.error) throw new Error("device refresh failed");
+    return;
+  }
+  await store.refreshSnapshot(store.generation);
+  if (store.error === "设备快照暂时不可用") {
+    throw new Error("device refresh failed");
+  }
+}
+
+function sheetTouch(event) {
+  const touch = event.touches?.[0];
+  if (
+    !touch ||
+    !Number.isFinite(touch.clientX) ||
+    !Number.isFinite(touch.clientY)
+  ) {
+    return null;
+  }
+  return { x: touch.clientX, y: touch.clientY };
+}
+
+function startSheetSwipe(event) {
+  const touch = sheetTouch(event);
+  if (!touch) return;
+  const left = event.currentTarget.getBoundingClientRect().left;
+  const initial = edgeSwipeOffset({
+    startX: touch.x,
+    startY: touch.y,
+    currentX: touch.x,
+    currentY: touch.y,
+    left,
+  });
+  if (initial === null) return;
+  sheetGesture = {
+    startX: touch.x,
+    startY: touch.y,
+    left,
+  };
+  sheetDragging.value = true;
+}
+
+function moveSheetSwipe(event) {
+  if (!sheetGesture) return;
+  const touch = sheetTouch(event);
+  if (!touch) return;
+  const offset = edgeSwipeOffset({
+    ...sheetGesture,
+    currentX: touch.x,
+    currentY: touch.y,
+  });
+  if (offset === null) {
+    sheetGesture = null;
+    sheetDragging.value = false;
+    sheetOffset.value = 0;
+    return;
+  }
+  if (offset > 0 && event.cancelable) event.preventDefault();
+  sheetOffset.value = offset;
+}
+
+function endSheetSwipe() {
+  const close = shouldCloseEdgeSwipe(sheetOffset.value);
+  sheetGesture = null;
+  sheetDragging.value = false;
+  sheetOffset.value = 0;
+  if (close) void selectPoint(null);
+}
+
+useMobileRefresh(refreshMobile);
 
 onMounted(() => {
   void store.start({
@@ -230,7 +328,15 @@ onBeforeUnmount(() => store.stop());
         >
           <span class="point-row__identity">
             <strong>{{ point.name }}</strong>
-            <small>{{ point.resource_id }}</small>
+            <small class="point-row__desktop-id">
+              {{ point.resource_id }}
+            </small>
+            <span class="point-row__mobile-meta">
+              <span class="point-type" :style="point.spotTypeStyle">
+                {{ point.spotTypeName }}
+              </span>
+              <small>{{ point.resource_id }}</small>
+            </span>
           </span>
           <span class="point-type" :style="point.spotTypeStyle">
             {{ point.spotTypeName }}
@@ -256,7 +362,12 @@ onBeforeUnmount(() => store.stop());
     <aside
       class="point-detail"
       :class="{ 'point-detail--open': store.selectedPoint }"
+      :style="pointSheetStyle"
       aria-label="测点详情"
+      @touchstart="startSheetSwipe"
+      @touchmove="moveSheetSwipe"
+      @touchend="endSheetSwipe"
+      @touchcancel="endSheetSwipe"
     >
       <template v-if="store.selectedPoint">
         <div class="point-detail__mobile-heading">
@@ -642,6 +753,10 @@ onBeforeUnmount(() => store.stop());
   display: flex;
   min-width: 0;
   flex-direction: column;
+}
+
+.point-row__mobile-meta {
+  display: none;
 }
 
 .point-row__identity strong,
@@ -1060,8 +1175,31 @@ onBeforeUnmount(() => store.stop());
     max-width: 190px;
   }
 
-  .point-type {
+  .point-row > .point-type {
     display: none;
+  }
+
+  .point-row__desktop-id {
+    display: none;
+  }
+
+  .point-row__mobile-meta {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 7px;
+    margin-top: 4px;
+  }
+
+  .point-row__mobile-meta .point-type {
+    display: inline-flex;
+    flex: none;
+    padding: 1px 7px;
+    font-size: 10px;
+  }
+
+  .point-row__mobile-meta small {
+    min-width: 0;
   }
 
   .point-value {
@@ -1075,11 +1213,13 @@ onBeforeUnmount(() => store.stop());
   }
 
   .point-detail {
-    position: absolute;
+    position: fixed;
     z-index: 40;
     inset: 0;
     display: none;
-    width: 100%;
+    width: min(100%, var(--mobile-content-width));
+    height: 100dvh;
+    margin: 0 auto;
     border-left: 0;
     background: var(--color-canvas);
   }

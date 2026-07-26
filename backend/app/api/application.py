@@ -22,6 +22,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SecretStr,
     field_validator,
     model_validator,
 )
@@ -71,7 +72,9 @@ from app.collector.config_sync import (
     SyncJobResult,
 )
 from app.collector.hooks import RedisSessionHooks
+from app.collector.monitoring import PlatformAlarmPublisher
 from app.core.config import Settings, get_settings
+from app.core.credentials import CredentialCipher, CredentialError
 from app.core.database import Database
 from app.services.silences import (
     DatabaseSilenceRepository,
@@ -79,6 +82,18 @@ from app.services.silences import (
     SilenceRuleNotFoundError,
     SilenceRuleService,
     SilenceScopeNotFoundError,
+)
+from app.services.webhook_security import WebhookTargetValidator
+from app.services.webhooks import (
+    DatabaseWebhookEndpointService,
+    DatabaseWebhookRouter,
+    InvalidWebhookEndpointError,
+    WebhookEndpointNotFoundError,
+)
+from app.worker.webhooks import (
+    PlatformWebhookHealthReporter,
+    WebhookDeliveryPipeline,
+    WebhookHttpSender,
 )
 
 
@@ -215,6 +230,38 @@ class SilenceServiceProtocol(Protocol):
         q: str,
         limit: int,
     ) -> list[dict[str, str]]: ...
+
+
+class WebhookServiceProtocol(Protocol):
+    async def list(self) -> list[dict[str, Any]]: ...
+
+    async def create(self, **kwargs: Any) -> dict[str, Any]: ...
+
+    async def update(
+        self,
+        endpoint_id: int,
+        **kwargs: Any,
+    ) -> dict[str, Any]: ...
+
+    async def delete(
+        self,
+        endpoint_id: int,
+        **kwargs: Any,
+    ) -> dict[str, bool]: ...
+
+    async def test(
+        self,
+        endpoint_id: int,
+        **kwargs: Any,
+    ) -> dict[str, Any]: ...
+
+    async def deliveries(
+        self,
+        endpoint_id: int,
+        *,
+        page: int,
+        page_size: int,
+    ) -> dict[str, Any]: ...
 
 
 class WebSocketGatewayProtocol(Protocol):
@@ -379,6 +426,84 @@ class QuickSilenceRequest(BaseModel):
         return normalized
 
 
+class WebhookEndpointCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=128)
+    url: str = Field(min_length=1, max_length=2_048)
+    secret: SecretStr
+    enabled: bool = True
+    level_filter: list[int] = Field(
+        default_factory=lambda: [1, 2, 3, 4, 5],
+        min_length=1,
+        max_length=5,
+    )
+    event_filter: list[
+        Literal["occur", "recover", "ack"]
+    ] = Field(
+        default_factory=lambda: ["occur", "recover", "ack"],
+        min_length=1,
+        max_length=3,
+    )
+
+    @field_validator("name", "url")
+    @classmethod
+    def normalize_webhook_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if (
+            not normalized
+            or any(ord(character) < 32 for character in normalized)
+        ):
+            raise ValueError("invalid webhook text")
+        return normalized
+
+    @field_validator("secret")
+    @classmethod
+    def validate_webhook_secret(
+        cls,
+        value: SecretStr,
+    ) -> SecretStr:
+        plaintext = value.get_secret_value()
+        if (
+            not 16 <= len(plaintext.encode("utf-8")) <= 1_024
+            or not plaintext.strip()
+            or any(ord(character) < 32 for character in plaintext)
+        ):
+            raise ValueError("invalid webhook secret")
+        return value
+
+    @model_validator(mode="after")
+    def validate_webhook_filters(
+        self,
+    ) -> WebhookEndpointCreateRequest:
+        if (
+            len(set(self.level_filter)) != len(self.level_filter)
+            or any(
+                isinstance(level, bool) or not 1 <= level <= 5
+                for level in self.level_filter
+            )
+            or len(set(self.event_filter)) != len(self.event_filter)
+        ):
+            raise ValueError("invalid webhook filters")
+        return self
+
+
+class WebhookEndpointUpdateRequest(WebhookEndpointCreateRequest):
+    secret: SecretStr | None = None
+
+    @field_validator("secret")
+    @classmethod
+    def validate_optional_webhook_secret(
+        cls,
+        value: SecretStr | None,
+    ) -> SecretStr | None:
+        if value is None:
+            return None
+        return WebhookEndpointCreateRequest.validate_webhook_secret(
+            value
+        )
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -398,6 +523,7 @@ def create_app(
     overview_service: OverviewServiceProtocol | None = None,
     alarm_service: AlarmServiceProtocol | None = None,
     silence_service: SilenceServiceProtocol | None = None,
+    webhook_service: WebhookServiceProtocol | None = None,
     websocket_gateway: WebSocketGatewayProtocol | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
@@ -414,6 +540,7 @@ def create_app(
     resolved_overview_service = overview_service
     resolved_alarm_service = alarm_service
     resolved_silence_service = silence_service
+    resolved_webhook_service = webhook_service
     resolved_websocket_gateway = websocket_gateway
     resolved_token_codec = token_codec or JwtCodec(
         secret=resolved_settings.jwt_secret.get_secret_value(),
@@ -476,7 +603,10 @@ def create_app(
         )
     if resolved_alarm_service is None:
         resolved_alarm_service = AlarmQueryService(
-            repository=DatabaseAlarmRepository(resolved_database),
+            repository=DatabaseAlarmRepository(
+                resolved_database,
+                webhook_router=DatabaseWebhookRouter(),
+            ),
             publisher=RedisAlarmEventPublisher(active_redis),
         )
     if resolved_silence_service is None:
@@ -505,10 +635,15 @@ def create_app(
                 await resolved_websocket_gateway.stop()
             finally:
                 try:
-                    if owns_redis:
-                        await active_redis.aclose()
+                    sender = app.state.webhook_sender
+                    if sender is not None:
+                        await sender.aclose()
                 finally:
-                    await resolved_database.dispose()
+                    try:
+                        if owns_redis:
+                            await active_redis.aclose()
+                    finally:
+                        await resolved_database.dispose()
 
     app = FastAPI(
         title="动环监控平台",
@@ -525,6 +660,9 @@ def create_app(
     app.state.overview_service = resolved_overview_service
     app.state.alarm_service = resolved_alarm_service
     app.state.silence_service = resolved_silence_service
+    app.state.webhook_service = resolved_webhook_service
+    app.state.webhook_sender = None
+    app.state.redis = active_redis
     app.state.websocket_gateway = resolved_websocket_gateway
 
     @app.exception_handler(RequestValidationError)
@@ -893,6 +1031,90 @@ def create_app(
             )
         )
 
+    @app.get("/api/v1/webhooks")
+    async def webhook_endpoints(
+        _principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> list[dict[str, Any]]:
+        return await _webhook_response(
+            _webhook_service(app).list()
+        )
+
+    @app.post(
+        "/api/v1/webhooks",
+        status_code=status.HTTP_201_CREATED,
+    )
+    async def create_webhook_endpoint(
+        payload: WebhookEndpointCreateRequest,
+        request: Request,
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await _webhook_response(
+            _webhook_service(app).create(
+                **payload.model_dump(),
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
+    @app.put("/api/v1/webhooks/{endpoint_id}")
+    async def update_webhook_endpoint(
+        payload: WebhookEndpointUpdateRequest,
+        request: Request,
+        endpoint_id: int = Path(ge=1),
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await _webhook_response(
+            _webhook_service(app).update(
+                endpoint_id,
+                **payload.model_dump(),
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
+    @app.delete("/api/v1/webhooks/{endpoint_id}")
+    async def delete_webhook_endpoint(
+        request: Request,
+        endpoint_id: int = Path(ge=1),
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, bool]:
+        return await _webhook_response(
+            _webhook_service(app).delete(
+                endpoint_id,
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
+    @app.post("/api/v1/webhooks/{endpoint_id}/test")
+    async def test_webhook_endpoint(
+        request: Request,
+        endpoint_id: int = Path(ge=1),
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await _webhook_response(
+            _webhook_service(app).test(
+                endpoint_id,
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
+    @app.get("/api/v1/webhooks/{endpoint_id}/deliveries")
+    async def webhook_deliveries(
+        endpoint_id: int = Path(ge=1),
+        page: int = Query(default=1, ge=1, le=1_000_000),
+        page_size: int = Query(default=20, ge=1, le=200),
+        _principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        return await _webhook_response(
+            _webhook_service(app).deliveries(
+                endpoint_id,
+                page=page,
+                page_size=page_size,
+            )
+        )
+
     @app.post("/api/v1/system/sync")
     async def manual_config_sync(
         request: Request,
@@ -1091,4 +1313,60 @@ async def _silence_response(operation: Awaitable[Any]) -> Any:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="silence operation unavailable",
+        ) from None
+
+
+def _webhook_service(app: FastAPI) -> WebhookServiceProtocol:
+    service = app.state.webhook_service
+    if service is not None:
+        return service
+    try:
+        validator = WebhookTargetValidator()
+        sender = WebhookHttpSender(validator=validator)
+        redis = app.state.redis
+        pipeline = WebhookDeliveryPipeline(
+            database=app.state.database,
+            cipher=CredentialCipher(app.state.settings.secret_key),
+            sender=sender,
+            reporter=(
+                None
+                if redis is None
+                else PlatformWebhookHealthReporter(
+                    PlatformAlarmPublisher(redis=redis)
+                )
+            ),
+        )
+        service = DatabaseWebhookEndpointService(
+            database=app.state.database,
+            cipher=CredentialCipher(app.state.settings.secret_key),
+            validator=validator,
+            delivery_executor=pipeline,
+        )
+    except (CredentialError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="webhook service unavailable",
+        ) from None
+    app.state.webhook_sender = sender
+    app.state.webhook_service = service
+    return service
+
+
+async def _webhook_response(operation: Awaitable[Any]) -> Any:
+    try:
+        return await operation
+    except WebhookEndpointNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="webhook endpoint not found",
+        ) from None
+    except InvalidWebhookEndpointError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="invalid webhook endpoint",
+        ) from None
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="webhook operation unavailable",
         ) from None

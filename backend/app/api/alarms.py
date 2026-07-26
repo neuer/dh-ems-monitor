@@ -117,6 +117,14 @@ class AlarmEventPublisher(Protocol):
     async def publish(self, mutation: AlarmMutation) -> None: ...
 
 
+class AlarmWebhookRouter(Protocol):
+    async def route_ack(
+        self,
+        session: Any,
+        rows: list[dict[str, Any]],
+    ) -> int: ...
+
+
 class DatabaseProvider(Protocol):
     def session(self) -> Any: ...
 
@@ -147,8 +155,14 @@ _EVENT_TYPE_NAMES = {
 class DatabaseAlarmRepository:
     """Read bounded alarm pages and their timeline source records."""
 
-    def __init__(self, database: DatabaseProvider) -> None:
+    def __init__(
+        self,
+        database: DatabaseProvider,
+        *,
+        webhook_router: AlarmWebhookRouter | None = None,
+    ) -> None:
         self._database = database
+        self._webhook_router = webhook_router
 
     async def list_alarms(
         self,
@@ -363,11 +377,8 @@ class DatabaseAlarmRepository:
         async with self._database.session() as session:
             selected_result = await session.execute(
                 text(
-                    """
-                    SELECT
-                      a.guid, a.acked, a.ack_by, a.ack_time, a.ack_note,
-                      a.recovered, a.manual_closed,
-                      a.closed_by, a.closed_time, a.closed_note
+                    f"""
+                    SELECT {_ALARM_FIELDS}
                     FROM alarms AS a
                     WHERE a.guid = ANY(CAST(:guids AS text[]))
                       AND a.occurred
@@ -464,6 +475,20 @@ class DatabaseAlarmRepository:
                 now=occurred_at,
                 detail="alarm_acked",
             )
+            if self._webhook_router is not None:
+                await self._webhook_router.route_ack(
+                    session,
+                    [
+                        {
+                            **selected[guid],
+                            "acked": True,
+                            "ack_by": username,
+                            "ack_time": occurred_at,
+                            "ack_note": note,
+                        }
+                        for guid in changed
+                    ],
+                )
             await session.commit()
         timestamp = occurred_at.isoformat()
         return tuple(

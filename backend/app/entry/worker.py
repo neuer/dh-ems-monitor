@@ -13,6 +13,8 @@ from app.core.database import Database
 from app.core.logging import configure_logging
 from app.collector.monitoring import PlatformAlarmPublisher
 from app.services.silences import DatabaseSilenceMatcher
+from app.services.webhook_security import WebhookTargetValidator
+from app.services.webhooks import DatabaseWebhookRouter
 from app.worker.alarm_consumer import (
     AlarmStreamConsumer,
     DatabaseAlarmRepository,
@@ -34,6 +36,12 @@ from app.worker.notification_pipeline import (
 from app.worker.notifications import (
     NotificationAdapterFactory,
     NotificationAdapters,
+)
+from app.worker.webhooks import (
+    PlatformWebhookHealthReporter,
+    WebhookDeliveryPipeline,
+    WebhookDeliveryScheduler,
+    WebhookHttpSender,
 )
 
 
@@ -171,6 +179,7 @@ async def run_worker(
         )
     active_consumer = consumer
     notification_adapters: NotificationAdapters | None = None
+    webhook_sender: WebhookHttpSender | None = None
     active_shutdown = shutdown_event or asyncio.Event()
     loop = asyncio.get_running_loop()
     registered_signals = install_shutdown_handlers(
@@ -197,6 +206,20 @@ async def run_worker(
                     PlatformAlarmPublisher(redis=redis)
                 ),
             )
+            webhook_router = DatabaseWebhookRouter()
+            webhook_sender = WebhookHttpSender(
+                validator=WebhookTargetValidator()
+            )
+            webhook_pipeline = WebhookDeliveryPipeline(
+                database=active_database,
+                cipher=CredentialCipher(
+                    resolved_settings.secret_key
+                ),
+                sender=webhook_sender,
+                reporter=PlatformWebhookHealthReporter(
+                    PlatformAlarmPublisher(redis=redis)
+                ),
+            )
             active_consumer = WorkerConsumerGroup(
                 (
                     DataStreamConsumer(
@@ -214,6 +237,7 @@ async def run_worker(
                             notification_router=(
                                 notification_pipeline
                             ),
+                            webhook_router=webhook_router,
                         ),
                     ),
                     StormSummaryScheduler(
@@ -223,6 +247,9 @@ async def run_worker(
                     ),
                     NotificationPipelineScheduler(
                         pipeline=notification_pipeline,
+                    ),
+                    WebhookDeliveryScheduler(
+                        pipeline=webhook_pipeline,
                     ),
                 )
             )
@@ -247,7 +274,11 @@ async def run_worker(
                 try:
                     await redis.aclose()
                 finally:
-                    await active_database.dispose()
+                    try:
+                        if webhook_sender is not None:
+                            await webhook_sender.aclose()
+                    finally:
+                        await active_database.dispose()
         logger.info("worker stopped")
 
 

@@ -324,23 +324,66 @@ CREATE TABLE webhook_endpoints (
   event_filter  text[] NOT NULL DEFAULT '{occur,recover,ack}',
   fail_count    integer NOT NULL DEFAULT 0,      -- 连续失败 20 次自动停用
   disabled_note text,
-  created_at    timestamptz NOT NULL DEFAULT now()
+  created_by    text NOT NULL,
+  updated_by    text NOT NULL,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  updated_at    timestamptz NOT NULL DEFAULT now(),
+  deleted_at    timestamptz,
+  CONSTRAINT ck_webhook_endpoint_name CHECK (
+    char_length(name) BETWEEN 1 AND 128
+  ),
+  CONSTRAINT ck_webhook_endpoint_url CHECK (
+    char_length(url) BETWEEN 1 AND 2048
+  ),
+  CONSTRAINT ck_webhook_endpoint_fail_count CHECK (
+    fail_count >= 0
+  ),
+  CONSTRAINT ck_webhook_endpoint_filters CHECK (
+    cardinality(level_filter) BETWEEN 1 AND 5
+    AND level_filter <@ ARRAY[1,2,3,4,5]::smallint[]
+    AND cardinality(event_filter) BETWEEN 1 AND 3
+    AND event_filter <@ ARRAY['occur','recover','ack']::text[]
+  )
 );
 
 CREATE TABLE webhook_deliveries (
-  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  endpoint_id bigint NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
-  alarm_guid  text,
-  event       text NOT NULL,                     -- occur|recover|ack|test
-  status      text NOT NULL DEFAULT 'pending',   -- pending|retrying|sent|failed
-  attempt     smallint NOT NULL DEFAULT 0,
-  next_attempt_at timestamptz NOT NULL DEFAULT now(),
-  http_code   integer,
-  cost_ms     integer,
-  error       text,
-  created_at  timestamptz NOT NULL DEFAULT now(),
-  updated_at  timestamptz NOT NULL DEFAULT now()
+  id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  dedupe_key     text NOT NULL,
+  endpoint_id    bigint NOT NULL REFERENCES webhook_endpoints(id),
+  alarm_guid     text,
+  event          text NOT NULL,                  -- occur|recover|ack|test
+  body           text NOT NULL,                  -- canonical raw JSON, retries reuse exact bytes
+  status         text NOT NULL DEFAULT 'pending',-- pending|retrying|sent|failed
+  attempt        smallint NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz DEFAULT now(),
+  http_code      integer,
+  cost_ms        integer,
+  error          text,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT ck_webhook_deliveries_event CHECK (
+    event IN ('occur','recover','ack','test')
+  ),
+  CONSTRAINT ck_webhook_deliveries_status CHECK (
+    status IN ('pending','retrying','sent','failed')
+  ),
+  CONSTRAINT ck_webhook_deliveries_attempt CHECK (
+    attempt BETWEEN 0 AND 4
+  ),
+  CONSTRAINT ck_webhook_deliveries_body CHECK (
+    octet_length(body) BETWEEN 2 AND 65536
+  ),
+  CONSTRAINT ck_webhook_deliveries_due CHECK (
+    (status IN ('pending','retrying') AND next_attempt_at IS NOT NULL)
+    OR (status IN ('sent','failed') AND next_attempt_at IS NULL)
+  ),
+  CONSTRAINT ck_webhook_deliveries_alarm CHECK (
+    (event = 'test' AND alarm_guid IS NULL)
+    OR (event <> 'test' AND alarm_guid IS NOT NULL)
+  )
 );
+CREATE UNIQUE INDEX ux_webhook_deliveries_dedupe
+  ON webhook_deliveries(dedupe_key);
 CREATE INDEX idx_whd_time ON webhook_deliveries(created_at DESC);
 CREATE INDEX idx_whd_due ON webhook_deliveries(next_attempt_at, id)
   WHERE status IN ('pending', 'retrying');
@@ -449,6 +492,7 @@ INSERT INTO app_settings(key, value) VALUES
   ('backfill',       '{"batch_points":100,"batch_gap_s":2,"init_data_days":7,"init_alarm_days":30}'),
   ('reconcile',      '{"daily_at":"02:30"}'),
   ('voice',          '{"provider":"none","fallback":"sms"}'),
+  ('webhook',        '{"allowed_cidrs":["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"],"allowed_ports":[80,443]}'),
   ('wecom',          '{"mode":"group_robot","webhook_url":""}'),
   ('smtp',           '{"host":"","port":465,"user":"","password_enc":"","from":""}'),
   ('sms',            '{"base_url":"","app_key":"","app_secret_enc":""}');

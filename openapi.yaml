@@ -539,7 +539,7 @@ paths:
   /api/v1/webhooks:
     get:
       tags: [webhooks]
-      summary: Webhook 端点列表（FR-1001）
+      summary: Webhook 端点列表（FR-1001，仅管理员）
       responses:
         '200':
           content:
@@ -548,6 +548,9 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/WebhookEndpoint' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
     post:
       tags: [webhooks]
       summary: 新建端点（仅管理员，URL 限内网白名单）
@@ -555,9 +558,17 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/WebhookEndpoint' }
+            schema: { $ref: '#/components/schemas/WebhookEndpointCreate' }
       responses:
-        '200': { $ref: '#/components/responses/Ok' }
+        '201':
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookEndpoint' }
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/webhooks/{id}:
     put:
       tags: [webhooks]
@@ -566,15 +577,28 @@ paths:
       requestBody:
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/WebhookEndpoint' }
+            schema: { $ref: '#/components/schemas/WebhookEndpointUpdate' }
       responses:
-        '200': { $ref: '#/components/responses/Ok' }
+        '200':
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookEndpoint' }
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '404': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
     delete:
       tags: [webhooks]
       summary: 删除端点（仅管理员）
       parameters: [{ $ref: '#/components/parameters/NumId' }]
       responses:
         '200': { $ref: '#/components/responses/Ok' }
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '404': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/webhooks/{id}/test:
     post:
       tags: [webhooks]
@@ -586,6 +610,11 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/WebhookDelivery' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '404': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/webhooks/{id}/deliveries:
     get:
       tags: [webhooks]
@@ -607,6 +636,10 @@ paths:
                         type: array
                         items: { $ref: '#/components/schemas/WebhookDelivery' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '403': { $ref: '#/components/responses/Err' }
+        '404': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
 
   # ================= 导出 =================
   /api/v1/exports:
@@ -1344,26 +1377,81 @@ components:
         receiver: { type: string, minLength: 1 }
         text: { type: string, minLength: 1, maxLength: 500, description: 纯文本，不允许链接 }
 
-    WebhookEndpoint:
+    WebhookEndpointCreate:
       type: object
       required: [name, url, secret]
+      additionalProperties: false
       properties:
-        id: { type: integer, readOnly: true }
-        name: { type: string }
-        url: { type: string, format: uri, description: 仅 http/https；每次投递全量解析并校验内网 CIDR，禁止重定向 }
-        secret: { type: string, writeOnly: true, description: HMAC 密钥，返回时脱敏 }
+        name: { type: string, minLength: 1, maxLength: 128 }
+        url: { type: string, minLength: 1, maxLength: 2048, description: 仅 http/https；保存、测试和每次投递都全量解析 A/AAAA 并校验内网 CIDR，禁止重定向 }
+        secret: { type: string, minLength: 16, maxLength: 1024, writeOnly: true, description: HMAC 密钥，只写不读 }
         enabled: { type: boolean, default: true }
         level_filter:
           type: array
-          items: { type: integer }
+          minItems: 1
+          maxItems: 5
+          uniqueItems: true
+          default: [1, 2, 3, 4, 5]
+          items: { type: integer, minimum: 1, maximum: 5 }
+        event_filter:
+          type: array
+          minItems: 1
+          maxItems: 3
+          uniqueItems: true
+          default: [occur, recover, ack]
+          items: { type: string, enum: [occur, recover, ack] }
+
+    WebhookEndpointUpdate:
+      type: object
+      additionalProperties: false
+      required: [name, url, enabled, level_filter, event_filter]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 128 }
+        url: { type: string, minLength: 1, maxLength: 2048 }
+        secret:
+          type: string
+          minLength: 16
+          maxLength: 1024
+          nullable: true
+          writeOnly: true
+          description: 省略或 null 表示保留现有密钥
+        enabled: { type: boolean }
+        level_filter:
+          type: array
+          minItems: 1
+          maxItems: 5
+          uniqueItems: true
+          items: { type: integer, minimum: 1, maximum: 5 }
+        event_filter:
+          type: array
+          minItems: 1
+          maxItems: 3
+          uniqueItems: true
+          items: { type: string, enum: [occur, recover, ack] }
+
+    WebhookEndpoint:
+      type: object
+      required: [id, name, url, secret_configured, enabled, level_filter, event_filter, fail_count, disabled_note, created_at, updated_at]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        url: { type: string }
+        secret_configured: { type: boolean, enum: [true] }
+        enabled: { type: boolean }
+        level_filter:
+          type: array
+          items: { type: integer, minimum: 1, maximum: 5 }
         event_filter:
           type: array
           items: { type: string, enum: [occur, recover, ack] }
-        fail_count: { type: integer, readOnly: true }
-        disabled_note: { type: string, nullable: true, readOnly: true }
+        fail_count: { type: integer, minimum: 0 }
+        disabled_note: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
 
     WebhookDelivery:
       type: object
+      required: [id, endpoint_id, alarm_guid, event, status, attempt, next_attempt_at, http_code, cost_ms, error, created_at, updated_at]
       properties:
         id: { type: integer }
         endpoint_id: { type: integer }
@@ -1376,6 +1464,7 @@ components:
         cost_ms: { type: integer, nullable: true }
         error: { type: string, nullable: true }
         created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
 
     WebhookEvent:
       type: object
@@ -1386,7 +1475,17 @@ components:
       properties:
         event: { type: string, enum: [occur, recover, ack, test] }
         ts: { type: string, format: date-time }
-        alarm: { $ref: '#/components/schemas/Alarm' }
+        alarm:
+          nullable: true
+          allOf:
+            - { $ref: '#/components/schemas/Alarm' }
+          description: test 事件为 null
+        test:
+          type: object
+          nullable: true
+          properties:
+            endpoint_id: { type: integer }
+            name: { type: string }
 
     ExportJob:
       type: object

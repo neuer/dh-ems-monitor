@@ -286,6 +286,15 @@ class AlarmNotificationRouter(Protocol):
     ) -> int: ...
 
 
+class AlarmWebhookRouter(Protocol):
+    async def route_lifecycle(
+        self,
+        session: Any,
+        message: AlarmMessage,
+        row: Mapping[str, Any],
+    ) -> int: ...
+
+
 class DatabaseAlarmRepository:
     def __init__(
         self,
@@ -294,11 +303,13 @@ class DatabaseAlarmRepository:
         silence_matcher: SilenceMatcher | None = None,
         noise_reducer: NoiseReducer | None = None,
         notification_router: AlarmNotificationRouter | None = None,
+        webhook_router: AlarmWebhookRouter | None = None,
     ) -> None:
         self._database = database
         self._silence_matcher = silence_matcher
         self._noise_reducer = noise_reducer
         self._notification_router = notification_router
+        self._webhook_router = webhook_router
 
     async def apply(
         self,
@@ -422,6 +433,16 @@ class DatabaseAlarmRepository:
                         "alarm notification routing skipped: %s",
                         type(exc).__name__,
                     )
+            if (
+                row is not None
+                and message.ingest_source != "init"
+                and self._webhook_router is not None
+            ):
+                await self._webhook_router.route_lifecycle(
+                    session,
+                    message,
+                    row,
+                )
             event = (
                 None
                 if row is None or message.ingest_source == "init"

@@ -296,6 +296,10 @@ class FakeNotificationRouter:
         return 4
 
 
+class FakeWebhookRouter(FakeNotificationRouter):
+    pass
+
+
 @pytest.mark.asyncio
 async def test_occurrence_logs_raw_upserts_and_emits_alarm_event_atomically() -> None:
     database = FakeDatabase(alarm_row=_alarm_row(occurred=True))
@@ -369,6 +373,33 @@ async def test_notification_intents_are_routed_before_alarm_commit() -> None:
         if "INSERT INTO alarm_ingest_outbox" in sql
     )
     assert outbox_index == len(database.session_value.commands) - 1
+
+
+@pytest.mark.asyncio
+async def test_webhook_intents_are_routed_in_same_alarm_transaction() -> None:
+    database = FakeDatabase(alarm_row=_alarm_row(occurred=True))
+    notification_router = FakeNotificationRouter()
+    webhook_router = FakeWebhookRouter()
+    repository = DatabaseAlarmRepository(
+        database=database,
+        notification_router=notification_router,
+        webhook_router=webhook_router,
+    )
+    message = parse_alarm_entry(
+        _entry(_occurrence_payload()),
+        now=datetime.fromtimestamp(100, UTC),
+    )
+
+    await repository.apply("10-4", message)
+
+    assert webhook_router.calls == [
+        (
+            database.session_value,
+            message,
+            _alarm_row(occurred=True),
+        )
+    ]
+    assert database.session_value.committed is True
 
 
 @pytest.mark.asyncio

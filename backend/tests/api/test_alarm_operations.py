@@ -316,6 +316,21 @@ class FakeDatabase:
         return FakeSessionContext(self.session_value)
 
 
+@dataclass
+class FakeAckWebhookRouter:
+    calls: list[
+        tuple[FakeDatabaseSession, list[dict[str, Any]]]
+    ] = field(default_factory=list)
+
+    async def route_ack(
+        self,
+        session: FakeDatabaseSession,
+        rows: list[dict[str, Any]],
+    ) -> int:
+        self.calls.append((session, rows))
+        return len(rows)
+
+
 def selected_alarm(
     guid: str,
     *,
@@ -402,6 +417,45 @@ async def test_database_ack_locks_batch_updates_only_new_and_audits_each_change(
     }
     assert [item.guid for item in mutations] == ["alarm-1"]
     assert mutations[0].data["ack_time"] == NOW.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_database_ack_queues_webhook_before_commit() -> None:
+    session = FakeDatabaseSession(
+        [
+            FakeResult([selected_alarm("alarm-1")]),
+            FakeResult([{"guid": "alarm-1"}]),
+            FakeResult(),
+            FakeResult(),
+        ]
+    )
+    webhook_router = FakeAckWebhookRouter()
+    repository = DatabaseAlarmRepository(
+        FakeDatabase(session),
+        webhook_router=webhook_router,
+    )
+
+    await repository.acknowledge(
+        ("alarm-1",),
+        username="tong",
+        note="现场已检查",
+        client_ip="192.0.2.20",
+        occurred_at=NOW,
+    )
+
+    assert session.commits == 1
+    assert len(webhook_router.calls) == 1
+    routed_session, routed_rows = webhook_router.calls[0]
+    assert routed_session is session
+    assert routed_rows == [
+        {
+            **selected_alarm("alarm-1"),
+            "acked": True,
+            "ack_by": "tong",
+            "ack_time": NOW,
+            "ack_note": "现场已检查",
+        }
+    ]
 
 
 @pytest.mark.asyncio

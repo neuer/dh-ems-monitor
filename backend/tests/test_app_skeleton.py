@@ -188,6 +188,15 @@ def test_logging_redacts_webhook_query_key() -> None:
     assert "key=[REDACTED]" in redacted
 
 
+def test_logging_suppresses_http_client_request_urls() -> None:
+    logging_module = importlib.import_module("app.core.logging")
+
+    logging_module.configure_logging("worker")
+
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
+
+
 def test_worker_registers_sigterm_for_graceful_shutdown() -> None:
     worker = importlib.import_module("app.entry.worker")
     callbacks: dict[signal.Signals, object] = {}

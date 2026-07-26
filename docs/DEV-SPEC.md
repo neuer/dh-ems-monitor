@@ -92,6 +92,13 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 - 投递与告警入库解耦，单条流水初次发送失败后分别在 1 / 5 / 15 分钟执行三次重试（总尝试上限 4）。同渠道每次适配器失败累计一次，任意成功归零；达到连续 10 次后写 `notification_channel_state.circuit_open_until=now()+5min` 并产生 1 级平台自监控告警。熔断期到期只允许队首请求试探，成功清零并恢复自监控告警，失败重新熔断 5 分钟。外部供应商未提供统一幂等键，故数据库保证意图恰好一次、实际外发为至少一次语义；“供应商已收、数据库提交前进程退出”可能重发，M0 若提供供应商幂等字段再透传 `dedupe_key`。
 - `recover_notice` 严格读取 `enabled / levels / channels`，种子为 1–3 级仅企微；恢复先在告警事务内取消待发提醒，再按开关路由。`remind` 严格读取 `levels / interval_min`，种子为 1–2 级每 30 分钟；只锁定活动、未确认、未关闭、未静默、非 masked、非风暴、非防抖子行。每轮重新按当前级别矩阵建流水并递增 `remind_count`；确认、关闭、恢复和快速静默在各自业务事务内把待发 / 重试中提醒改为 `cancelled`，投递前再按告警事实复核，风暴或状态竞态不得穿透发送。
 
+### 6.1 Webhook 运行时
+
+- `app_settings.webhook` 必须严格为 `{"allowed_cidrs":[...],"allowed_ports":[...]}`；种子只含 RFC1918 三段及 80 / 443。loopback、link-local、multicast、unspecified 与 `169.254.169.254/32` 即使被宽泛 `0.0.0.0/0` / `::/0` 覆盖也仍拒绝，只有把所属精确敏感子网显式加入才放行。A10 的本机接收器临时加入 `127.0.0.0/8` 和验收端口，结束后原样恢复。
+- 端点 URL / 过滤条件 / HMAC secret 的新增和修改仅限 admin；secret 为 16–1024 UTF-8 bytes，Fernet 密文落库，API 永不返回明文或密文。保存、test 与每次实际投递都重新解析全部 A / AAAA；任一地址越界即拒绝。HTTP 固定 10s、禁环境代理和重定向、响应读取上限 64KiB；连接使用本轮已验证 IP，同时保留原 Host / TLS SNI，并核对实际 peer 属于本轮解析集。
+- occur / recover / 平台本地 ack 不经过通知矩阵、静默、防抖或风暴抑制，按端点级别 / 事件过滤全量建立流水；初始化历史不建立。恢复先于发生时骨架不投递，发生报文补齐后以同一事务依次建立 occur / recover。canonical JSON body 最大 64KiB 并在所有重试原字节复用；请求头 `X-DCM-Timestamp` 为本次尝试 Unix 秒，`X-DCM-Signature=hex(HMAC_SHA256(secret,"{timestamp}.{raw_body}"))`。
+- 流水初次发送失败后分别在 1 / 5 / 15min 重试，总尝试上限 4；3xx 一律失败。每次实际失败令端点 `fail_count+1`，任意成功归零；连续第 20 次失败自动停用端点、终止其余 pending / retrying 流水、写 system 配置审计并产生 `webhook_endpoint_<id>` 1 级平台自监控告警。CRUD 删除为软删除且外键不级联，流水保留 90 天；外部没有幂等协议时投递保持至少一次语义。
+
 ## 7. Mock 控制面报文（`POST /mock/<cmd>`，均返回 `{"ok":true}`）
 
 | cmd | body |

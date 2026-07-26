@@ -69,5 +69,7 @@ def configure_logging(service_name: str, *, sink: Any = sys.stdout) -> Any:
         std_logger = logging.getLogger(logger_name)
         std_logger.handlers = [intercept]
         std_logger.propagate = False
+    for logger_name in ("httpx", "httpcore"):
+        logging.getLogger(logger_name).setLevel(logging.WARNING)
 
     return logger.bind()

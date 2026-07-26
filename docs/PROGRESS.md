@@ -5,10 +5,21 @@
 ## 当前状态
 
 - 状态：`COMPLETED`
-- 原因：T5-03 路由与可靠性已完成，等待本任务单独提交
-- 最近完成：T5-03 路由与可靠性（本次提交）
-- 当前任务：T5-03
-- `COMPLETED`：T5-03
+- 原因：T5-04 Webhook 已完成，等待本任务单独提交
+- 最近完成：T5-04 Webhook（本次提交）
+- 当前任务：T5-04
+- `COMPLETED`：T5-04
+- T5-04 开始时间：2026-07-26T14:14:34+08:00；基线提交：`abf59ab`
+- T5-04 完成时间：2026-07-26T15:08:07+08:00
+- T5-04 RED：先以模块缺失固定端点 CRUD / test / 流水、URL 白名单、HMAC、occur / recover / ack 同事务路由、1 / 5 / 15min 重试与连续 20 次失败停用；复审继续用失败用例复现显式端口 0 被当作默认端口、HTTP peer 不可取得时未 fail closed、损坏流水阻塞队列、DNS 解析无时间上限、测试发送与 worker 抢占，以及 asyncpg advisory lock 参数类型不确定，均先保留失败证据再修复
+- T5-04 GREEN：新增 admin-only Webhook 端点增删改查、测试发送与投递流水；secret 以 Fernet 密文保存且仅返回 `secret_configured`，更新省略 secret 保留原密文，删除采用软删除并保留全部流水。occur / recover / 平台 ack 的 canonical JSON 意图与告警业务事务提交，初始化与乱序恢复骨架不投递，发生补齐时按 occur→recover 补齐；静默、masked、防抖和风暴不吞 Webhook
+- T5-04 SSRF 与传输：配置仅接受精确 CIDR / 端口白名单；保存和每次发送都在 5s 内全量解析 A / AAAA，所有地址必须获准，云元数据、loopback、link-local、multicast 和 unspecified 需精确子网授权。发送直连获准 IP、保留原 Host / TLS SNI、禁代理 / 重定向 / 连接复用，连接后复核实际 peer，响应限 64KiB；HMAC-SHA256 严格签 `timestamp + "." + raw_body`，日志禁止记录 HTTP 客户端 URL
+- T5-04 可靠性：数据库 dedupe_key 保证投递意图恰好一次；初次失败后按 1 / 5 / 15min 重试，总尝试 4 次，每次新时间戳签同一原始 body。任意成功把端点失败计数归零，第 20 次失败自动停用、终止该端点其余待发流水、写系统配置审计并产生平台自监控告警；损坏存量流水隔离为终态，终态流水保留 90 天，外部副作用保持至少一次语义
+- T5-04 真实 A10：实际管理 API 创建仅允许 `host.docker.internal` 当前解析地址的临时端点，本地接收器前 3 次返回 503、第 4 次 204；数据库精确记录 60 / 300 / 900 秒退避、最终 attempt=4 / sent / HTTP 204。四次签名与时间戳全部有效、body SHA-256 完全相同，成功后端点 fail_count=0
+- T5-04 真实生命周期：真实 Mock flap 在同一 guid 产生并恢复，接收器依次收到 occur / recover；随后经实际 admin ack API 收到 ack，三类事件均一次成功、HMAC 有效。更新不带 secret 前后密文摘要一致，公网目标 `8.8.8.8` 被 422 拒绝且未入库，软删除后端点列表为空而流水仍可查询
+- T5-04 数据库与清理：初始 schema 与幂等 `009_webhooks.sql` 同步命名约束、无级联外键、canonical body / dedupe / nullable due 字段和默认网络策略；现有库重复迁移与临时新库 schema + migration×2 均通过。验收端点、6 条流水、专用告警 / 原文 / ack 审计、端点审计、Redis 幂等键与 Mock 状态均精确清理，网络策略、用户 last_login 原样恢复，最终业务残留与临时库均为 0
+- T5-04 验证：Webhook 定向 32/32（含真实 httpx socket peer 复核）；`make ci` → Python pytest 568/568（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 68/68、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿。最终 API / worker 镜像分别为 `4c027781d985...` / `6035ceff8919...`，健康体为 `{"status":"ok","service":"api"}`，启动日志无 httpx / httpcore URL、ERROR、CRITICAL 或 traceback
+- T5-04 复审：权限 / 密文 / 响应脱敏、URL 解析、敏感地址、DNS 重绑定、peer 校验、签名字节、事务 / 幂等、乱序生命周期、重试与 20 次停用、损坏存量、迁移重入、测试发送竞态、真实清理和一期禁 EMS 写逐项复核；最终 Critical / Important / Minor = 0 / 0 / 0
 - T5-03 开始时间：2026-07-26T13:33:32+08:00；基线提交：`786adae`
 - T5-03 完成时间：2026-07-26T14:12:32+08:00
 - T5-03 RED：通知流水测试先因 `app.worker.notification_pipeline` 不存在而 collection 失败；随后告警事务路由、恢复 / 静默 / 确认取消、1 / 5 / 15min 重试、10 次熔断、半开恢复、风暴汇总与 schema / migration 契约逐项先失败。复审又以真实失败证明调度器任一前置阶段异常会阻断实际投递，并以 schema 测试证明初始库与升级库缺少一致的命名约束，均先保留失败证据再修复
@@ -320,7 +331,7 @@
 | Sprint 2 | DONE | T2-07 | A5 断线恢复、补数 / 对账、自监控恢复、真实 Compose 与终审通过 |
 | Sprint 3 | DONE | T3-08 | desktop / mobile 看数、Mock WebSocket、双桌面与双移动视口、完整手势和全量 CI 通过 |
 | Sprint 4 | DONE | T4-06 | 活动 / 历史 desktop + mobile、A4 / A12、真实 Mock / API / DB 与全量 CI 通过；浏览器真实视口按入口安全策略留待 T6-05 / A14 |
-| Sprint 5 | IN_PROGRESS | T5-01 | 防抖 / 风暴 / 重启恢复汇总、A2 / A3 真实 Mock 链路与全量 CI 通过 |
+| Sprint 5 | IN_PROGRESS | T5-04 | 端点 / 流水、SSRF 与 DNS 重绑定防护、HMAC、occur / recover / ack、A10 真实重试和全量 CI 通过 |
 | Sprint 6 | NOT_STARTED | — | — |
 
 执行时只允许出现一个 `IN_PROGRESS` 任务。每项提交后更新：任务号、commit、测试命令与结果；中断恢复必须以本文件、Git 和新鲜测试结果三者交叉确认。

@@ -51,7 +51,8 @@ openssl x509 -req -days 1 -sha256 \
   -out "$VERIFY_DIR/tls/server.crt" >/dev/null 2>&1
 chmod 600 "$VERIFY_DIR/tls/server.key" "$VERIFY_DIR/tls/ca.key"
 
-db_password=$(openssl rand -hex 24)
+db_owner_password=$(openssl rand -hex 24)
+db_app_password=$(openssl rand -hex 24)
 redis_password=$(openssl rand -hex 24)
 jwt_secret=$(openssl rand -hex 32)
 fernet_key=$(
@@ -60,10 +61,11 @@ fernet_key=$(
 )
 ad_password=$(openssl rand -hex 24)
 
-printf '%s\n' "$db_password" > "$VERIFY_DIR/secrets/postgres_password"
+printf '%s\n' "$db_owner_password" > "$VERIFY_DIR/secrets/postgres_password"
+printf '%s\n' "$db_app_password" > "$VERIFY_DIR/secrets/database_app_password"
 printf '%s\n' "$redis_password" > "$VERIFY_DIR/secrets/redis_password"
-printf 'postgresql+asyncpg://dcm:%s@timescaledb:5432/dcm\n' \
-  "$db_password" > "$VERIFY_DIR/secrets/database_url"
+printf 'postgresql+asyncpg://dcm_app:%s@timescaledb:5432/dcm\n' \
+  "$db_app_password" > "$VERIFY_DIR/secrets/database_url"
 printf 'redis://:%s@redis:6379/0\n' \
   "$redis_password" > "$VERIFY_DIR/secrets/redis_url"
 printf '%s\n' "$fernet_key" > "$VERIFY_DIR/secrets/secret_key"
@@ -78,7 +80,9 @@ chmod 600 "$VERIFY_DIR"/secrets/*
   printf 'COLLECTOR_RECV_PORT=%s\n' "$COLLECTOR_PORT"
   printf 'POSTGRES_DB=dcm\n'
   printf 'POSTGRES_USER=dcm\n'
+  printf 'APP_DB_USER=dcm_app\n'
   printf 'POSTGRES_PASSWORD_SECRET_FILE=%s\n' "$VERIFY_DIR/secrets/postgres_password"
+  printf 'DATABASE_APP_PASSWORD_SECRET_FILE=%s\n' "$VERIFY_DIR/secrets/database_app_password"
   printf 'REDIS_PASSWORD_SECRET_FILE=%s\n' "$VERIFY_DIR/secrets/redis_password"
   printf 'DATABASE_URL_SECRET_FILE=%s\n' "$VERIFY_DIR/secrets/database_url"
   printf 'REDIS_URL_SECRET_FILE=%s\n' "$VERIFY_DIR/secrets/redis_url"
@@ -145,6 +149,29 @@ for service in timescaledb redis api; do
     exit 1
   fi
 done
+
+runtime_acl=$(
+  compose exec -T timescaledb \
+    psql -U dcm -d dcm --tuples-only --no-align \
+    -v ON_ERROR_STOP=1 \
+    -c "SELECT
+          NOT rolsuper
+          AND NOT rolcreatedb
+          AND NOT rolcreaterole
+          AND NOT rolreplication
+          AND has_database_privilege('dcm_app', 'dcm', 'CONNECT')
+          AND NOT has_database_privilege('dcm_app', 'dcm', 'TEMP')
+          AND has_schema_privilege('dcm_app', 'public', 'USAGE')
+          AND NOT has_schema_privilege('dcm_app', 'public', 'CREATE')
+          AND has_table_privilege('dcm_app', 'alarms', 'SELECT,INSERT,UPDATE,DELETE')
+          AND NOT has_table_privilege('dcm_app', 'alarms', 'TRUNCATE')
+        FROM pg_roles
+        WHERE rolname = 'dcm_app';"
+)
+if [ "$runtime_acl" != "t" ]; then
+  echo "runtime database role is not least-privileged" >&2
+  exit 1
+fi
 
 PLAYWRIGHT_BROWSERS_PATH="$ROOT_DIR/tmp/playwright" \
 PROD_VERIFY_URL="https://localhost:$HTTPS_PORT/" \

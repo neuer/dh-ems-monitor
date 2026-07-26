@@ -117,18 +117,23 @@ services:
     command:
       - >-
         export PGPASSWORD="$$(cat /run/secrets/postgres_password)";
-        exec /opt/dcm/migrations/apply.sh
+        /opt/dcm/migrations/apply.sh;
+        exec /opt/dcm/postgres/provision-runtime-role.sh
     environment:
       BACKUP_DB_HOST: timescaledb
       BACKUP_DB_PORT: "5432"
       BACKUP_DB_NAME: ${POSTGRES_DB:-dcm}
       BACKUP_DB_USER: ${POSTGRES_USER:-dcm}
       MIGRATIONS_DIR: /opt/dcm/migrations
+      APP_DB_USER: ${APP_DB_USER:-dcm_app}
+      APP_DB_PASSWORD_FILE: /run/secrets/database_app_password
     volumes:
       - ./migrations:/opt/dcm/migrations:ro
+      - ./postgres:/opt/dcm/postgres:ro
     networks: [core]
     secrets:
       - postgres_password
+      - database_app_password
     depends_on:
       timescaledb:
         condition: service_healthy
@@ -303,6 +308,8 @@ volumes:
 secrets:
   database_url:
     file: ${DATABASE_URL_SECRET_FILE:?DATABASE_URL_SECRET_FILE is required}
+  database_app_password:
+    file: ${DATABASE_APP_PASSWORD_SECRET_FILE:?DATABASE_APP_PASSWORD_SECRET_FILE is required}
   redis_url:
     file: ${REDIS_URL_SECRET_FILE:?REDIS_URL_SECRET_FILE is required}
   postgres_password:

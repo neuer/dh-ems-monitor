@@ -20,10 +20,13 @@
 
 复制 `.env.prod.example` 到仓库外的受控路径，例如
 `/etc/dcm/dcm.prod.env`，权限设为 `0600`。该文件只保存非敏感参数和
-敏感文件的绝对路径。分别创建数据库、Redis、Fernet、JWT 与 AD 密钥
+敏感文件的绝对路径。分别创建数据库 owner、数据库 runtime、Redis、Fernet、JWT 与 AD 密钥
 文件，目录权限 `0700`、文件权限 `0400` 或 `0600`；每个文件只含一个值
 和可选的末尾换行。`database_url` / `redis_url` 文件中的密码必须百分号
-编码。Fernet 密钥使用：
+编码。`postgres_password` 只供 TimescaleDB、迁移与备份使用；
+`database_app_password` 使用 32–128 位字母数字，`database_url` 必须写
+`dcm_app` 及同一 runtime 密码，API / collector / worker 禁止使用 owner
+凭据。Fernet 密钥使用：
 
 ```sh
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
@@ -65,7 +68,12 @@ docker compose --env-file /etc/dcm/dcm.prod.env \
 一次性服务会在后端启动前按文件名顺序执行
 `deploy/migrations/[0-9][0-9][0-9]_*.sql`，并将版本与 SHA-256 写入
 `schema_migrations`。已记录脚本被改写时升级立即失败；禁止修改已发布
-迁移，应新增下一个编号。升级前先手动全备，再执行同一 `up` 命令。
+迁移，应新增下一个编号。迁移器会在同一事务内执行迁移正文与账本写入；
+历史脚本若带顶层 `BEGIN` / `COMMIT`，执行副本会剥离该包装但 checksum
+仍按只读原件计算。迁移完成后，`migrate` 服务创建或轮换 `dcm_app`
+runtime 角色，只授予连接、schema usage、表 DML 和 sequence usage，
+显式拒绝 schema CREATE、TRUNCATE、数据库 owner 与超级用户能力。升级前
+先手动全备，再执行同一 `up` 命令。
 
 启动后检查：
 

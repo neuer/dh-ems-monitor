@@ -36,6 +36,10 @@ class T606ProductionDeliveryContract(unittest.TestCase):
         self.assertIn("restart: always", source)
         self.assertIn("driver: local", source)
         self.assertIn("DATABASE_URL_FILE: /run/secrets/database_url", source)
+        self.assertIn(
+            "APP_DB_PASSWORD_FILE: /run/secrets/database_app_password",
+            source,
+        )
         self.assertIn("OUTBOUND_CA_BUNDLE_PATH", source)
         self.assertIn("API_TRUSTED_PROXIES", source)
         self.assertNotRegex(source, r"(?m)^\s+DB_PORT:")
@@ -128,6 +132,27 @@ class T606ProductionDeliveryContract(unittest.TestCase):
         self.assertIn("schema_migrations", migration)
         self.assertIn("sha256sum", migration)
         self.assertIn("pg_advisory_xact_lock", migration)
+        self.assertIn("sanitized_body", migration)
+        self.assertIn(
+            "unbalanced migration transaction wrapper",
+            migration,
+        )
+        role_script = (
+            ROOT / "deploy/postgres/provision-runtime-role.sh"
+        ).read_text(encoding="utf-8")
+        for contract in (
+            "NOSUPERUSER",
+            "NOCREATEDB",
+            "NOCREATEROLE",
+            "NOINHERIT",
+            "NOREPLICATION",
+            "NOBYPASSRLS",
+            "pg_auth_members",
+            "REVOKE TEMPORARY ON DATABASE",
+            "REVOKE CREATE ON SCHEMA public",
+            "GRANT SELECT, INSERT, UPDATE, DELETE",
+        ):
+            self.assertIn(contract, role_script)
 
     def test_ops_and_isolation_verifier_close_delivery_boundary(self) -> None:
         ops = (ROOT / "docs/OPS.md").read_text(encoding="utf-8")

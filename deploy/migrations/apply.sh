@@ -76,9 +76,35 @@ for file in "$MIGRATIONS_DIR"/[0-9][0-9][0-9]_*.sql; do
     continue
   fi
 
+  migration_body=$file
+  sanitized_body=
+  has_begin=0
+  has_commit=0
+  if grep -Eq '^[[:space:]]*BEGIN;[[:space:]]*$' "$file"; then
+    has_begin=1
+  fi
+  if grep -Eq '^[[:space:]]*COMMIT;[[:space:]]*$' "$file"; then
+    has_commit=1
+  fi
+  if [ "$has_begin" -ne "$has_commit" ]; then
+    echo "unbalanced migration transaction wrapper: $name" >&2
+    exit 2
+  fi
+  if [ "$has_begin" -eq 1 ]; then
+    sanitized_body=$(mktemp)
+    sed \
+      -e '/^[[:space:]]*BEGIN;[[:space:]]*$/d' \
+      -e '/^[[:space:]]*COMMIT;[[:space:]]*$/d' \
+      "$file" > "$sanitized_body"
+    migration_body=$sanitized_body
+  fi
+
   plan=$(mktemp)
   cleanup_plan() {
     rm -f "$plan"
+    if [ -n "$sanitized_body" ]; then
+      rm -f "$sanitized_body"
+    fi
   }
   trap cleanup_plan EXIT INT TERM
   {
@@ -87,7 +113,7 @@ for file in "$MIGRATIONS_DIR"/[0-9][0-9][0-9]_*.sql; do
     printf "SELECT pg_advisory_xact_lock(1146309957);\n"
     printf "SELECT NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = '%s') AS apply_migration \\gset\n" "$version"
     printf '\\if :apply_migration\n'
-    printf "\\i '%s'\n" "$file"
+    printf "\\i '%s'\n" "$migration_body"
     printf "INSERT INTO schema_migrations(version, checksum) VALUES ('%s', '%s');\n" "$version" "$checksum"
     printf '\\else\n'
     printf "SELECT checksum = '%s' AS checksum_matches FROM schema_migrations WHERE version = '%s' \\gset\n" "$checksum" "$version"

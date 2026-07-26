@@ -562,6 +562,32 @@ async def test_database_active_query_is_grouped_bounded_and_safely_escaped() -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "expected_types"),
+    [
+        ("过高", [2]),
+        ("报警", [2, 4]),
+        ("停止采集", [30]),
+    ],
+)
+async def test_database_alarm_search_matches_localized_event_type_names(
+    query: str,
+    expected_types: list[int],
+) -> None:
+    session = FakeDatabaseSession([FakeResult(scalar=0), FakeResult(rows=[])])
+    repository = DatabaseAlarmRepository(FakeDatabase(session))
+
+    await repository.list_alarms(
+        ActiveAlarmQuery(q=query, page_size=10),
+    )
+
+    sql, params = session.calls[1]
+    assert "a.event_type = ANY(CAST(:query_types AS smallint[]))" in sql
+    assert params["query_types"] == expected_types
+    assert params["query"] == f"%{query}%"
+
+
+@pytest.mark.asyncio
 async def test_database_history_query_applies_every_filter_and_half_open_window() -> (
     None
 ):

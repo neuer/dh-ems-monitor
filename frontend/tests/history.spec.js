@@ -182,6 +182,10 @@ describe("history state and prototype-preserving view", () => {
     expect(wrapper.find("[data-testid='history-type-filter']").exists()).toBe(true);
     expect(wrapper.find("[data-testid='history-state-filter']").exists()).toBe(true);
     expect(wrapper.find("[data-testid='history-table']").exists()).toBe(true);
+    const query = wrapper.find("input[aria-label='搜索历史告警']");
+    expect(query.attributes("placeholder")).toContain("路径");
+    expect(query.attributes("placeholder")).toContain("类型");
+    expect(query.attributes("placeholder")).toContain("来源");
     expect(wrapper.text()).toContain("旁路输出异常");
     expect(wrapper.text()).toContain("已恢复");
     expect(wrapper.text()).toContain("已确认");

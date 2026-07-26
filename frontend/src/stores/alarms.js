@@ -2,6 +2,7 @@ import { defineStore } from "pinia";
 
 import {
   acknowledgeAlarms,
+  closeAlarm as submitClose,
   fetchActiveAlarms,
   fetchAlarmDetail,
 } from "../api/alarms.js";
@@ -19,6 +20,7 @@ export const useAlarmStore = defineStore("alarms", {
     pageSize: 10,
     levels: [],
     acked: null,
+    q: "",
     sort: "level",
     order: "asc",
     counts: emptyCounts(),
@@ -89,12 +91,13 @@ export const useAlarmStore = defineStore("alarms", {
           fetchActiveAlarms({
             levels: this.levels,
             acked: this.acked,
+            q: this.q,
             page: this.page,
             pageSize: this.pageSize,
             sort: this.sort,
             order: this.order,
           }),
-          fetchAlarmCounts(),
+          fetchAlarmCounts(this.q),
         ]);
         if (
           generation !== this.requestGeneration ||
@@ -149,6 +152,11 @@ export const useAlarmStore = defineStore("alarms", {
     },
     async setStatus(acked) {
       this.acked = acked;
+      this.page = 1;
+      await this.load();
+    },
+    async setQuery(value) {
+      this.q = typeof value === "string" ? value.trim() : "";
       this.page = 1;
       await this.load();
     },
@@ -242,6 +250,30 @@ export const useAlarmStore = defineStore("alarms", {
       }
       return result.count;
     },
+    async close(guid, note) {
+      this.mutating = true;
+      this.actionError = "";
+      let result;
+      try {
+        result = await submitClose(guid, note);
+      } catch {
+        this.actionError = "关闭失败，请刷新后重试";
+        this.mutating = false;
+        throw new Error("alarm close failed");
+      }
+      this.clearSelection();
+      try {
+        await this.load();
+        if (this.error) {
+          this.actionError = "关闭已提交，列表刷新失败，请稍后重试";
+        }
+      } catch {
+        this.actionError = "关闭已提交，列表刷新失败，请稍后重试";
+      } finally {
+        this.mutating = false;
+      }
+      return result;
+    },
     async quickSilence(pointId, durationMin, reason) {
       this.mutating = true;
       this.actionError = "";
@@ -295,12 +327,14 @@ export const useAlarmStore = defineStore("alarms", {
   },
 });
 
-async function fetchAlarmCounts() {
+async function fetchAlarmCounts(q = "") {
   const requests = [
-    fetchCount(),
-    fetchCount({ acked: false }),
-    fetchCount({ acked: true }),
-    ...[1, 2, 3, 4, 5].map((level) => fetchCount({ levels: [level] })),
+    fetchCount({ q }),
+    fetchCount({ q, acked: false }),
+    fetchCount({ q, acked: true }),
+    ...[1, 2, 3, 4, 5].map(
+      (level) => fetchCount({ q, levels: [level] }),
+    ),
   ];
   const [all, unacked, acked, ...levels] = await Promise.all(requests);
   return {

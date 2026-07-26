@@ -11,6 +11,7 @@ import {
 
 import {
   acknowledgeAlarms,
+  closeAlarm,
   fetchActiveAlarms,
   normalizeAlarmDetail,
   normalizeAlarmPage,
@@ -124,11 +125,13 @@ describe("active alarm transport contract", () => {
     const get = vi.spyOn(apiClient, "get")
       .mockResolvedValueOnce({ data: page });
     const post = vi.spyOn(apiClient, "post")
-      .mockResolvedValueOnce({ data: { ok: true, count: 2 } });
+      .mockResolvedValueOnce({ data: { ok: true, count: 2 } })
+      .mockResolvedValueOnce({ data: { ok: true } });
 
     await fetchActiveAlarms({
       levels: [3, 1],
       acked: false,
+      q: " 过高报警 ",
       page: 2,
       pageSize: 10,
       sort: "time",
@@ -138,6 +141,7 @@ describe("active alarm transport contract", () => {
       params: {
         levels: "1,3",
         acked: false,
+        q: "过高报警",
         page: 2,
         page_size: 10,
         sort: "time",
@@ -153,10 +157,93 @@ describe("active alarm transport contract", () => {
     expect(() =>
       acknowledgeAlarms(["alarm-1"], "x".repeat(4_097)),
     ).toThrow(/note/i);
+
+    await expect(
+      closeAlarm("alarm/1", " 现场确认无恢复报文 "),
+    ).resolves.toEqual({ ok: true });
+    expect(post).toHaveBeenLastCalledWith(
+      "/alarms/alarm%2F1/close",
+      { note: "现场确认无恢复报文" },
+    );
+    expect(() => closeAlarm("alarm-1", "x")).toThrow(/note/i);
   });
 });
 
 describe("active alarm state and prototype-preserving view", () => {
+  it("resets pagination and applies mobile search to rows and filter totals", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const get = vi.spyOn(apiClient, "get").mockImplementation(
+      (_path, options) => Promise.resolve({
+        data: options.params.page_size === 1
+          ? {
+              total: 1,
+              page: 1,
+              page_size: 1,
+              items: [alarm],
+            }
+          : page,
+      }),
+    );
+    const store = useAlarmStore();
+    store.stopped = false;
+    store.page = 3;
+
+    await store.setQuery("  过高报警  ");
+
+    expect(store.q).toBe("过高报警");
+    expect(store.page).toBe(1);
+    expect(store.pageSize).toBe(10);
+    expect(get).toHaveBeenCalledTimes(9);
+    expect(
+      get.mock.calls.every(([, options]) =>
+        options.params.q === "过高报警"
+      ),
+    ).toBe(true);
+    store.stop();
+  });
+
+  it("debounces mobile search and clears without issuing a duplicate request", async () => {
+    vi.useFakeTimers();
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useAlarmStore();
+    store.stopped = false;
+    store.loading = false;
+    store.items = [alarm];
+    store.total = 1;
+    vi.spyOn(store, "start").mockResolvedValue();
+    vi.spyOn(store, "stop").mockImplementation(() => {});
+    const setQuery = vi.spyOn(store, "setQuery").mockResolvedValue();
+    const auth = useAuthStore();
+    auth.user = {
+      username: "viewer1",
+      display_name: "值班员",
+      role: "viewer",
+    };
+    const wrapper = mount(AlarmView, {
+      global: {
+        plugins: [pinia],
+        stubs: { Teleport: true },
+      },
+    });
+    const input = wrapper.find("[data-testid='alarm-mobile-search']");
+
+    await input.setValue("过高报警");
+    await vi.advanceTimersByTimeAsync(299);
+    expect(setQuery).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(setQuery).toHaveBeenCalledOnce();
+    expect(setQuery).toHaveBeenLastCalledWith("过高报警");
+
+    await input.setValue("故障");
+    await wrapper.find("[aria-label='清空告警搜索']").trigger("click");
+    expect(setQuery).toHaveBeenCalledTimes(2);
+    expect(setQuery).toHaveBeenLastCalledWith("");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(setQuery).toHaveBeenCalledTimes(2);
+  });
+
   it("uses server totals for filters and reconciles alarm WebSocket updates", async () => {
     vi.useFakeTimers();
     const pinia = createPinia();
@@ -230,6 +317,28 @@ describe("active alarm state and prototype-preserving view", () => {
       store.acknowledge(["alarm-1"], "已检查"),
     ).resolves.toBe(1);
     expect(store.actionError).toContain("确认已提交");
+    store.stop();
+  });
+
+  it("does not report a committed close as failed when list refresh fails", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useAlarmStore();
+    store.stopped = false;
+    store.selectedGuid = "alarm-1";
+    store.detail = { ...alarm, timeline: [] };
+    vi.spyOn(apiClient, "post").mockResolvedValueOnce({
+      data: { ok: true },
+    });
+    vi.spyOn(apiClient, "get").mockRejectedValue(
+      new Error("list unavailable"),
+    );
+
+    await expect(
+      store.close("alarm-1", "现场确认无恢复报文"),
+    ).resolves.toEqual({ ok: true });
+    expect(store.actionError).toContain("关闭已提交");
+    expect(store.selectedGuid).toBeNull();
     store.stop();
   });
 
@@ -323,5 +432,110 @@ describe("active alarm state and prototype-preserving view", () => {
     expect(wrapper.text()).toContain("8 小时");
     expect(wrapper.text()).toContain("24 小时");
     expect(wrapper.text()).toContain("必填原因");
+  });
+
+  it("renders the full-screen mobile alarm sheet with only local audited actions", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useAlarmStore();
+    store.stopped = false;
+    store.loading = false;
+    store.items = [alarm];
+    store.total = 1;
+    store.selectedGuid = alarm.guid;
+    store.detail = {
+      ...alarm,
+      timeline: [
+        {
+          ts: alarm.event_time,
+          kind: "occur",
+          detail: "告警产生",
+        },
+      ],
+    };
+    store.counts = {
+      status: { all: 1, unacked: 1, acked: 0 },
+      level: { 1: 1, 2: 0, 3: 0, 4: 0, 5: 0 },
+    };
+    vi.spyOn(store, "start").mockResolvedValue();
+    vi.spyOn(store, "stop").mockImplementation(() => {});
+    const auth = useAuthStore();
+    auth.user = {
+      username: "tong",
+      display_name: "管理员",
+      role: "admin",
+    };
+
+    const wrapper = mount(AlarmView, {
+      global: {
+        plugins: [pinia],
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    const search = wrapper.find("[data-testid='alarm-mobile-search']");
+    expect(search.exists()).toBe(true);
+    expect(search.attributes("placeholder")).toContain("设备");
+    expect(search.attributes("placeholder")).toContain("类型");
+    const sheet = wrapper.find("[data-testid='alarm-mobile-sheet']");
+    expect(sheet.exists()).toBe(true);
+    expect(sheet.attributes("data-edge-swipe")).toBe("46:92");
+    expect(sheet.text()).toContain("ALARM DETAIL");
+    expect(sheet.text()).toContain("平台确认");
+    expect(sheet.text()).toContain("人工关闭");
+    expect(sheet.text()).toContain("快速静默");
+    expect(sheet.text()).not.toContain("EMS 受理");
+    expect(sheet.text()).not.toContain("EMS 确认");
+    expect(sheet.text()).not.toContain("控制量");
+
+    const clearSelection = vi.spyOn(store, "clearSelection");
+    vi.spyOn(
+      sheet.element,
+      "getBoundingClientRect",
+    ).mockReturnValue({ left: 0 });
+    await sheet.trigger("touchstart", {
+      touches: [{ clientX: 20, clientY: 300 }],
+    });
+    await sheet.trigger("touchmove", {
+      touches: [{ clientX: 130, clientY: 304 }],
+    });
+    await sheet.trigger("touchend");
+    expect(clearSelection).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the mobile detail sheet read-only for viewers", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useAlarmStore();
+    store.stopped = false;
+    store.loading = false;
+    store.items = [alarm];
+    store.total = 1;
+    store.selectedGuid = alarm.guid;
+    store.detail = { ...alarm, timeline: [] };
+    vi.spyOn(store, "start").mockResolvedValue();
+    vi.spyOn(store, "stop").mockImplementation(() => {});
+    const auth = useAuthStore();
+    auth.user = {
+      username: "viewer1",
+      display_name: "值班员",
+      role: "viewer",
+    };
+
+    const wrapper = mount(AlarmView, {
+      global: {
+        plugins: [pinia],
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    const sheet = wrapper.find("[data-testid='alarm-mobile-sheet']");
+    expect(sheet.exists()).toBe(true);
+    expect(sheet.find(".alarm-mobile-sheet__actions").exists()).toBe(false);
+    expect(sheet.text()).not.toContain("平台确认");
+    expect(sheet.text()).not.toContain("人工关闭");
+    expect(sheet.text()).not.toContain("快速静默");
   });
 });

@@ -186,7 +186,7 @@ function resetFilters() {
             v-model="query"
             type="search"
             maxlength="256"
-            placeholder="搜索内容、设备或位置"
+            placeholder="搜索内容、设备、路径、类型或来源"
             aria-label="搜索历史告警"
           >
           <button type="submit" :disabled="store.loading">查询</button>

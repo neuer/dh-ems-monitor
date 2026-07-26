@@ -130,6 +130,17 @@ _ALARM_FIELDS = """
   a.remind_count, a.ems_accept_time, a.ems_confirm_time
 """
 
+_EVENT_TYPE_NAMES = {
+    0: "通信中断",
+    2: "过高报警",
+    3: "不正常值",
+    4: "过低报警",
+    5: "错误数据",
+    7: "事件",
+    21: "故障",
+    30: "停止采集",
+}
+
 
 class DatabaseAlarmRepository:
     """Read bounded alarm pages and their timeline source records."""
@@ -208,17 +219,26 @@ class DatabaseAlarmRepository:
             conditions.append("a.acked = :acked")
             params["acked"] = query.acked
         if query.q is not None:
-            conditions.append(
-                "("
-                "a.guid ILIKE :query ESCAPE '\\' "
-                "OR a.resource_id ILIKE :query ESCAPE '\\' "
-                "OR COALESCE(a.content, '') ILIKE :query ESCAPE '\\' "
-                "OR COALESCE(a.event_location, '') "
-                "ILIKE :query ESCAPE '\\' "
-                "OR COALESCE(a.event_source, '') "
-                "ILIKE :query ESCAPE '\\'"
-                ")"
-            )
+            search_terms = [
+                "a.guid ILIKE :query ESCAPE '\\'",
+                "a.resource_id ILIKE :query ESCAPE '\\'",
+                "COALESCE(a.content, '') ILIKE :query ESCAPE '\\'",
+                (
+                    "COALESCE(a.event_location, '') "
+                    "ILIKE :query ESCAPE '\\'"
+                ),
+                (
+                    "COALESCE(a.event_source, '') "
+                    "ILIKE :query ESCAPE '\\'"
+                ),
+            ]
+            query_types = _matching_event_types(query.q)
+            if query_types:
+                search_terms.append(
+                    "a.event_type = ANY(CAST(:query_types AS smallint[]))"
+                )
+                params["query_types"] = list(query_types)
+            conditions.append(f"({' OR '.join(search_terms)})")
             params["query"] = f"%{_escape_like(query.q)}%"
         where = " AND ".join(conditions)
         async with self._database.session() as session:
@@ -1677,6 +1697,15 @@ def _mapping_rows(result: Any) -> tuple[dict[str, Any], ...]:
 
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _matching_event_types(value: str) -> tuple[int, ...]:
+    query = value.casefold()
+    return tuple(
+        event_type
+        for event_type, name in _EVENT_TYPE_NAMES.items()
+        if query in name.casefold()
+    )
 
 
 def _has_control(value: str) -> bool:

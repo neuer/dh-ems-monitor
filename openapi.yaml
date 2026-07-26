@@ -188,7 +188,7 @@ paths:
       parameters:
         - { name: levels, in: query, schema: { type: array, items: { type: integer, minimum: 1, maximum: 5 } }, style: form, explode: false }
         - { name: acked, in: query, schema: { type: boolean } }
-        - { name: q, in: query, schema: { type: string, maxLength: 256 }, description: guid、对象 ID、内容、位置或来源关键字 }
+        - { name: q, in: query, schema: { type: string, maxLength: 256 }, description: guid、对象 ID、内容、路径、中文告警类型名或来源关键字 }
         - { name: sort, in: query, schema: { type: string, enum: [level, time, status], default: level } }
         - { name: order, in: query, schema: { type: string, enum: [asc, desc], default: asc } }
         - { $ref: '#/components/parameters/Page' }
@@ -223,7 +223,7 @@ paths:
         - { name: recovered, in: query, schema: { type: boolean } }
         - { name: acked, in: query, schema: { type: boolean } }
         - { name: include_silenced, in: query, schema: { type: boolean, default: true } }
-        - { name: q, in: query, schema: { type: string, maxLength: 256 }, description: guid、对象 ID、内容、位置或来源关键字 }
+        - { name: q, in: query, schema: { type: string, maxLength: 256 }, description: guid、对象 ID、内容、路径、中文告警类型名或来源关键字 }
         - { name: sort, in: query, schema: { type: string, enum: [level, time], default: time } }
         - { name: order, in: query, schema: { type: string, enum: [asc, desc], default: desc } }
         - { $ref: '#/components/parameters/Page' }

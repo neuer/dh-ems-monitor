@@ -12,6 +12,10 @@ import UiButton from "../components/base/UiButton.vue";
 import UiModal from "../components/base/UiModal.vue";
 import { useAlarmStore } from "../stores/alarms.js";
 import { useAuthStore } from "../stores/auth.js";
+import {
+  edgeSwipeOffset,
+  shouldCloseEdgeSwipe,
+} from "../utils/mobileGestures.js";
 
 defineOptions({ name: "AlarmView" });
 
@@ -63,6 +67,14 @@ const silenceAlarm = ref(null);
 const silenceDuration = ref(120);
 const silenceReason = ref("");
 const silenceError = ref("");
+const searchQuery = ref(store.q);
+const closeModalOpen = ref(false);
+const closeAlarmTarget = ref(null);
+const closeNote = ref("");
+const closeError = ref("");
+const sheetOffset = ref(0);
+const sheetGesture = ref(null);
+let searchTimer = null;
 
 const SILENCE_DURATIONS = [
   { value: 30, name: "30 分钟" },
@@ -96,6 +108,7 @@ onMounted(() => {
   document.addEventListener("click", closeActionMenu);
 });
 onBeforeUnmount(() => {
+  window.clearTimeout(searchTimer);
   store.stop();
   document.removeEventListener("click", closeActionMenu);
 });
@@ -107,6 +120,17 @@ watch(
       (guid) => visibleGuids.includes(guid),
     );
   },
+);
+watch(
+  searchQuery,
+  (value) => {
+    window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(() => {
+      selectedGuids.value = [];
+      void store.setQuery(value);
+    }, 300);
+  },
+  { flush: "sync" },
 );
 
 function levelMeta(level) {
@@ -131,6 +155,21 @@ function selectLevel(level) {
 function selectStatus(value) {
   selectedGuids.value = [];
   void store.setStatus(value);
+}
+
+function applySearch() {
+  window.clearTimeout(searchTimer);
+  selectedGuids.value = [];
+  void store.setQuery(searchQuery.value);
+}
+
+function clearSearch() {
+  window.clearTimeout(searchTimer);
+  searchQuery.value = "";
+  window.clearTimeout(searchTimer);
+  searchTimer = null;
+  selectedGuids.value = [];
+  void store.setQuery("");
 }
 
 function sortMark(key) {
@@ -191,6 +230,33 @@ async function submitAck() {
   }
 }
 
+function openCloseModal(alarm) {
+  actionGuid.value = null;
+  feedback.value = "";
+  closeError.value = "";
+  closeAlarmTarget.value = alarm;
+  closeNote.value = "";
+  closeModalOpen.value = true;
+}
+
+async function submitClose() {
+  if (closeNote.value.trim().length < 2) {
+    closeError.value = "必填备注至少 2 个字符";
+    return;
+  }
+  try {
+    await store.close(
+      closeAlarmTarget.value.guid,
+      closeNote.value,
+    );
+    feedback.value = store.actionError || "告警已在平台本地人工关闭";
+    selectedGuids.value = [];
+    closeModalOpen.value = false;
+  } catch {
+    closeError.value = store.actionError;
+  }
+}
+
 function canQuickSilence(alarm) {
   return alarm?.resource_kind === "point" && !alarm.silenced;
 }
@@ -223,6 +289,55 @@ async function submitSilence() {
   } catch {
     silenceError.value = store.actionError;
   }
+}
+
+function closeMobileSheet() {
+  sheetGesture.value = null;
+  sheetOffset.value = 0;
+  store.clearSelection();
+}
+
+function startSheetSwipe(event) {
+  const touch = event.touches?.[0];
+  if (!touch) return;
+  const left = event.currentTarget.getBoundingClientRect().left;
+  const offset = edgeSwipeOffset({
+    startX: touch.clientX,
+    startY: touch.clientY,
+    currentX: touch.clientX,
+    currentY: touch.clientY,
+    left,
+  });
+  if (offset === null) return;
+  sheetGesture.value = {
+    startX: touch.clientX,
+    startY: touch.clientY,
+    left,
+  };
+}
+
+function moveSheetSwipe(event) {
+  const touch = event.touches?.[0];
+  if (!touch || !sheetGesture.value) return;
+  const offset = edgeSwipeOffset({
+    ...sheetGesture.value,
+    currentX: touch.clientX,
+    currentY: touch.clientY,
+  });
+  if (offset === null) {
+    sheetGesture.value = null;
+    sheetOffset.value = 0;
+    return;
+  }
+  sheetOffset.value = offset;
+  if (offset > 0) event.preventDefault();
+}
+
+function finishSheetSwipe() {
+  const shouldClose = shouldCloseEdgeSwipe(sheetOffset.value);
+  sheetGesture.value = null;
+  sheetOffset.value = 0;
+  if (shouldClose) store.clearSelection();
 }
 
 function eventTypeName(eventType) {
@@ -273,6 +388,39 @@ function formatTime(value, compact = false) {
 <template>
   <div class="alarm-workspace">
     <main class="alarm-main">
+      <form
+        class="alarm-mobile-search"
+        role="search"
+        @submit.prevent="applySearch"
+      >
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 20 20"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.6"
+        >
+          <circle cx="8.5" cy="8.5" r="5.5" />
+          <path d="m12.5 12.5 4 4" />
+        </svg>
+        <input
+          v-model="searchQuery"
+          data-testid="alarm-mobile-search"
+          type="search"
+          maxlength="256"
+          placeholder="搜索设备 / 内容 / 路径 / 类型 / 来源"
+          aria-label="搜索活动告警"
+        >
+        <button
+          v-if="searchQuery"
+          type="button"
+          aria-label="清空告警搜索"
+          @click="clearSearch"
+        >
+          ×
+        </button>
+      </form>
+
       <section
         class="alarm-level-filters"
         data-testid="alarm-level-filters"
@@ -420,16 +568,23 @@ function formatTime(value, compact = false) {
             >
               {{ levelMeta(alarm.level).name }}
             </span>
+            <span class="alarm-mobile-type">
+              {{ eventTypeName(alarm.event_type) }}
+            </span>
             <time :datetime="alarm.last_occur_at || alarm.event_time">
               {{ formatTime(alarm.last_occur_at || alarm.event_time, true) }}
             </time>
             <span class="alarm-copy">
               <strong>{{ alarmContent(alarm) }}</strong>
-              <small>
+              <small class="alarm-copy__desktop">
                 {{ deviceName(alarm) }} · {{ eventTypeName(alarm.event_type) }}
                 <template v-if="alarm.dedup_count > 1">
                   · 重复 {{ alarm.dedup_count }} 次
                 </template>
+              </small>
+              <small class="alarm-copy__mobile">
+                {{ deviceName(alarm) }} ·
+                {{ alarm.event_location || alarm.event_source || "路径未知" }}
               </small>
             </span>
             <span class="alarm-snapshot">{{ alarm.snapshot || "—" }}</span>
@@ -466,6 +621,15 @@ function formatTime(value, compact = false) {
                   @click="openAckModal([alarm.guid])"
                 >
                   {{ alarm.acked ? "已确认" : "确认告警" }}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="close-alarm"
+                  @click="openCloseModal(alarm)"
+                >
+                  人工关闭
+                  <small>仅关闭平台本地活动告警</small>
                 </button>
                 <button
                   type="button"
@@ -514,6 +678,7 @@ function formatTime(value, compact = false) {
           v-for="page in pageButtons"
           :key="page"
           type="button"
+          class="alarm-pagination__number"
           :class="{ 'alarm-pagination__page--active': page === store.page }"
           :aria-current="page === store.page ? 'page' : undefined"
           @click="store.goToPage(page)"
@@ -626,6 +791,13 @@ function formatTime(value, compact = false) {
           >
             确认告警
           </UiButton>
+          <UiButton
+            variant="danger"
+            block
+            @click="openCloseModal(detailAlarm)"
+          >
+            人工关闭
+          </UiButton>
           <button
             type="button"
             class="alarm-detail__silence"
@@ -644,6 +816,130 @@ function formatTime(value, compact = false) {
         </div>
       </div>
     </aside>
+
+    <section
+      v-if="detailAlarm"
+      class="alarm-mobile-sheet"
+      data-testid="alarm-mobile-sheet"
+      data-edge-swipe="46:92"
+      :style="{
+        '--sheet-offset': `${sheetOffset}px`,
+        transition: sheetGesture ? 'none' : undefined,
+      }"
+      aria-label="活动告警详情"
+      @touchstart.passive="startSheetSwipe"
+      @touchmove="moveSheetSwipe"
+      @touchend="finishSheetSwipe"
+      @touchcancel="finishSheetSwipe"
+    >
+      <header class="alarm-mobile-sheet__header">
+        <button
+          type="button"
+          aria-label="返回告警列表"
+          @click="closeMobileSheet"
+        >
+          ‹
+        </button>
+        <span>
+          告警详情
+          <small>ALARM DETAIL</small>
+        </span>
+        <b
+          :style="{
+            color: levelMeta(detailAlarm.level).color,
+            background: `var(--level-${detailAlarm.level}-soft)`,
+          }"
+        >
+          {{ levelMeta(detailAlarm.level).name }}
+        </b>
+      </header>
+
+      <div class="alarm-mobile-sheet__body">
+        <p class="alarm-mobile-sheet__type">
+          {{ eventTypeName(detailAlarm.event_type) }}
+        </p>
+        <h2>{{ alarmContent(detailAlarm) }}</h2>
+        <p class="alarm-mobile-sheet__source">
+          {{ deviceName(detailAlarm) }} ·
+          {{ detailAlarm.event_source || "来源未知" }}
+        </p>
+
+        <dl class="alarm-mobile-sheet__facts">
+          <div>
+            <dt>触发值</dt>
+            <dd class="alarm-mobile-sheet__value">
+              {{ detailAlarm.snapshot || "—" }}
+            </dd>
+          </div>
+          <div>
+            <dt>产生时间</dt>
+            <dd>{{ formatTime(detailAlarm.event_time) }}</dd>
+          </div>
+          <div>
+            <dt>告警路径</dt>
+            <dd>{{ detailAlarm.event_location || "—" }}</dd>
+          </div>
+          <div>
+            <dt>资源 ID</dt>
+            <dd>{{ detailAlarm.resource_id }}</dd>
+          </div>
+        </dl>
+
+        <h3>处理生命周期</h3>
+        <div v-if="store.detailLoading" class="alarm-detail__loading">
+          正在读取时间线…
+        </div>
+        <ol v-else class="alarm-timeline">
+          <li
+            v-for="(entry, index) in store.detail?.timeline || []"
+            :key="`${entry.ts}-${entry.kind}-${index}`"
+          >
+            <span class="alarm-timeline__mark">✓</span>
+            <span>
+              <strong>{{ TIMELINE_NAMES[entry.kind] }}</strong>
+              <small>{{ entry.detail }}</small>
+              <time :datetime="entry.ts">{{ formatTime(entry.ts) }}</time>
+            </span>
+          </li>
+          <li v-if="store.detail && !store.detail.timeline.length">
+            <span class="alarm-timeline__mark">✓</span>
+            <span>
+              <strong>告警产生</strong>
+              <small>生命周期明细暂未记录</small>
+              <time :datetime="store.detail.event_time">
+                {{ formatTime(store.detail.event_time) }}
+              </time>
+            </span>
+          </li>
+        </ol>
+      </div>
+
+      <footer v-if="isAdmin" class="alarm-mobile-sheet__actions">
+        <UiButton
+          v-if="!detailAlarm.acked"
+          variant="primary"
+          block
+          @click="openAckModal([detailAlarm.guid])"
+        >
+          平台确认
+        </UiButton>
+        <UiButton
+          variant="danger"
+          block
+          @click="openCloseModal(detailAlarm)"
+        >
+          人工关闭
+        </UiButton>
+        <button
+          type="button"
+          class="alarm-detail__silence"
+          :disabled="!canQuickSilence(detailAlarm)"
+          @click="openSilenceModal(detailAlarm)"
+        >
+          {{ detailAlarm.silenced ? "该告警已静默" : "快速静默" }}
+        </button>
+      </footer>
+    </section>
 
     <UiModal
       :open="ackModalOpen"
@@ -675,6 +971,49 @@ function formatTime(value, compact = false) {
           @click="submitAck"
         >
           确认
+        </UiButton>
+      </template>
+    </UiModal>
+
+    <UiModal
+      :open="closeModalOpen"
+      title="人工关闭告警"
+      :description="
+        closeAlarmTarget
+          ? `仅关闭“${alarmContent(closeAlarmTarget)}”的平台本地活动告警，不向 EMS 写入任何状态。`
+          : ''
+      "
+      :dismissible="!store.mutating"
+      @close="closeModalOpen = false"
+    >
+      <label class="ack-note">
+        <span>关闭备注（必填）</span>
+        <textarea
+          v-model="closeNote"
+          rows="4"
+          minlength="2"
+          maxlength="4096"
+          required
+          placeholder="填写现场判断与人工关闭原因"
+        />
+        <small>{{ closeNote.length }} / 4096</small>
+      </label>
+      <p v-if="closeError" class="quick-silence-error" role="alert">
+        {{ closeError }}
+      </p>
+      <template #footer>
+        <UiButton
+          :disabled="store.mutating"
+          @click="closeModalOpen = false"
+        >
+          取消
+        </UiButton>
+        <UiButton
+          variant="danger"
+          :loading="store.mutating"
+          @click="submitClose"
+        >
+          确认关闭
         </UiButton>
       </template>
     </UiModal>
@@ -761,6 +1100,13 @@ function formatTime(value, compact = false) {
   flex-direction: column;
   gap: 14px;
   padding: 20px 22px;
+}
+
+.alarm-mobile-search,
+.alarm-mobile-sheet,
+.alarm-mobile-type,
+.alarm-copy__mobile {
+  display: none;
 }
 
 .alarm-level-filters,
@@ -1419,6 +1765,79 @@ function formatTime(value, compact = false) {
     padding: 12px 14px 22px;
   }
 
+  .alarm-mobile-search {
+    position: relative;
+    display: flex;
+    min-height: 44px;
+    order: 0;
+    align-items: center;
+    gap: 8px;
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    padding: 0 12px;
+    background: var(--color-surface-muted);
+    color: var(--color-faint);
+  }
+
+  .alarm-mobile-search:focus-within {
+    border-color: #7ed4c9;
+    background: var(--color-surface);
+    box-shadow: 0 0 0 3px rgba(15, 157, 143, 0.1);
+  }
+
+  .alarm-mobile-search svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
+  }
+
+  .alarm-mobile-search input {
+    width: 100%;
+    min-width: 0;
+    min-height: 42px;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--color-ink);
+    font: inherit;
+    font-size: 14px;
+  }
+
+  .alarm-mobile-search input::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  .alarm-mobile-search button {
+    width: 44px;
+    height: 44px;
+    flex: none;
+    margin-right: -12px;
+    border: 0;
+    background: transparent;
+    color: var(--color-faint);
+    font-size: 20px;
+  }
+
+  .alarm-status-toolbar {
+    order: 1;
+  }
+
+  .alarm-level-filters {
+    order: 2;
+  }
+
+  .alarm-feedback {
+    order: 3;
+  }
+
+  .alarm-table {
+    order: 4;
+  }
+
+  .alarm-pagination {
+    order: 5;
+  }
+
   .alarm-level-filters,
   .alarm-status-toolbar {
     flex-wrap: nowrap;
@@ -1441,9 +1860,9 @@ function formatTime(value, compact = false) {
     display: none;
   }
 
-  .selected-summary {
-    margin-left: auto;
-    white-space: nowrap;
+  .selected-summary,
+  .alarm-status-toolbar .ui-button {
+    display: none;
   }
 
   .alarm-table {
@@ -1503,11 +1922,27 @@ function formatTime(value, compact = false) {
     grid-area: 2 / 1 / 2 / 4;
   }
 
+  .alarm-mobile-type {
+    display: block;
+    grid-area: 1 / 2;
+    align-self: center;
+    overflow: hidden;
+    color: var(--color-faint);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .alarm-copy strong {
     font-size: 15px;
   }
 
-  .alarm-copy small {
+  .alarm-copy__desktop {
+    display: none;
+  }
+
+  .alarm-copy .alarm-copy__mobile {
+    display: block;
     color: var(--color-muted);
   }
 
@@ -1525,26 +1960,9 @@ function formatTime(value, compact = false) {
     padding-inline: 10px;
   }
 
-  .alarm-row .alarm-select-cell {
-    position: absolute;
-    z-index: 1;
-    top: 16px;
-    left: 14px;
-  }
-
-  .alarm-row.alarm-grid--admin .alarm-level-tag {
-    margin-left: 24px;
-  }
-
+  .alarm-row .alarm-select-cell,
   .alarm-row .alarm-actions {
-    grid-area: 3 / 2;
-    justify-self: end;
-  }
-
-  .alarm-actions__trigger {
-    min-width: 44px;
-    min-height: 44px;
-    margin: -5px 0;
+    display: none;
   }
 
   .alarm-pagination {
@@ -1563,12 +1981,173 @@ function formatTime(value, compact = false) {
     min-height: 44px;
   }
 
+  .alarm-pagination__number {
+    display: none;
+  }
+
   .alarm-detail {
     display: none;
   }
 
+  .alarm-mobile-sheet {
+    position: fixed;
+    z-index: 40;
+    display: flex;
+    overflow: hidden;
+    flex-direction: column;
+    background: var(--color-surface);
+    transform: translateX(var(--sheet-offset, 0));
+    transition: transform 180ms ease;
+    animation: alarm-mobile-sheet-in 220ms ease;
+    inset: 0;
+    touch-action: pan-y;
+  }
+
+  .alarm-mobile-sheet__header {
+    display: grid;
+    min-height: calc(64px + env(safe-area-inset-top));
+    flex: none;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    align-items: end;
+    gap: 8px;
+    padding: env(safe-area-inset-top) 14px 10px 8px;
+    background: var(--color-sidebar);
+    color: #fff;
+  }
+
+  .alarm-mobile-sheet__header button {
+    width: 44px;
+    height: 44px;
+    border: 0;
+    background: transparent;
+    color: #fff;
+    cursor: pointer;
+    font-size: 36px;
+    line-height: 1;
+  }
+
+  .alarm-mobile-sheet__header > span {
+    display: flex;
+    min-width: 0;
+    height: 44px;
+    flex-direction: column;
+    justify-content: center;
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  .alarm-mobile-sheet__header small {
+    color: #7defe0;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.13em;
+  }
+
+  .alarm-mobile-sheet__header b {
+    align-self: center;
+    border-radius: var(--radius-tag);
+    padding: 5px 10px;
+    font-size: 11px;
+  }
+
+  .alarm-mobile-sheet__body {
+    min-height: 0;
+    flex: 1;
+    overflow-y: auto;
+    padding: 20px 18px 14px;
+    background: #eef1f5;
+  }
+
+  .alarm-mobile-sheet__type {
+    margin: 0 0 6px;
+    color: var(--color-primary-hover);
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .alarm-mobile-sheet h2 {
+    margin: 0;
+    font-size: 21px;
+    line-height: 1.38;
+  }
+
+  .alarm-mobile-sheet__source {
+    margin: 7px 0 18px;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+
+  .alarm-mobile-sheet__facts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 14px;
+    margin: 0 0 22px;
+    border: 1px solid var(--color-border);
+    padding: 16px;
+    border-radius: var(--radius-panel);
+    background: var(--color-surface);
+  }
+
+  .alarm-mobile-sheet__facts div {
+    min-width: 0;
+  }
+
+  .alarm-mobile-sheet__facts div:nth-child(n + 3) {
+    grid-column: 1 / -1;
+  }
+
+  .alarm-mobile-sheet__facts dt {
+    color: var(--color-faint);
+    font-size: 11px;
+  }
+
+  .alarm-mobile-sheet__facts dd {
+    margin: 3px 0 0;
+    overflow-wrap: anywhere;
+    color: var(--color-ink-secondary);
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .alarm-mobile-sheet__facts .alarm-mobile-sheet__value {
+    color: var(--color-danger);
+    font-size: 19px;
+    font-weight: 700;
+  }
+
+  .alarm-mobile-sheet h3 {
+    margin: 0 0 12px;
+    color: var(--color-ink-secondary);
+    font-size: 13px;
+  }
+
+  .alarm-mobile-sheet__actions {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 8px;
+    border-top: 1px solid var(--color-border);
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    background: var(--color-surface);
+    box-shadow: 0 -8px 24px rgba(20, 32, 50, 0.08);
+  }
+
+  .alarm-mobile-sheet__actions .alarm-detail__silence {
+    min-height: 44px;
+  }
+
   .quick-silence-options {
     grid-template-columns: 1fr 1fr;
+  }
+}
+
+@keyframes alarm-mobile-sheet-in {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(var(--sheet-offset, 0));
   }
 }
 </style>

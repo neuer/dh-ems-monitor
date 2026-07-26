@@ -154,6 +154,29 @@ export function acknowledgeAlarms(guids, note = "") {
     });
 }
 
+export function closeAlarm(guid, note) {
+  const normalizedGuid = identifier(guid, "guid");
+  const normalizedNote = optionalText(note, "note", 4_096);
+  if (normalizedNote === null || normalizedNote.length < 2) {
+    throw new TypeError("invalid note");
+  }
+  return apiClient
+    .post(
+      `/alarms/${encodeURIComponent(normalizedGuid)}/close`,
+      { note: normalizedNote },
+    )
+    .then(({ data }) => {
+      requireObject(data, "close response");
+      if (
+        data.ok !== true ||
+        Object.keys(data).length !== 1
+      ) {
+        throw new TypeError("invalid close response");
+      }
+      return data;
+    });
+}
+
 export function normalizeAlarmPage(payload, { active = true } = {}) {
   requireObject(payload, "alarm page");
   requireCount(payload.total, "total");

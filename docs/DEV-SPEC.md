@@ -167,6 +167,7 @@ vite proxy：`/api` 与 `/api/v1/ws`(ws:true) → `http://api:8000`。UI 唯一�
 - 桌面 shell 以原型的 246px 深色侧栏 + 60px 顶栏为准；正文最小 1366×768，1440×900 为主要截图对照尺寸。字体使用 Barlow / Noto Sans SC，数字与展示标题分别使用 JetBrains Mono / Barlow Semi Condensed 的等价加载方式。
 - ECharts 按需引入；替代原型手写 SVG 时保持线宽、色板、标签密度、统计摘要和留白，不得因换图表库而重设计。
 - mobile 与 desktop 使用同一 Vue 应用和数据层；视口 `<640px` 启用原型移动 shell，生产不实现“手机端”预览外框。四个底部 tab、六屏路由、全屏详情 sheet、pull-to-refresh、edge swipe-back、告警搜索与趋势 touch-cursor 的具体阈值以 `docs/UI_BASELINE.md` 为准。
+- 活动与历史告警搜索共用服务端 `q` 契约，覆盖 guid / 对象 ID、内容、路径、来源和 V2.23 中文类型名（通信中断、过高报警、不正常值、过低报警、错误数据、事件、故障、停止采集）；活动页输入静默 300ms 后查询并把页码复位到 1，搜索结果及级别 / 处理状态计数使用同一 `q`。移动活动告警卡只进入全屏详情 sheet，不显示桌面批量选择或行内菜单；sheet 复用 46px 起始 / 92px 关闭的边缘返回，admin 动作只映射平台 `/alarms/ack`、`/alarms/{guid}/close` 和 quick silence，viewer 不渲染动作。
 - mobile 浏览器验收固定使用 393×852 与 430×932；必须覆盖 safe-area、软键盘下的搜索框、横向溢出、文本截断和只读角色。达到或超过 640px 时回到 desktop shell，不能出现两个 shell 同时挂载。
 - bigscreen 是独立只读路由，内部设计画布固定 1920×1080，外层仅按 `min(vw/1920, vh/1080)` 等比缩放并居中，禁止 responsive reflow；1920×1080 是像素对照基准，较小视口只验证缩放与无裁切。
 - realtime 对 AO / 可写点只展示 access 与实时值，不渲染可执行控制表单；rules 写页面不进入一期。浏览器只调用 `/api/v1/*` 与 `/api/v1/ws`，不得使用原型说明中的 `/north/set_event_rules`、`/north/setting` 或直连 EMS 推送端点。

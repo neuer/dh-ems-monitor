@@ -4,11 +4,24 @@
 
 ## 当前状态
 
-- 状态：`IN_PROGRESS`
-- 原因：按 TASKS 顺序执行 T4-05 静默规则页与快速静默
-- 最近完成：T4-04 历史告警页（提交 `1cc6673`）
-- 当前任务：T4-05
-- `IN_PROGRESS`：T4-05
+- 状态：`READY`
+- 原因：T4-06 已完成实现、真实 API / Mock / DB 验收与全量 CI；下一项为 T5-01
+- 最近完成：T4-06 移动端告警与历史
+- 当前任务：—
+- `IN_PROGRESS`：无
+- T4-06 开始时间：2026-07-26T12:11:30+08:00；基线提交：`4ca9a58`
+- T4-06 完成时间：2026-07-26T12:34:34+08:00
+- T4-06 RED：后端先以 3 条失败证明告警关键字未匹配 V2.23 中文类型名；前端 4 条失败分别证明 close transport、活动页 query state / 同 query 计数、移动搜索 / 全屏 sheet 与历史同契约提示缺失。补充覆盖 300ms 搜索静默与清空不重复请求、分页复位、提交后刷新降级、46px / 92px 边缘返回及 viewer 只读
+- T4-06 查询契约：active / history 共用服务端 `q`，转义匹配 guid / 对象 ID / 内容 / 路径 / 来源，并把通信中断、过高报警、不正常值、过低报警、错误数据、事件、故障、停止采集中文名称解析成 smallint 条件；活动搜索结果及 8 组级别 / 状态计数继承同一 query，输入静默 300ms，清空与筛选均复位到第 1 页
+- T4-06 移动 UI：按 handoff 保留搜索框、状态 pill、级别 chip、级别 / 类型 / 时间—内容—设备·路径—触发值 / 状态卡片和 10 条上一页 / 下一页；移动端隐藏桌面 checkbox、批量按钮、行菜单与数字页码。详情采用覆盖底部 tab 的全屏 sheet、safe-area、220ms 右侧进入与 46px 起始 / 92px 关闭边缘手势，事实卡 / 生命周期 / 底部处置层级贴近原型
+- T4-06 动作边界：desktop 与 mobile 均只接平台本地 ack、必填备注 close 和 point quick silence；admin 可执行，viewer 的 sheet 完全不渲染处置区。close 严格校验 `{ok:true}`，提交成功后即使列表刷新失败也保留“关闭已提交”事实；页面未实现 EMS 受理 / 确认 / 恢复或控制量写入
+- T4-06 真实验收：API 镜像 / 容器 `8eb6ead7176d...` 一致。真实 Mock 产生 12 条不同测点探针，活动级别升序为 `1,1,2,2,2,3,3,4,4,5` 并形成 10+2；admin 本地关闭后为 10+1，历史仍为 12。中文“过高报警”历史搜索覆盖 12 条，来源与路径查询均命中；viewer close=403，admin close=200，数据库 `manual_closed / closed_by / closed_note` 与 1 条 close 审计一致
+- T4-06 Sprint 4 DoD：A4 / A12 已在同一最终 T4-05 基线经真实 Mock 验收，本任务未重置其通过事实；活动 / 历史的搜索、筛选、服务端排序、10 条分页、详情层级、双角色和本地审计由真实 API / Mock / DB 与组件交互共同覆盖
+- T4-06 数据清理：12 条 T406 告警、12 条原文与 1 条 close 审计按内容前缀和精确 guid 在单事务删除，notifications / webhook 投递为 0；复核 alarm / raw / audit / notification 残留均为 0。Mock reset 后 triggered / flap / storm / offline / value 均为 0；此前受额度限制遗留的两个 T4-05 临时 JWT 文件已精确删除
+- T4-06 UI 验证边界：应用内浏览器策略继续明确拒绝访问既有 `127.0.0.1:25173`，未绕过到 Chrome、Computer Use、raw CDP 或其他浏览器表面；因此没有把 393×852 / 430×932 或 desktop 截图对照伪报为已执行。替代证据为 handoff 主 HTML 逐段映射、Vue/jsdom 全屏 sheet / 角色 / 手势 / 搜索交互、production build、真实 API / Mock / DB 和 Vite HTTP；真实视口仍留到允许入口恢复后的 T6-05 / A14
+- T4-06 定向验证：后端 alarms + operations 37/37（`-W error`）；前端 alarms / history / mobile 20/20，Ruff、Vite production build、diff check 和一期禁 EMS 写扫描全绿
+- T4-06 最终验证：`make ci` → Python pytest 468/468（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 68/68、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿；ECharts 500.99kB 仍只有既有 Vite chunk 提示
+- T4-06 复审：查询转义 / 类型映射、全局排序 / 分页 / 计数、请求竞态、搜索清空、关闭提交后降级、移动卡片密度、sheet safe-area / 手势、desktop 回归、双角色、审计和一期禁写边界逐项复核；代码 Critical / Important / Minor = 0 / 0 / 0，浏览器真实视口项按上述安全边界显式保留
 - T4-05 开始时间：2026-07-26T11:33:58+08:00；基线提交：`1cc6673`
 - T4-05 完成时间：2026-07-26T12:09:10+08:00
 - T4-05 RED：后端测试先因 `app.services.silences` 不存在而 collection 失败，前端先因 silences API / store / page 不存在而失败；覆盖 once / daily / weekly（含跨零点前一日归属）、scope 下级匹配、快速静默固定档位 / 必填原因、worker 命中顺序、RBAC、CRUD 视图与提交后刷新降级

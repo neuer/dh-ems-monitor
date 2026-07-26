@@ -449,16 +449,66 @@ CREATE UNIQUE INDEX ux_backfill_request_slice
 
 CREATE TABLE export_jobs (
   id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  kind       text NOT NULL,                      -- point_data | alarm_list
-  params     jsonb NOT NULL,
-  status     text NOT NULL DEFAULT 'queued',     -- queued|running|success|failed
+  kind       text NOT NULL
+             CONSTRAINT ck_export_jobs_kind
+             CHECK (kind IN ('point_data','alarm_list')),
+  params     jsonb NOT NULL
+             CONSTRAINT ck_export_jobs_params
+             CHECK (
+               jsonb_typeof(params) = 'object'
+               AND octet_length(params::text) <= 8192
+             ),
+  status     text NOT NULL DEFAULT 'queued'
+             CONSTRAINT ck_export_jobs_status
+             CHECK (status IN ('queued','running','success','failed')),
   file_path  text,
   row_count  integer,
   error      text,
-  created_by text NOT NULL,
+  created_by text NOT NULL
+             CONSTRAINT ck_export_jobs_created_by
+             CHECK (
+               length(btrim(created_by)) BETWEEN 1 AND 256
+             ),
   created_at timestamptz NOT NULL DEFAULT now(),
-  expires_at timestamptz                          -- 文件保留 7 天（FR-603）
+  expires_at timestamptz,
+  CONSTRAINT ck_export_jobs_file_path CHECK (
+    file_path IS NULL
+    OR (
+      length(file_path) BETWEEN 1 AND 255
+      AND file_path ~ '^export-[0-9]+-[0-9a-f]{32}[.]xlsx$'
+    )
+  ),
+  CONSTRAINT ck_export_jobs_error CHECK (
+    error IS NULL OR length(error) BETWEEN 1 AND 128
+  ),
+  CONSTRAINT ck_export_jobs_state CHECK (
+    (
+      status IN ('queued','running')
+      AND file_path IS NULL
+      AND row_count IS NULL
+      AND error IS NULL
+      AND expires_at IS NULL
+    )
+    OR (
+      status = 'success'
+      AND row_count IS NOT NULL
+      AND row_count >= 0
+      AND error IS NULL
+      AND expires_at IS NOT NULL
+    )
+    OR (
+      status = 'failed'
+      AND file_path IS NULL
+      AND row_count IS NULL
+      AND error IS NOT NULL
+      AND expires_at IS NULL
+    )
+  )
 );
+CREATE INDEX idx_export_jobs_pending
+  ON export_jobs(status, created_at, id);
+CREATE INDEX idx_export_jobs_user
+  ON export_jobs(created_by, created_at DESC, id DESC);
 
 -- =====================================================================
 -- 7. 用户 / 审计 / 配置

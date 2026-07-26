@@ -9,6 +9,8 @@ const TrendView = () => import("../views/TrendView.vue");
 const AlarmView = () => import("../views/AlarmView.vue");
 const HistoryView = () => import("../views/HistoryView.vue");
 const StatisticsView = () => import("../views/StatisticsView.vue");
+const DownloadCenterView = () =>
+  import("../views/DownloadCenterView.vue");
 const SilenceView = () => import("../views/SilenceView.vue");
 const NotificationConfigView = () =>
   import("../views/NotificationConfigView.vue");
@@ -59,6 +61,16 @@ const routes = [
     meta: {
       title: "告警统计分析",
       titleEn: "ALARM INTELLIGENCE",
+      section: "analysis",
+    },
+  },
+  {
+    path: "/downloads",
+    name: "downloads",
+    component: DownloadCenterView,
+    meta: {
+      title: "下载中心",
+      titleEn: "EXPORT OPERATIONS",
       section: "analysis",
     },
   },

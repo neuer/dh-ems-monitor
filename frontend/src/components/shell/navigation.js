@@ -20,6 +20,7 @@ export const desktopNavigation = [
       { name: "trends", label: "历史趋势分析", icon: "trend" },
       { name: "history", label: "历史告警查询", icon: "history" },
       { name: "statistics", label: "告警统计分析", icon: "statistics" },
+      { name: "downloads", label: "下载中心", icon: "download" },
     ],
   },
   {
@@ -59,6 +60,12 @@ export const moreNavigation = [
     name: "statistics",
     label: "告警统计分析",
     titleEn: "ALARM INTELLIGENCE",
+    desktop: true,
+  },
+  {
+    name: "downloads",
+    label: "下载中心",
+    titleEn: "EXPORT OPERATIONS",
     desktop: true,
   },
   { name: "silences", label: "维护静默", titleEn: "SILENCE", desktop: true },

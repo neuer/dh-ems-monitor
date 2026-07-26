@@ -4,11 +4,23 @@
 
 ## 当前状态
 
-- 状态：`IN_PROGRESS`
-- 原因：按 TASKS 顺序执行 T6-01 统计 API 与统计分析页
-- 最近完成：T5-05 通知配置页与通知记录页（提交 `8c9c580`）
-- 当前任务：T6-01
-- `IN_PROGRESS`：T6-01
+- 状态：`COMPLETED`
+- 原因：T6-02 后台导出、下载中心与 7 天清理已完成，等待登记下一任务
+- 最近完成：T6-02 后台 Excel 导出与下载中心
+- 当前任务：无
+- `COMPLETED`：T6-02
+- T6-02 开始时间：2026-07-26T16:11:44+08:00；基线提交：`cd18fad`
+- T6-02 完成时间：2026-07-26T16:46:00+08:00
+- T6-02 RED：后端先因 `app.services.exports` / `app.worker.exports` 缺失而 collection 失败，前端先因 `src/api/exports.js` 缺失而失败；用例逐项固定任务私有性、请求 canonical 化、审计原子性、Redis 非耐久边界、DB 崩溃恢复、流式行数上限、文件安全与 7 天清理、历史 / 趋势精确筛选和 strict response。复审再用失败测试暴露 write-only 超限路径未关闭 openpyxl generator，随后显式关闭 writer 并清理临时文件
+- T6-02 后端：新增 `/api/v1/exports` 创建 / 本人最近 100 条列表 / 私有下载，任务与 action=`export` 审计同事务落库，Redis Stream 仅作低延迟唤醒且写入失败不丢耐久任务；worker 启动恢复 running、数据库轮询兜底、异步 stream 读取并以 openpyxl `write_only=True` 生成。point_data ≤50 万行、alarm_list ≤5 万行，超限安全失败；文本统一清除非法 XML 控制符、防 Excel 公式注入并截断到 32767 字符
+- T6-02 文件与契约：`.partial` 写完后原子 rename，权限 0640，API / worker 通过命名卷共享绝对 `EXPORT_DIR`；下载先打开文件句柄再流式返回，中文文件名使用 UTF-8，路径严格限制为 `export-<id>-<32hex>.xlsx` 且 resolve 后仍在根目录。完成时间起保留 7 天，清理物理文件并清空 file_path、保留成功任务事实；跨用户 / 过期统一 404，未完成 / 失败为 409，API 永不返回 file_path
+- T6-02 数据口径：point_data 只接受 1–100 个现存 active 测点、最长 365 天，并与曲线 API 共用 raw / 5m / 1h、旧聚合切分和近 1 小时 raw 语义；alarm_list 完整复用历史告警 `[from,to)`、父行、级别 / 类型 / 恢复 / 确认 / 静默 / 关键字 / 排序条件。OpenAPI、初始 schema、幂等 011 迁移、环境变量、共享卷、DEV-SPEC 与 DEC-046 同步
+- T6-02 UI：新增 desktop 下载中心，沿用 handoff 的 shell、tokens、概览卡、状态标签和高密度表格，5s 对账任务状态；历史页按当前全部服务端筛选、趋势页按已选测点与当前可见窗口创建任务，成功后进入下载中心。mobile“更多”仅保留桌面端说明并隐藏导出操作，bigscreen 不增加入口，handoff 原件未改
+- T6-02 真实 A8：真实 TimescaleDB / API / worker 以单测点 90 天 `auto→5m` 导出 723 行，Excel 与曲线 API 的测点、上海时间和值 723/723 一致；告警导出 2 行，与历史 API total / guid / 排序 2/2 一致。admin 下载 viewer 任务返回 404，双方列表各只见本人任务，下载头含 UTF-8 中文文件名，共享卷两端文件一致且权限 0640
+- T6-02 过期与清理：把两类成功任务逐一置为过期并重启真实 worker，数据库 file_path 均清空、物理文件均删除、下载均 404；随后精确删除 2 个任务和 2 条 export 审计，恢复 tong / viewer1 的既有 last_login，最终 export_jobs=0、export 审计=0、共享卷文件=0、Redis export Stream=0。现有库 011 连续执行两次通过；临时 `dcm_t602_schema_probe` 执行完整 schema + 011×2 并验证 7 个约束 / 2 个索引后删除
+- T6-02 验证：导出定向后端 12/12，合并导出 / 告警 / 资产 / worker 入口 72/72（warnings-as-errors），导出 / 历史 / runtime 前端 20/20；`make ci` → Python pytest 601/601（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 85/85、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿。最终 API / worker 镜像与容器分别一致为 `677572ff0ef3...` / `981b8046478a...`，pip check 无破损，health 为 `{"status":"ok","service":"api"}`，启动日志无异常；Vite downloads / history / trends 路由均 HTTP 200。ECharts 共用懒加载 chunk 519.83kB 仍只有构建提示
+- T6-02 UI 验证边界：继续遵守既有浏览器策略，未访问应用内浏览器的 `127.0.0.1:25173`，也未绕过到 Chrome、Computer Use 或 raw CDP；以 handoff / UI_BASELINE 映射、Vue/jsdom 交互、production build、Vite HTTP 和真实 API / DB / worker / Excel 组成替代证据，真实 desktop 视口与下载交互视觉回归留由 T6-05 / A14 在允许入口恢复后闭合
+- T6-02 复审：耐久队列、创建 / 审计事务、任务私有性、过滤 / 粒度一致性、流式内存、行数上限、公式注入、文件根 / 权限 / 原子替换 / 下载竞态、崩溃恢复、过期清理、desktop / mobile / bigscreen 映射、实际清理和一期禁 EMS 写逐项复核；最终 Critical / Important / Minor = 0 / 0 / 0
 - T6-01 开始时间：2026-07-26T15:48:03+08:00；基线提交：`8c9c580`
 - T6-01 完成时间：2026-07-26T16:09:24+08:00
 - T6-01 RED：后端先因 `app.api.alarm_stats` 缺失而 collection 失败，前端先因 `src/api/statistics.js` 缺失而失败；测试逐项固定 `[from,to)` / 365 天、每 guid 独立计数、静默口径、MTTA / MTTR、上一等长周期、上海自然日补零、Top 归属与历史跳转、角色鉴权和 strict response。复审再用失败用例复现 custom 时间输入未完成时定时轮询在请求前抛错并把 loading 卡住，随后把本地范围解析收进安全失败路径
@@ -353,6 +365,6 @@
 | Sprint 3 | DONE | T3-08 | desktop / mobile 看数、Mock WebSocket、双桌面与双移动视口、完整手势和全量 CI 通过 |
 | Sprint 4 | DONE | T4-06 | 活动 / 历史 desktop + mobile、A4 / A12、真实 Mock / API / DB 与全量 CI 通过；浏览器真实视口按入口安全策略留待 T6-05 / A14 |
 | Sprint 5 | DONE | T5-05 | 通知矩阵 / 组 / 模板 / 指定成员测试 / 脱敏流水、真实 API / DB / Redis 与全量 CI 通过 |
-| Sprint 6 | IN_PROGRESS | T6-01 | 实时统计 API、desktop 分析页、Top 历史跳转、真实 DB / API 与全量 CI 通过 |
+| Sprint 6 | IN_PROGRESS | T6-02 | 后台 Excel 导出、下载中心、7 天过期清理、真实 A8 与全量 CI 通过 |
 
 执行时只允许出现一个 `IN_PROGRESS` 任务。每项提交后更新：任务号、commit、测试命令与结果；中断恢复必须以本文件、Git 和新鲜测试结果三者交叉确认。

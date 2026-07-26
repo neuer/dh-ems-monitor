@@ -1,0 +1,431 @@
+<script setup>
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+} from "vue";
+
+import { isExportExpired } from "../api/exports.js";
+import { useExportStore } from "../stores/exports.js";
+
+
+defineOptions({ name: "DownloadCenterView" });
+
+const store = useExportStore();
+
+const summary = computed(() => [
+  { label: "任务总数", value: store.jobs.length, tone: "neutral" },
+  { label: "处理中", value: store.pendingCount, tone: "active" },
+  { label: "可下载", value: store.successCount, tone: "success" },
+  { label: "失败", value: store.failedCount, tone: "danger" },
+]);
+
+onMounted(() => {
+  void store.start();
+});
+onBeforeUnmount(() => store.stop());
+
+function kindLabel(kind) {
+  return kind === "point_data" ? "测点数据" : "告警列表";
+}
+
+function statusLabel(job) {
+  if (job.status === "queued") return "排队中";
+  if (job.status === "running") return "生成中";
+  if (job.status === "failed") return "失败";
+  if (isExportExpired(job)) return "已过期";
+  return "可下载";
+}
+
+function statusTone(job) {
+  return isExportExpired(job) ? "expired" : job.status;
+}
+
+function canDownload(job) {
+  return job.status === "success" && !isExportExpired(job);
+}
+
+function rangeLabel(job) {
+  const begin = job.kind === "point_data"
+    ? job.params.start
+    : job.params.from;
+  const end = job.kind === "point_data"
+    ? job.params.end
+    : job.params.to;
+  return `${formatTime(begin)} — ${formatTime(end)}`;
+}
+
+function detailLabel(job) {
+  if (job.kind === "point_data") {
+    return `${job.params.point_ids.length} 个测点 · ${job.params.granularity}`;
+  }
+  const filters = [
+    job.params.levels.length ? `${job.params.levels.join("/")}级` : null,
+    job.params.types.length ? `${job.params.types.length} 类事件` : null,
+    job.params.q ? `“${job.params.q}”` : null,
+  ].filter(Boolean);
+  return filters.length ? filters.join(" · ") : "全部历史筛选结果";
+}
+
+function errorLabel(error) {
+  return {
+    row_limit_exceeded: "超过行数上限",
+    invalid_job: "任务数据无效",
+    processing_failed: "生成过程失败",
+  }[error] || "生成过程失败";
+}
+
+function formatTime(value) {
+  if (!value) return "—";
+  return new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(new Date(value));
+}
+</script>
+
+<template>
+  <div class="download-view">
+    <section class="download-hero">
+      <div>
+        <p>EXPORT OPERATIONS · PRIVATE TASKS</p>
+        <h1>下载中心</h1>
+        <span>后台流式生成 Excel；每位用户仅能查看和下载自己的任务。</span>
+      </div>
+      <div class="download-retention">
+        <strong>7 DAYS</strong>
+        <span>文件完成后保留 7 天</span>
+      </div>
+    </section>
+
+    <section class="download-summary" data-testid="export-summary">
+      <article
+        v-for="item in summary"
+        :key="item.label"
+        :class="`download-summary--${item.tone}`"
+      >
+        <span>{{ item.label }}</span>
+        <strong>{{ item.value }}</strong>
+      </article>
+    </section>
+
+    <p v-if="store.error || store.actionError" class="download-error" role="alert">
+      {{ store.actionError || store.error }}
+    </p>
+
+    <section class="download-card" data-testid="export-table">
+      <header>
+        <div>
+          <span>01</span>
+          <div>
+            <h2>导出任务</h2>
+            <p>RECENT 100 · AUTO REFRESH 5S</p>
+          </div>
+        </div>
+        <small :class="{ active: store.loading }">
+          {{ store.loading ? "正在对账" : "状态已同步" }}
+        </small>
+      </header>
+
+      <div class="download-grid download-grid--head">
+        <span>类型 / 范围</span>
+        <span>筛选摘要</span>
+        <span>行数</span>
+        <span>创建时间</span>
+        <span>状态</span>
+        <span>文件</span>
+      </div>
+      <div v-if="store.jobs.length" class="download-table">
+        <div
+          v-for="job in store.jobs"
+          :key="job.id"
+          class="download-grid download-row"
+        >
+          <div>
+            <strong>{{ kindLabel(job.kind) }}</strong>
+            <small>{{ rangeLabel(job) }}</small>
+          </div>
+          <div>
+            <span>{{ detailLabel(job) }}</span>
+            <small>任务 #{{ job.id }}</small>
+          </div>
+          <b>{{ job.row_count ?? "—" }}</b>
+          <time :datetime="job.created_at">{{ formatTime(job.created_at) }}</time>
+          <div>
+            <span
+              class="download-status"
+              :class="`download-status--${statusTone(job)}`"
+            >
+              {{ statusLabel(job) }}
+            </span>
+            <small v-if="job.error">{{ errorLabel(job.error) }}</small>
+          </div>
+          <button
+            type="button"
+            data-testid="export-download"
+            :disabled="!canDownload(job)"
+            @click="store.download(job)"
+          >
+            下载 XLSX
+          </button>
+        </div>
+      </div>
+      <p v-else class="download-empty">
+        暂无导出任务。可从历史趋势或历史告警页面创建。
+      </p>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.download-view {
+  min-width: 900px;
+  min-height: 100%;
+  padding: 24px;
+  background:
+    linear-gradient(135deg, rgb(15 157 143 / 4%), transparent 42%),
+    var(--color-bg);
+  color: var(--color-ink);
+}
+
+.download-hero,
+.download-summary,
+.download-card {
+  max-width: 1440px;
+  margin: 0 auto;
+}
+
+.download-hero {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--color-border);
+  padding: 2px 2px 20px;
+}
+
+.download-hero p,
+.download-card header p {
+  margin: 0 0 5px;
+  color: var(--color-primary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.download-hero h1 {
+  margin: 0 0 6px;
+  font-size: 27px;
+  letter-spacing: -0.03em;
+}
+
+.download-hero span,
+.download-retention span {
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.download-retention {
+  display: grid;
+  justify-items: end;
+}
+
+.download-retention strong {
+  color: var(--color-sidebar);
+  font-family: var(--font-mono);
+  font-size: 22px;
+}
+
+.download-summary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  padding: 18px 0;
+}
+
+.download-summary article {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 72px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  padding: 0 18px;
+  background: #fff;
+  box-shadow: var(--shadow-card);
+}
+
+.download-summary span {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.download-summary strong {
+  font-family: var(--font-mono);
+  font-size: 25px;
+}
+
+.download-summary--active strong { color: #2f8fed; }
+.download-summary--success strong { color: var(--color-primary); }
+.download-summary--danger strong { color: var(--color-danger); }
+
+.download-card {
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: #fff;
+  box-shadow: var(--shadow-card);
+}
+
+.download-card > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 70px;
+  border-bottom: 1px solid var(--color-border);
+  padding: 0 18px;
+}
+
+.download-card > header > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.download-card > header > div > span {
+  color: #c0c7d2;
+  font-family: var(--font-mono);
+  font-size: 18px;
+}
+
+.download-card h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.download-card header small {
+  color: var(--color-muted);
+}
+
+.download-card header small.active {
+  color: var(--color-primary);
+}
+
+.download-grid {
+  display: grid;
+  grid-template-columns: 2.2fr 1.7fr 0.55fr 0.85fr 0.8fr 0.8fr;
+  align-items: center;
+  column-gap: 14px;
+}
+
+.download-grid--head {
+  min-height: 38px;
+  border-bottom: 1px solid var(--color-border);
+  padding: 0 18px;
+  background: #f7f9fb;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.download-row {
+  min-height: 74px;
+  border-bottom: 1px solid #edf0f4;
+  padding: 8px 18px;
+  font-size: 12px;
+}
+
+.download-row:last-child { border-bottom: 0; }
+
+.download-row > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.download-row strong,
+.download-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.download-row small,
+.download-row time {
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+.download-row > b {
+  font-family: var(--font-mono);
+}
+
+.download-status {
+  width: fit-content;
+  border-radius: 999px;
+  padding: 4px 8px;
+  background: #eef2f7;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.download-status--running,
+.download-status--queued {
+  background: #e9f2ff;
+  color: #246ab3;
+}
+
+.download-status--success {
+  background: #e5f7f2;
+  color: #08766b;
+}
+
+.download-status--failed {
+  background: #fff0ef;
+  color: var(--color-danger);
+}
+
+.download-status--expired {
+  background: #f0f2f5;
+  color: #747e8c;
+}
+
+.download-row button {
+  min-height: 32px;
+  border: 1px solid var(--color-primary);
+  border-radius: var(--radius-control);
+  background: #fff;
+  color: var(--color-primary);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.download-row button:disabled {
+  border-color: #d8dee7;
+  color: #a0a9b7;
+  cursor: not-allowed;
+}
+
+.download-error {
+  max-width: 1440px;
+  margin: 0 auto 12px;
+  border: 1px solid #f2c9c6;
+  border-radius: var(--radius-control);
+  padding: 10px 12px;
+  background: #fff4f3;
+  color: var(--color-danger);
+  font-size: 12px;
+}
+
+.download-empty {
+  margin: 0;
+  padding: 54px 18px;
+  color: var(--color-muted);
+  text-align: center;
+}
+</style>

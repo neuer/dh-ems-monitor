@@ -5,9 +5,10 @@ import {
   onMounted,
   ref,
 } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 
 import UiButton from "../components/base/UiButton.vue";
+import { useExportStore } from "../stores/exports.js";
 import { useHistoryStore } from "../stores/history.js";
 
 defineOptions({ name: "HistoryView" });
@@ -45,7 +46,9 @@ const ACK_FILTERS = [
 ];
 
 const store = useHistoryStore();
+const exportStore = useExportStore();
 const route = useRoute();
+const router = useRouter();
 const query = ref(store.q);
 
 const pageButtons = computed(() => {
@@ -163,6 +166,29 @@ function submitQuery() {
 function resetFilters() {
   query.value = "";
   void store.resetFilters();
+}
+
+async function queueExport() {
+  let window;
+  try {
+    window = store.rangeWindow();
+  } catch {
+    exportStore.actionError = "请先应用有效的自定义时间范围";
+    return;
+  }
+  const job = await exportStore.create("alarm_list", {
+    from: window.begin,
+    to: window.end,
+    levels: [...store.levels],
+    types: [...store.types],
+    recovered: store.recovered,
+    acked: store.acked,
+    include_silenced: store.includeSilenced,
+    q: store.q || null,
+    sort: store.sort,
+    order: store.order,
+  });
+  if (job) await router.push({ name: "downloads" });
 }
 </script>
 
@@ -313,10 +339,20 @@ function resetFilters() {
           <UiButton
             data-testid="history-export"
             size="small"
-            disabled
-            title="后台导出任务将在 T6-02 接入"
+            class="history-export"
+            :disabled="
+              store.loading
+              || exportStore.creating
+              || store.total > 50000
+            "
+            :title="
+              store.total > 50000
+                ? '当前结果超过 5 万行，请缩小筛选范围'
+                : '按当前筛选创建后台 Excel 任务'
+            "
+            @click="queueExport"
           >
-            导出 Excel
+            {{ exportStore.creating ? "正在创建" : "导出 Excel" }}
           </UiButton>
           <UiButton size="small" @click="resetFilters">重置</UiButton>
         </div>
@@ -325,6 +361,13 @@ function resetFilters() {
 
     <p v-if="store.error" class="history-error" role="alert">
       {{ store.error }}
+    </p>
+    <p
+      v-if="exportStore.actionError"
+      class="history-error"
+      role="alert"
+    >
+      {{ exportStore.actionError }}
     </p>
 
     <section
@@ -966,6 +1009,10 @@ function resetFilters() {
 
   .history-toolbar-actions > span {
     margin-right: auto;
+  }
+
+  .history-export {
+    display: none;
   }
 
   .history-table {

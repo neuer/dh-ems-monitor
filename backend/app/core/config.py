@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import (
@@ -38,6 +39,7 @@ class Settings(BaseSettings):
     ad_group_viewer: str = "GRP-DCM-Viewer"
     notify_mode: Literal["fake", "real"] = "fake"
     tz_display: str = "Asia/Shanghai"
+    export_dir: Path = Path("/var/lib/dcm/exports")
 
     @field_validator("jwt_expire_hours")
     @classmethod
@@ -45,6 +47,16 @@ class Settings(BaseSettings):
         if not 1 <= value <= 24:
             raise ValueError("JWT_EXPIRE_HOURS must be between 1 and 24")
         return value
+
+    @field_validator("export_dir", mode="before")
+    @classmethod
+    def validate_export_dir(cls, value: object) -> Path:
+        path = value if isinstance(value, Path) else Path(str(value))
+        if not path.is_absolute() or path == Path("/"):
+            raise ValueError(
+                "EXPORT_DIR must be an absolute subdirectory"
+            )
+        return path
 
     @model_validator(mode="after")
     def validate_production_authentication(self) -> Settings:

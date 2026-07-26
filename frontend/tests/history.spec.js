@@ -18,6 +18,7 @@ import {
   normalizeAlarmPage,
 } from "../src/api/alarms.js";
 import { apiClient } from "../src/api/client.js";
+import { useExportStore } from "../src/stores/exports.js";
 import { useHistoryStore } from "../src/stores/history.js";
 import HistoryView from "../src/views/HistoryView.vue";
 
@@ -165,10 +166,11 @@ describe("history state and prototype-preserving view", () => {
     store.stop();
   });
 
-  it("renders the handoff filter hierarchy, history table, and honest export boundary", async () => {
+  it("renders the handoff filters, history table, and live export entry", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const store = useHistoryStore();
+    const exportStore = useExportStore();
     store.stopped = false;
     store.items = [alarm];
     store.total = 1;
@@ -179,6 +181,11 @@ describe("history state and prototype-preserving view", () => {
       history: createMemoryHistory(),
       routes: [
         { path: "/history", component: HistoryView },
+        {
+          path: "/downloads",
+          name: "downloads",
+          component: { template: "<div>downloads</div>" },
+        },
       ],
     });
     await router.push("/history");
@@ -203,7 +210,23 @@ describe("history state and prototype-preserving view", () => {
     expect(wrapper.text()).toContain("已确认");
     const exportButton = wrapper.find("[data-testid='history-export']");
     expect(exportButton.exists()).toBe(true);
-    expect(exportButton.attributes("disabled")).toBeDefined();
-    expect(exportButton.attributes("title")).toContain("T6-02");
+    expect(exportButton.attributes("disabled")).toBeUndefined();
+    expect(exportButton.attributes("title")).toContain("当前筛选");
+    const createExport = vi.spyOn(exportStore, "create").mockResolvedValue({
+      id: 41,
+    });
+    await exportButton.trigger("click");
+    await flushPromises();
+    expect(createExport).toHaveBeenCalledWith(
+      "alarm_list",
+      expect.objectContaining({
+        levels: [],
+        types: [],
+        include_silenced: true,
+        sort: "time",
+        order: "desc",
+      }),
+    );
+    expect(router.currentRoute.value.name).toBe("downloads");
   });
 });

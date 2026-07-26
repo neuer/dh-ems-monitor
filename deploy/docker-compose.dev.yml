@@ -53,6 +53,8 @@ services:
       ENV: dev
     ports:
       - "${API_PORT:-28000}:8000"
+    volumes:
+      - export-files:/var/lib/dcm/exports
     depends_on:
       timescaledb: { condition: service_healthy }
       redis: { condition: service_started }
@@ -80,6 +82,8 @@ services:
     env_file: [ ../.env ]
     environment:
       ENV: dev
+    volumes:
+      - export-files:/var/lib/dcm/exports
     depends_on:
       timescaledb: { condition: service_healthy }
       redis: { condition: service_started }
@@ -100,4 +104,5 @@ services:
 volumes:
   tsdb-data:
   redis-data:
+  export-files:
   frontend-node-modules:

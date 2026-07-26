@@ -248,14 +248,14 @@ class DatabaseAlarmRepository:
                     "ILIKE :query ESCAPE '\\'"
                 ),
             ]
-            query_types = _matching_event_types(query.q)
+            query_types = alarm_search_event_types(query.q)
             if query_types:
                 search_terms.append(
                     "a.event_type = ANY(CAST(:query_types AS smallint[]))"
                 )
                 params["query_types"] = list(query_types)
             conditions.append(f"({' OR '.join(search_terms)})")
-            params["query"] = f"%{_escape_like(query.q)}%"
+            params["query"] = f"%{escape_alarm_query(query.q)}%"
         where = " AND ".join(conditions)
         async with self._database.session() as session:
             count_result = await session.execute(
@@ -1734,11 +1734,11 @@ def _mapping_rows(result: Any) -> tuple[dict[str, Any], ...]:
     return tuple(dict(row) for row in result.mappings().all())
 
 
-def _escape_like(value: str) -> str:
+def escape_alarm_query(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _matching_event_types(value: str) -> tuple[int, ...]:
+def alarm_search_event_types(value: str) -> tuple[int, ...]:
     query = value.casefold()
     return tuple(
         event_type

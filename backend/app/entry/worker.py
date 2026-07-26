@@ -43,6 +43,11 @@ from app.worker.webhooks import (
     WebhookDeliveryScheduler,
     WebhookHttpSender,
 )
+from app.worker.exports import (
+    DatabaseExportRepository,
+    ExportProcessor,
+    ExportScheduler,
+)
 
 
 class ConsumerLifecycle(Protocol):
@@ -220,6 +225,9 @@ async def run_worker(
                     PlatformAlarmPublisher(redis=redis)
                 ),
             )
+            export_repository = DatabaseExportRepository(
+                active_database
+            )
             active_consumer = WorkerConsumerGroup(
                 (
                     DataStreamConsumer(
@@ -250,6 +258,14 @@ async def run_worker(
                     ),
                     WebhookDeliveryScheduler(
                         pipeline=webhook_pipeline,
+                    ),
+                    ExportScheduler(
+                        processor=ExportProcessor(
+                            repository=export_repository,
+                            export_dir=resolved_settings.export_dir,
+                        ),
+                        repository=export_repository,
+                        redis=redis,
                     ),
                 )
             )

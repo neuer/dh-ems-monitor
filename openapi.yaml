@@ -711,27 +711,25 @@ paths:
     post:
       tags: [exports]
       summary: 发起导出任务（FR-306 / FR-603）
+      description: 所有已认证用户可创建；任务与 export 审计同事务落库，仅能在下载中心查看自己的任务。point_data 最多 50 万行，alarm_list 最多 5 万行。
       requestBody:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [kind, params]
-              properties:
-                kind: { type: string, enum: [point_data, alarm_list] }
-                params:
-                  type: object
-                  description: point_data:{point_ids[],start,end,granularity}；alarm_list:{与 /alarms 查询参数一致}
+            schema: { $ref: '#/components/schemas/ExportCreateRequest' }
       responses:
-        '200':
+        '202':
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ExportJob' }
-          description: OK
+          description: 已持久化并排队
+        '401': { $ref: '#/components/responses/Err' }
+        '422': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
     get:
       tags: [exports]
       summary: 我的导出任务（下载中心）
+      description: 仅返回当前用户最近 100 个任务；永不返回服务端 file_path。
       responses:
         '200':
           content:
@@ -740,6 +738,8 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/ExportJob' }
           description: OK
+        '401': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
   /api/v1/exports/{id}/download:
     get:
       tags: [exports]
@@ -751,6 +751,10 @@ paths:
           content:
             application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
               schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Err' }
+        '404': { $ref: '#/components/responses/Err' }
+        '409': { $ref: '#/components/responses/Err' }
+        '503': { $ref: '#/components/responses/Err' }
 
   # ================= 系统 =================
   /api/v1/system/health:
@@ -1622,15 +1626,86 @@ components:
             endpoint_id: { type: integer }
             name: { type: string }
 
+    ExportCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, params]
+      properties:
+        kind: { type: string, enum: [point_data, alarm_list] }
+        params:
+          oneOf:
+            - { $ref: '#/components/schemas/PointDataExportParamsInput' }
+            - { $ref: '#/components/schemas/AlarmListExportParamsInput' }
+
+    PointDataExportParamsInput:
+      type: object
+      additionalProperties: false
+      required: [point_ids, start, end, granularity]
+      properties:
+        point_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items: { type: string, minLength: 1, maxLength: 256 }
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+        granularity: { type: string, enum: [auto, raw, 5m, 1h] }
+
+    PointDataExportParams:
+      allOf:
+        - { $ref: '#/components/schemas/PointDataExportParamsInput' }
+        - type: object
+          properties:
+            granularity: { type: string, enum: [raw, 5m, 1h] }
+
+    AlarmListExportParamsInput:
+      type: object
+      additionalProperties: false
+      required: [from, to]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        levels:
+          type: array
+          maxItems: 5
+          uniqueItems: true
+          items: { type: integer, minimum: 1, maximum: 5 }
+        types:
+          type: array
+          maxItems: 128
+          uniqueItems: true
+          items: { type: integer, minimum: -32768, maximum: 32767 }
+        recovered: { type: boolean, nullable: true }
+        acked: { type: boolean, nullable: true }
+        include_silenced: { type: boolean, default: true }
+        q: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        sort: { type: string, enum: [level, time], default: time }
+        order: { type: string, enum: [asc, desc], default: desc }
+
+    AlarmListExportParams:
+      allOf:
+        - { $ref: '#/components/schemas/AlarmListExportParamsInput' }
+        - type: object
+          required: [from, to, levels, types, recovered, acked, include_silenced, q, sort, order]
+
     ExportJob:
       type: object
+      additionalProperties: false
+      required: [id, kind, params, status, row_count, error, created_at, expires_at]
       properties:
-        id: { type: integer }
+        id: { type: integer, format: int64, minimum: 1 }
         kind: { type: string, enum: [point_data, alarm_list] }
-        params: { type: object }
+        params:
+          oneOf:
+            - { $ref: '#/components/schemas/PointDataExportParams' }
+            - { $ref: '#/components/schemas/AlarmListExportParams' }
         status: { type: string, enum: [queued, running, success, failed] }
-        row_count: { type: integer, nullable: true }
-        error: { type: string, nullable: true }
+        row_count: { type: integer, minimum: 0, maximum: 500000, nullable: true }
+        error:
+          type: string
+          enum: [row_limit_exceeded, invalid_job, processing_failed]
+          nullable: true
         created_at: { type: string, format: date-time }
         expires_at: { type: string, format: date-time, nullable: true }
 

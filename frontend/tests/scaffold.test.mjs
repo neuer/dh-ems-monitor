@@ -193,6 +193,7 @@ test("mobile more preserves desktop-only handoff entries and their toast feedbac
     "历史趋势分析",
     "历史告警查询",
     "告警统计分析",
+    "下载中心",
     "监控大屏",
     "空间设备拓扑",
     "告警规则配置",

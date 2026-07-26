@@ -9,6 +9,7 @@ import {
 import { buildPointChartOption } from "../charts/pointChart.js";
 import StatusDot from "../components/base/StatusDot.vue";
 import TrendChart from "../components/base/TrendChart.vue";
+import { useExportStore } from "../stores/exports.js";
 import { useTrendStore } from "../stores/trends.js";
 import { useMobileRefresh } from "../utils/mobileGestures.js";
 
@@ -17,6 +18,7 @@ defineOptions({ name: "TrendView" });
 const route = useRoute();
 const router = useRouter();
 const store = useTrendStore();
+const exportStore = useExportStore();
 const rangeOptions = [
   { value: "24h", label: "近 24 小时" },
   { value: "7d", label: "近 7 天" },
@@ -107,6 +109,23 @@ function pointColor(point) {
   return "#0f9d8f";
 }
 
+async function queueExport() {
+  let window;
+  try {
+    window = store.rangeWindow();
+  } catch {
+    exportStore.actionError = "请先应用有效的自定义时间范围";
+    return;
+  }
+  const job = await exportStore.create("point_data", {
+    point_ids: [...store.selectedPointIds],
+    start: window.start,
+    end: window.end,
+    granularity: "auto",
+  });
+  if (job) await router.push({ name: "downloads" });
+}
+
 useMobileRefresh(() => store.refresh());
 
 onMounted(() => {
@@ -159,6 +178,19 @@ onBeforeUnmount(() => store.stop());
         <span class="trend-toolbar__hint">
           自动粒度 · Asia/Shanghai
         </span>
+        <button
+          type="button"
+          class="trend-export"
+          data-testid="trend-export"
+          :disabled="
+            store.loading
+            || exportStore.creating
+            || !store.selectedPointIds.length
+          "
+          @click="queueExport"
+        >
+          {{ exportStore.creating ? "正在创建" : "导出 Excel" }}
+        </button>
       </div>
 
       <form
@@ -220,6 +252,14 @@ onBeforeUnmount(() => store.stop());
       <div v-if="store.error" class="trend-error" role="alert">
         <StatusDot tone="danger" />
         {{ store.error }}
+      </div>
+      <div
+        v-if="exportStore.actionError"
+        class="trend-error"
+        role="alert"
+      >
+        <StatusDot tone="danger" />
+        {{ exportStore.actionError }}
       </div>
       <div
         v-if="store.loading && !store.initialized"
@@ -366,6 +406,25 @@ onBeforeUnmount(() => store.stop());
   font-family: var(--font-mono);
   font-size: 11px;
   white-space: nowrap;
+}
+
+.trend-export {
+  min-height: 34px;
+  flex: none;
+  border: 1px solid var(--color-primary);
+  border-radius: var(--radius-control);
+  padding: 0 12px;
+  background: #fff;
+  color: var(--color-primary);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.trend-export:disabled {
+  border-color: var(--color-border);
+  color: var(--color-disabled);
+  cursor: not-allowed;
 }
 
 .trend-chips button {
@@ -589,7 +648,8 @@ onBeforeUnmount(() => store.stop());
 
   .trend-label,
   .trend-device > span,
-  .trend-toolbar__hint {
+  .trend-toolbar__hint,
+  .trend-export {
     display: none;
   }
 

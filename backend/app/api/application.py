@@ -8,6 +8,7 @@ from dataclasses import asdict
 from datetime import datetime
 from enum import IntEnum
 from typing import Annotated, Any, Literal, Protocol
+from urllib.parse import quote
 
 from fastapi import (
     Depends,
@@ -30,7 +31,7 @@ from pydantic import (
     model_validator,
 )
 from redis.asyncio import Redis
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, StreamingResponse
 
 from app.api.auth import (
     AuthenticatedPrincipal,
@@ -96,6 +97,14 @@ from app.services.notification_config import (
     InvalidNotificationConfigError,
     NotificationConfigConflictError,
     NotificationConfigNotFoundError,
+)
+from app.services.exports import (
+    DatabaseExportJobRepository,
+    ExportJobService,
+    ExportNotFoundError,
+    ExportNotReadyError,
+    InvalidExportRequestError,
+    RedisExportNotifier,
 )
 from app.services.webhook_security import WebhookTargetValidator
 from app.services.webhooks import (
@@ -228,6 +237,21 @@ class AlarmServiceProtocol(Protocol):
 
 class AlarmStatsServiceProtocol(Protocol):
     async def stats(self, **kwargs: Any) -> dict[str, Any]: ...
+
+
+class ExportServiceProtocol(Protocol):
+    async def create(self, **kwargs: Any) -> dict[str, Any]: ...
+
+    async def list_for_user(
+        self,
+        username: str,
+    ) -> list[dict[str, Any]]: ...
+
+    async def prepare_download(
+        self,
+        job_id: int,
+        username: str,
+    ) -> Any: ...
 
 
 class SilenceServiceProtocol(Protocol):
@@ -435,6 +459,13 @@ class CloseAlarmRequest(BaseModel):
         ):
             raise ValueError("invalid alarm note")
         return normalized
+
+
+class ExportJobRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["point_data", "alarm_list"]
+    params: dict[str, Any]
 
 
 class SilenceRuleRequest(BaseModel):
@@ -715,6 +746,7 @@ def create_app(
     overview_service: OverviewServiceProtocol | None = None,
     alarm_service: AlarmServiceProtocol | None = None,
     alarm_stats_service: AlarmStatsServiceProtocol | None = None,
+    export_service: ExportServiceProtocol | None = None,
     silence_service: SilenceServiceProtocol | None = None,
     webhook_service: WebhookServiceProtocol | None = None,
     notification_service: NotificationServiceProtocol | None = None,
@@ -734,6 +766,7 @@ def create_app(
     resolved_overview_service = overview_service
     resolved_alarm_service = alarm_service
     resolved_alarm_stats_service = alarm_stats_service
+    resolved_export_service = export_service
     resolved_silence_service = silence_service
     resolved_webhook_service = webhook_service
     resolved_notification_service = notification_service
@@ -749,6 +782,7 @@ def create_app(
         or resolved_asset_service is None
         or resolved_overview_service is None
         or resolved_alarm_service is None
+        or resolved_export_service is None
         or resolved_silence_service is None
         or resolved_websocket_gateway is None
     ):
@@ -811,6 +845,14 @@ def create_app(
                 resolved_database
             )
         )
+    if resolved_export_service is None:
+        resolved_export_service = ExportJobService(
+            repository=DatabaseExportJobRepository(
+                resolved_database
+            ),
+            notifier=RedisExportNotifier(active_redis),
+            export_dir=resolved_settings.export_dir,
+        )
     if resolved_silence_service is None:
         resolved_silence_service = SilenceRuleService(
             repository=DatabaseSilenceRepository(resolved_database),
@@ -867,6 +909,7 @@ def create_app(
     app.state.overview_service = resolved_overview_service
     app.state.alarm_service = resolved_alarm_service
     app.state.alarm_stats_service = resolved_alarm_stats_service
+    app.state.export_service = resolved_export_service
     app.state.silence_service = resolved_silence_service
     app.state.webhook_service = resolved_webhook_service
     app.state.webhook_sender = None
@@ -1131,6 +1174,83 @@ def create_app(
         _principal: AuthenticatedPrincipal = Depends(require_authenticated),
     ) -> dict[str, Any]:
         return await _alarm_response(app.state.alarm_service.detail(guid))
+
+    @app.post(
+        "/api/v1/exports",
+        status_code=status.HTTP_202_ACCEPTED,
+    )
+    async def create_export(
+        payload: ExportJobRequest,
+        request: Request,
+        principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> dict[str, Any]:
+        return await _export_response(
+            app.state.export_service.create(
+                kind=payload.kind,
+                params=payload.params,
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
+    @app.get("/api/v1/exports")
+    async def list_exports(
+        principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> list[dict[str, Any]]:
+        return await _export_response(
+            app.state.export_service.list_for_user(
+                principal.username
+            )
+        )
+
+    @app.get("/api/v1/exports/{id}/download")
+    async def download_export(
+        job_id: int = Path(alias="id", ge=1),
+        principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> StreamingResponse:
+        download = await _export_response(
+            app.state.export_service.prepare_download(
+                job_id,
+                principal.username,
+            )
+        )
+        try:
+            file_handle = download.path.open("rb")
+        except OSError:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="export file not found",
+            ) from None
+
+        def chunks() -> Any:
+            try:
+                while block := file_handle.read(64 * 1_024):
+                    yield block
+            finally:
+                file_handle.close()
+
+        encoded = quote(download.filename, safe="")
+        return StreamingResponse(
+            chunks(),
+            media_type=(
+                "application/vnd.openxmlformats-officedocument."
+                "spreadsheetml.sheet"
+            ),
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="export-{job_id}.xlsx"; '
+                    f"filename*=UTF-8''{encoded}"
+                ),
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @app.post("/api/v1/alarms/ack")
     async def acknowledge_alarms(
@@ -1665,6 +1785,31 @@ async def _alarm_stats_response(operation: Awaitable[Any]) -> Any:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="alarm statistics unavailable",
+        ) from None
+
+
+async def _export_response(operation: Awaitable[Any]) -> Any:
+    try:
+        return await operation
+    except InvalidExportRequestError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="invalid export request",
+        ) from None
+    except ExportNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="export file not found",
+        ) from None
+    except ExportNotReadyError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="export file is not ready",
+        ) from None
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="export service unavailable",
         ) from None
 
 

@@ -545,12 +545,15 @@ async def test_database_active_query_is_grouped_bounded_and_safely_escaped() -> 
     list_sql, list_params = session.calls[1]
     for sql in (count_sql, list_sql):
         assert "a.occurred" in sql
-        assert "NOT a.recovered" in sql
-        assert "NOT a.manual_closed" in sql
-        assert "a.dedup_parent_guid IS NULL" in sql
+        assert "NOT member.recovered" in sql
+        assert "NOT member.manual_closed" in sql
+        assert "PARTITION BY COALESCE(member.dedup_parent_guid, member.guid)" in sql
+        assert "a.group_rank = 1" in sql
         assert "a.level = ANY(CAST(:levels AS smallint[]))" in sql
         assert "a.acked = :acked" in sql
         assert "ILIKE :query ESCAPE" in sql
+    assert "root.dedup_count" in list_sql
+    assert "root.last_occur_at" in list_sql
     assert "ORDER BY COALESCE(a.last_occur_at, a.event_time) ASC NULLS LAST" in (
         list_sql
     )

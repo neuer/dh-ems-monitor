@@ -139,6 +139,32 @@ _ALARM_FIELDS = """
   a.manual_closed, a.closed_by, a.closed_time, a.closed_note,
   a.remind_count, a.ems_accept_time, a.ems_confirm_time
 """
+_ACTIVE_ALARM_FIELDS = _ALARM_FIELDS.replace(
+    "a.storm_merged, a.dedup_count, a.dedup_parent_guid,",
+    (
+        "a.storm_merged, root.dedup_count, "
+        "a.dedup_parent_guid,"
+    ),
+).replace(
+    "a.last_occur_at,",
+    "root.last_occur_at,",
+)
+_ACTIVE_ALARM_SOURCE = """
+  FROM (
+    SELECT
+      member.*,
+      row_number() OVER (
+        PARTITION BY COALESCE(member.dedup_parent_guid, member.guid)
+        ORDER BY member.event_time, member.guid
+      ) AS group_rank
+    FROM alarms AS member
+    WHERE member.occurred
+      AND NOT member.recovered
+      AND NOT member.manual_closed
+  ) AS a
+  JOIN alarms AS root
+    ON root.guid = COALESCE(a.dedup_parent_guid, a.guid)
+"""
 
 _EVENT_TYPE_NAMES = {
     0: "通信中断",
@@ -168,21 +194,15 @@ class DatabaseAlarmRepository:
         self,
         query: AlarmListQuery,
     ) -> tuple[int, tuple[dict[str, Any], ...]]:
-        conditions = [
-            "a.occurred",
-            "a.dedup_parent_guid IS NULL",
-        ]
+        conditions = ["a.occurred"]
         params: dict[str, Any] = {
             "limit": query.page_size,
             "offset": (query.page - 1) * query.page_size,
         }
         if isinstance(query, ActiveAlarmQuery):
-            conditions.extend(
-                [
-                    "NOT a.recovered",
-                    "NOT a.manual_closed",
-                ]
-            )
+            conditions.append("a.group_rank = 1")
+            source = _ACTIVE_ALARM_SOURCE
+            fields = _ACTIVE_ALARM_FIELDS
             direction = query.order.upper()
             primary_order = {
                 "level": f"a.level {direction} NULLS LAST",
@@ -199,6 +219,9 @@ class DatabaseAlarmRepository:
                 "NULLS LAST, a.guid"
             )
         else:
+            conditions.append("a.dedup_parent_guid IS NULL")
+            source = "FROM alarms AS a"
+            fields = _ALARM_FIELDS
             conditions.extend(
                 [
                     "a.event_time >= :begin",
@@ -262,7 +285,7 @@ class DatabaseAlarmRepository:
                 text(
                     f"""
                     SELECT count(*)::bigint
-                    FROM alarms AS a
+                    {source}
                     WHERE {where}
                     """
                 ),
@@ -271,8 +294,8 @@ class DatabaseAlarmRepository:
             rows_result = await session.execute(
                 text(
                     f"""
-                    SELECT {_ALARM_FIELDS}
-                    FROM alarms AS a
+                    SELECT {fields}
+                    {source}
                     WHERE {where}
                     ORDER BY {order}
                     LIMIT :limit OFFSET :offset

@@ -31,6 +31,9 @@ RETENTION = timedelta(days=7)
 POLL_BLOCK_MS = 1_000
 CLEANUP_INTERVAL = timedelta(hours=1)
 _FILE_NAME = re.compile(r"^export-\d+-[0-9a-f]{32}\.xlsx$")
+_PARTIAL_NAME = re.compile(
+    r"^\.export-\d+-[0-9a-f]{32}\.xlsx\.partial$"
+)
 
 
 class ExportSourceDataError(RuntimeError):
@@ -55,6 +58,16 @@ class ExportRepository(Protocol):
     ) -> None: ...
 
     async def fail(self, job_id: int, error: str) -> None: ...
+
+    async def completion_matches(
+        self,
+        *,
+        job_id: int,
+        file_path: str,
+        row_count: int,
+    ) -> bool: ...
+
+    async def successful_files(self) -> frozenset[str]: ...
 
     async def expired_files(
         self,
@@ -234,6 +247,55 @@ class DatabaseExportRepository:
                 raise RuntimeError("export failure lost its claim")
             await session.commit()
 
+    async def completion_matches(
+        self,
+        *,
+        job_id: int,
+        file_path: str,
+        row_count: int,
+    ) -> bool:
+        async with self._database.session() as session:
+            result = await session.execute(
+                text(
+                    """
+                    SELECT status, file_path, row_count
+                    FROM export_jobs
+                    WHERE id = :job_id
+                    """
+                ),
+                {"job_id": job_id},
+            )
+            row = result.mappings().one_or_none()
+        return bool(
+            row is not None
+            and row.get("status") == "success"
+            and row.get("file_path") == file_path
+            and row.get("row_count") == row_count
+        )
+
+    async def successful_files(self) -> frozenset[str]:
+        async with self._database.session() as session:
+            result = await session.execute(
+                text(
+                    """
+                    SELECT file_path
+                    FROM export_jobs
+                    WHERE status = 'success'
+                      AND file_path IS NOT NULL
+                    """
+                )
+            )
+            values = result.scalars().all()
+        if any(
+            not isinstance(value, str)
+            or _FILE_NAME.fullmatch(value) is None
+            for value in values
+        ):
+            raise ExportSourceDataError(
+                "invalid stored export file path"
+            )
+        return frozenset(values)
+
     async def expired_files(
         self,
         now: datetime,
@@ -311,7 +373,7 @@ class ExportProcessor:
         workbook: Workbook | None = None
         renamed = False
         persisted = False
-        completion_attempted = False
+        retain_final = False
         try:
             workbook = Workbook(write_only=True)
             sheet = workbook.create_sheet(
@@ -337,17 +399,49 @@ class ExportProcessor:
             workbook.close()
             workbook = None
             os.replace(partial, final)
-            os.chmod(final, 0o640)
             renamed = True
+            os.chmod(final, 0o640)
             now = _aware_utc(self._wall_clock())
-            completion_attempted = True
-            await self._repository.complete(
-                job_id=job_id,
-                file_path=file_name,
-                row_count=row_count,
-                expires_at=now + RETENTION,
-            )
-            persisted = True
+            try:
+                await self._repository.complete(
+                    job_id=job_id,
+                    file_path=file_name,
+                    row_count=row_count,
+                    expires_at=now + RETENTION,
+                )
+            except Exception as exc:
+                LOGGER.warning(
+                    "export completion result uncertain: %s",
+                    type(exc).__name__,
+                )
+                try:
+                    persisted = (
+                        await self._repository.completion_matches(
+                            job_id=job_id,
+                            file_path=file_name,
+                            row_count=row_count,
+                        )
+                    )
+                except Exception as reconcile_exc:
+                    retain_final = True
+                    LOGGER.warning(
+                        "export completion reconciliation failed: %s",
+                        type(reconcile_exc).__name__,
+                    )
+                if not persisted and not retain_final:
+                    try:
+                        await self._repository.fail(
+                            job_id,
+                            "processing_failed",
+                        )
+                    except Exception as fail_exc:
+                        retain_final = True
+                        LOGGER.warning(
+                            "export failure result uncertain: %s",
+                            type(fail_exc).__name__,
+                        )
+            else:
+                persisted = True
         except _ExportFailure as exc:
             await self._repository.fail(job_id, exc.code)
         except Exception as exc:
@@ -355,7 +449,17 @@ class ExportProcessor:
                 "export processing failed: %s",
                 type(exc).__name__,
             )
-            await self._repository.fail(job_id, "processing_failed")
+            try:
+                await self._repository.fail(
+                    job_id,
+                    "processing_failed",
+                )
+            except Exception as fail_exc:
+                retain_final = renamed
+                LOGGER.warning(
+                    "export failure result uncertain: %s",
+                    type(fail_exc).__name__,
+                )
         finally:
             if workbook is not None:
                 _discard_workbook(workbook)
@@ -365,7 +469,7 @@ class ExportProcessor:
                     final
                     if renamed
                     and not persisted
-                    and not completion_attempted
+                    and not retain_final
                     else None
                 ),
             ):
@@ -379,6 +483,34 @@ class ExportProcessor:
                         type(exc).__name__,
                     )
         return True
+
+    async def cleanup_orphans(self) -> int:
+        self._export_dir.mkdir(
+            mode=0o750,
+            parents=True,
+            exist_ok=True,
+        )
+        referenced = await self._repository.successful_files()
+        removed = 0
+        for candidate in self._export_dir.iterdir():
+            name = candidate.name
+            if (
+                (
+                    _FILE_NAME.fullmatch(name)
+                    and name not in referenced
+                )
+                or _PARTIAL_NAME.fullmatch(name)
+            ):
+                try:
+                    candidate.unlink(missing_ok=True)
+                except OSError as exc:
+                    LOGGER.warning(
+                        "export orphan cleanup failed: %s",
+                        type(exc).__name__,
+                    )
+                else:
+                    removed += 1
+        return removed
 
     async def cleanup_expired(self) -> int:
         now = _aware_utc(self._wall_clock())
@@ -431,6 +563,7 @@ class ExportScheduler:
         if self._task is not None:
             raise RuntimeError("export scheduler is already running")
         await self._repository.reset_interrupted()
+        await self._processor.cleanup_orphans()
         await self._processor.cleanup_expired()
         self._task = asyncio.create_task(
             self._run(),

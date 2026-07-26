@@ -224,7 +224,9 @@ CREATE INDEX idx_alarm_ingest_outbox_cursor
 -- =====================================================================
 CREATE TABLE notify_groups (
   id   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  name text NOT NULL UNIQUE
+  name text NOT NULL UNIQUE,
+  CONSTRAINT ck_notify_groups_name
+    CHECK (char_length(btrim(name)) BETWEEN 1 AND 128 AND name !~ '[[:cntrl:]]')
 );
 
 CREATE TABLE notify_members (
@@ -234,8 +236,31 @@ CREATE TABLE notify_members (
   phone    text,                                 -- 语音 / 短信
   email    text,
   wecom    text,                                 -- 企微账号
-  enabled  boolean NOT NULL DEFAULT true
+  enabled  boolean NOT NULL DEFAULT true,
+  CONSTRAINT ck_notify_members_name
+    CHECK (char_length(btrim(name)) BETWEEN 1 AND 128 AND name !~ '[[:cntrl:]]'),
+  CONSTRAINT ck_notify_members_phone
+    CHECK (phone IS NULL OR phone ~ '^\+?[0-9]{6,32}$'),
+  CONSTRAINT ck_notify_members_email
+    CHECK (
+      email IS NULL OR (
+        char_length(email) BETWEEN 3 AND 320
+        AND email ~ '^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$'
+      )
+    ),
+  CONSTRAINT ck_notify_members_wecom
+    CHECK (
+      wecom IS NULL
+      OR (
+        char_length(wecom) BETWEEN 1 AND 64
+        AND wecom ~ '^[A-Za-z0-9_.@-]+$'
+      )
+    ),
+  CONSTRAINT ck_notify_members_contact
+    CHECK (phone IS NOT NULL OR email IS NOT NULL OR wecom IS NOT NULL)
 );
+CREATE UNIQUE INDEX ux_notify_members_group_name
+  ON notify_members(group_id, lower(name));
 
 CREATE TABLE notify_matrix (
   level    smallint PRIMARY KEY CHECK (level BETWEEN 1 AND 5),
@@ -275,6 +300,8 @@ CREATE TABLE notifications (
 CREATE UNIQUE INDEX ux_notifications_dedupe ON notifications(dedupe_key);
 CREATE INDEX idx_notif_alarm ON notifications(alarm_guid);
 CREATE INDEX idx_notif_time  ON notifications(created_at DESC);
+CREATE INDEX idx_notif_filter
+  ON notifications(channel, status, kind, created_at DESC, id DESC);
 CREATE INDEX idx_notif_due   ON notifications(next_attempt_at, id)
   WHERE status IN ('pending', 'retrying');
 

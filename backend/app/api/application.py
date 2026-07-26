@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -22,6 +24,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    RootModel,
     SecretStr,
     field_validator,
     model_validator,
@@ -83,6 +86,12 @@ from app.services.silences import (
     SilenceRuleService,
     SilenceScopeNotFoundError,
 )
+from app.services.notification_config import (
+    DatabaseNotificationConfigService,
+    InvalidNotificationConfigError,
+    NotificationConfigConflictError,
+    NotificationConfigNotFoundError,
+)
 from app.services.webhook_security import WebhookTargetValidator
 from app.services.webhooks import (
     DatabaseWebhookEndpointService,
@@ -94,6 +103,16 @@ from app.worker.webhooks import (
     PlatformWebhookHealthReporter,
     WebhookDeliveryPipeline,
     WebhookHttpSender,
+)
+from app.worker.notification_pipeline import (
+    DatabaseNotificationPipeline,
+    PlatformChannelHealthReporter,
+)
+from app.worker.notifications import (
+    NotificationAdapterFactory,
+    NotificationAdapters,
+    NotificationInputError,
+    Receiver,
 )
 
 
@@ -262,6 +281,42 @@ class WebhookServiceProtocol(Protocol):
         page: int,
         page_size: int,
     ) -> dict[str, Any]: ...
+
+
+class NotificationServiceProtocol(Protocol):
+    async def matrix(self) -> list[dict[str, Any]]: ...
+
+    async def update_matrix(
+        self,
+        rows: list[dict[str, Any]],
+        **kwargs: Any,
+    ) -> list[dict[str, Any]]: ...
+
+    async def groups(self) -> list[dict[str, Any]]: ...
+
+    async def create_group(self, **kwargs: Any) -> dict[str, Any]: ...
+
+    async def update_group(
+        self,
+        group_id: int,
+        **kwargs: Any,
+    ) -> dict[str, Any]: ...
+
+    async def delete_group(
+        self,
+        group_id: int,
+        **kwargs: Any,
+    ) -> dict[str, bool]: ...
+
+    async def logs(self, **kwargs: Any) -> dict[str, Any]: ...
+
+    async def template_preview(
+        self,
+        *,
+        level: int,
+    ) -> dict[str, Any]: ...
+
+    async def test(self, **kwargs: Any) -> dict[str, Any]: ...
 
 
 class WebSocketGatewayProtocol(Protocol):
@@ -504,6 +559,134 @@ class WebhookEndpointUpdateRequest(WebhookEndpointCreateRequest):
         )
 
 
+class NotifyMatrixRowRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    level: int = Field(ge=1, le=5)
+    voice: bool
+    sms: bool
+    wecom: bool
+    email: bool
+    group_id: int = Field(ge=1)
+
+
+class NotifyMatrixRequest(RootModel[list[NotifyMatrixRowRequest]]):
+    @model_validator(mode="after")
+    def validate_matrix(self) -> NotifyMatrixRequest:
+        if (
+            len(self.root) != 5
+            or sorted(row.level for row in self.root)
+            != [1, 2, 3, 4, 5]
+        ):
+            raise ValueError("notification matrix must contain levels 1-5")
+        return self
+
+
+class NotifyMemberRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=128)
+    phone: str | None = Field(default=None, max_length=32)
+    email: str | None = Field(default=None, max_length=320)
+    wecom: str | None = Field(default=None, max_length=64)
+    enabled: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def normalize_member_name(cls, value: str) -> str:
+        normalized = value.strip()
+        if (
+            not normalized
+            or any(ord(character) < 32 for character in normalized)
+        ):
+            raise ValueError("invalid notification member name")
+        return normalized
+
+    @field_validator("phone", "email", "wecom")
+    @classmethod
+    def normalize_member_contact(
+        cls,
+        value: str | None,
+    ) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            return None
+        if any(ord(character) < 32 for character in normalized):
+            raise ValueError("invalid notification member contact")
+        return normalized
+
+    @model_validator(mode="after")
+    def validate_member(self) -> NotifyMemberRequest:
+        if self.phone is None and self.email is None and self.wecom is None:
+            raise ValueError("notification member requires a contact")
+        try:
+            Receiver(
+                name=self.name,
+                phone=self.phone,
+                email=self.email,
+                wecom_account=self.wecom,
+            )
+        except NotificationInputError as exc:
+            raise ValueError(
+                "invalid notification member contact"
+            ) from exc
+        return self
+
+
+class NotifyGroupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=128)
+    members: list[NotifyMemberRequest] = Field(
+        default_factory=list,
+        max_length=100,
+    )
+
+    @field_validator("name")
+    @classmethod
+    def normalize_group_name(cls, value: str) -> str:
+        normalized = value.strip()
+        if (
+            not normalized
+            or any(ord(character) < 32 for character in normalized)
+        ):
+            raise ValueError("invalid notification group name")
+        return normalized
+
+    @model_validator(mode="after")
+    def validate_members(self) -> NotifyGroupRequest:
+        names = [member.name.casefold() for member in self.members]
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate notification member")
+        return self
+
+
+class NotifyTestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    channel: Literal["voice", "sms", "wecom", "email"]
+    member_id: int = Field(ge=1)
+    text: str = Field(min_length=1, max_length=500)
+
+    @field_validator("text")
+    @classmethod
+    def normalize_test_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if (
+            not normalized
+            or re.search(r"(?i)(?:https?://|www\.)", normalized)
+            or any(
+                ord(character) < 32
+                and character not in {"\n", "\t"}
+                for character in normalized
+            )
+        ):
+            raise ValueError("invalid notification test text")
+        return normalized
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -524,6 +707,7 @@ def create_app(
     alarm_service: AlarmServiceProtocol | None = None,
     silence_service: SilenceServiceProtocol | None = None,
     webhook_service: WebhookServiceProtocol | None = None,
+    notification_service: NotificationServiceProtocol | None = None,
     websocket_gateway: WebSocketGatewayProtocol | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
@@ -541,6 +725,7 @@ def create_app(
     resolved_alarm_service = alarm_service
     resolved_silence_service = silence_service
     resolved_webhook_service = webhook_service
+    resolved_notification_service = notification_service
     resolved_websocket_gateway = websocket_gateway
     resolved_token_codec = token_codec or JwtCodec(
         secret=resolved_settings.jwt_secret.get_secret_value(),
@@ -640,10 +825,15 @@ def create_app(
                         await sender.aclose()
                 finally:
                     try:
-                        if owns_redis:
-                            await active_redis.aclose()
+                        adapters = app.state.notification_adapters
+                        if adapters is not None:
+                            await adapters.aclose()
                     finally:
-                        await resolved_database.dispose()
+                        try:
+                            if owns_redis:
+                                await active_redis.aclose()
+                        finally:
+                            await resolved_database.dispose()
 
     app = FastAPI(
         title="动环监控平台",
@@ -662,6 +852,9 @@ def create_app(
     app.state.silence_service = resolved_silence_service
     app.state.webhook_service = resolved_webhook_service
     app.state.webhook_sender = None
+    app.state.notification_service = resolved_notification_service
+    app.state.notification_adapters = None
+    app.state.notification_service_lock = asyncio.Lock()
     app.state.redis = active_redis
     app.state.websocket_gateway = resolved_websocket_gateway
 
@@ -1031,6 +1224,162 @@ def create_app(
             )
         )
 
+    @app.get("/api/v1/notify/matrix")
+    async def notification_matrix(
+        _principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> list[dict[str, Any]]:
+        service = await _notification_service(app)
+        return await _notification_response(service.matrix())
+
+    @app.put("/api/v1/notify/matrix")
+    async def update_notification_matrix(
+        payload: NotifyMatrixRequest,
+        request: Request,
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> list[dict[str, Any]]:
+        service = await _notification_service(app)
+        return await _notification_response(
+            service.update_matrix(
+                [
+                    row.model_dump()
+                    for row in payload.root
+                ],
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
+    @app.get("/api/v1/notify/groups")
+    async def notification_groups(
+        _principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> list[dict[str, Any]]:
+        service = await _notification_service(app)
+        return await _notification_response(service.groups())
+
+    @app.post(
+        "/api/v1/notify/groups",
+        status_code=status.HTTP_201_CREATED,
+    )
+    async def create_notification_group(
+        payload: NotifyGroupRequest,
+        request: Request,
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        service = await _notification_service(app)
+        return await _notification_response(
+            service.create_group(
+                name=payload.name,
+                members=[
+                    member.model_dump()
+                    for member in payload.members
+                ],
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
+    @app.put("/api/v1/notify/groups/{group_id}")
+    async def update_notification_group(
+        payload: NotifyGroupRequest,
+        request: Request,
+        group_id: int = Path(ge=1),
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        service = await _notification_service(app)
+        return await _notification_response(
+            service.update_group(
+                group_id,
+                name=payload.name,
+                members=[
+                    member.model_dump()
+                    for member in payload.members
+                ],
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
+    @app.delete("/api/v1/notify/groups/{group_id}")
+    async def delete_notification_group(
+        request: Request,
+        group_id: int = Path(ge=1),
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, bool]:
+        service = await _notification_service(app)
+        return await _notification_response(
+            service.delete_group(
+                group_id,
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
+    @app.get("/api/v1/notify/logs")
+    async def notification_logs(
+        channel: Literal["voice", "sms", "wecom", "email"] | None = Query(
+            default=None
+        ),
+        status_filter: Literal[
+            "pending",
+            "retrying",
+            "sent",
+            "failed",
+            "cancelled",
+        ]
+        | None = Query(default=None, alias="status"),
+        kind: Literal[
+            "alarm",
+            "remind",
+            "recover",
+            "storm_summary",
+            "selfmon",
+            "test",
+        ]
+        | None = Query(default=None),
+        q: str = Query(default="", max_length=128),
+        page: int = Query(default=1, ge=1, le=1_000_000),
+        page_size: int = Query(default=20, ge=1, le=200),
+        _principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> dict[str, Any]:
+        service = await _notification_service(app)
+        return await _notification_response(
+            service.logs(
+                channel=channel,
+                status=status_filter,
+                kind=kind,
+                q=q,
+                page=page,
+                page_size=page_size,
+            )
+        )
+
+    @app.get("/api/v1/notify/template-preview")
+    async def notification_template_preview(
+        level: int = Query(default=1, ge=1, le=5),
+        _principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        service = await _notification_service(app)
+        return await _notification_response(
+            service.template_preview(level=level)
+        )
+
+    @app.post("/api/v1/notify/test")
+    async def test_notification_channel(
+        payload: NotifyTestRequest,
+        request: Request,
+        principal: AuthenticatedPrincipal = Depends(require_admin),
+    ) -> dict[str, Any]:
+        service = await _notification_service(app)
+        return await _notification_response(
+            service.test(
+                **payload.model_dump(),
+                username=principal.username,
+                client_ip=_client_ip(request),
+            )
+        )
+
     @app.get("/api/v1/webhooks")
     async def webhook_endpoints(
         _principal: AuthenticatedPrincipal = Depends(require_admin),
@@ -1313,6 +1662,84 @@ async def _silence_response(operation: Awaitable[Any]) -> Any:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="silence operation unavailable",
+        ) from None
+
+
+async def _notification_service(
+    app: FastAPI,
+) -> NotificationServiceProtocol:
+    service = app.state.notification_service
+    if service is not None:
+        return service
+    async with app.state.notification_service_lock:
+        service = app.state.notification_service
+        if service is not None:
+            return service
+        adapters: NotificationAdapters | None = None
+        try:
+            settings = app.state.settings
+            adapters = await NotificationAdapterFactory(
+                mode=settings.notify_mode,
+                redis=app.state.redis,
+                database=app.state.database,
+                cipher=(
+                    CredentialCipher(settings.secret_key)
+                    if settings.notify_mode == "real"
+                    else None
+                ),
+            ).load()
+            pipeline = DatabaseNotificationPipeline(
+                database=app.state.database,
+                adapters=adapters,
+                reporter=(
+                    None
+                    if app.state.redis is None
+                    else PlatformChannelHealthReporter(
+                        PlatformAlarmPublisher(redis=app.state.redis)
+                    )
+                ),
+            )
+            service = DatabaseNotificationConfigService(
+                database=app.state.database,
+                delivery_executor=pipeline,
+            )
+        except Exception:
+            if adapters is not None:
+                try:
+                    await adapters.aclose()
+                except Exception:
+                    pass
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="notification service unavailable",
+            ) from None
+        app.state.notification_adapters = adapters
+        app.state.notification_service = service
+        return service
+
+
+async def _notification_response(operation: Awaitable[Any]) -> Any:
+    try:
+        return await operation
+    except NotificationConfigNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="notification group or member not found",
+        ) from None
+    except NotificationConfigConflictError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="notification configuration conflict",
+        ) from None
+    except InvalidNotificationConfigError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="invalid notification configuration",
+        ) from None
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="notification operation unavailable",
         ) from None
 
 

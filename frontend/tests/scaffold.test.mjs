@@ -195,6 +195,8 @@ test("mobile more preserves desktop-only handoff entries and their toast feedbac
     "监控大屏",
     "空间设备拓扑",
     "告警规则配置",
+    "通知配置",
+    "通知记录",
     "系统与连接",
   ]) {
     assert.match(navigation, new RegExp(label));

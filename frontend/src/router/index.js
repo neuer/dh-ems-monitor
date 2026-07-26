@@ -9,6 +9,10 @@ const TrendView = () => import("../views/TrendView.vue");
 const AlarmView = () => import("../views/AlarmView.vue");
 const HistoryView = () => import("../views/HistoryView.vue");
 const SilenceView = () => import("../views/SilenceView.vue");
+const NotificationConfigView = () =>
+  import("../views/NotificationConfigView.vue");
+const NotificationLogView = () =>
+  import("../views/NotificationLogView.vue");
 
 const routes = [
   {
@@ -60,6 +64,27 @@ const routes = [
     meta: {
       title: "维护静默",
       titleEn: "SILENCE",
+      section: "configuration",
+    },
+  },
+  {
+    path: "/notification-config",
+    name: "notification-config",
+    component: NotificationConfigView,
+    meta: {
+      title: "通知配置",
+      titleEn: "NOTIFICATION",
+      section: "configuration",
+      adminOnly: true,
+    },
+  },
+  {
+    path: "/notification-logs",
+    name: "notification-logs",
+    component: NotificationLogView,
+    meta: {
+      title: "通知记录",
+      titleEn: "DELIVERY RECORDS",
       section: "configuration",
     },
   },

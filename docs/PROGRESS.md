@@ -5,10 +5,21 @@
 ## 当前状态
 
 - 状态：`COMPLETED`
-- 原因：T5-04 Webhook 已完成，等待本任务单独提交
-- 最近完成：T5-04 Webhook（本次提交）
-- 当前任务：T5-04
-- `COMPLETED`：T5-04
+- 原因：T5-05 通知配置页与通知记录页已完成，等待本任务单独提交
+- 最近完成：T5-05 通知配置页与通知记录页（本次提交）
+- 当前任务：T5-05
+- `COMPLETED`：T5-05
+- T5-05 开始时间：2026-07-26T15:11:45+08:00；基线提交：`805b9b0`
+- T5-05 完成时间：2026-07-26T15:45:52+08:00
+- T5-05 RED：后端先因 `app.services.notification_config` 缺失而 collection 失败，前端先因 `src/api/notifications.js` 缺失而失败；随后逐项固定五级矩阵原子更新、组 / 成员校验与引用冲突、真实 worker 模板、指定既有成员测试、流水筛选与正文脱敏、角色边界、schema / migration 一致性。复审再用失败用例证明适配器初始化的非配置异常会泄漏为 500，随后统一收口为无内部信息的 503
+- T5-05 后端：新增 admin-only 矩阵与通知组 CRUD、实际模板预览和渠道测试；矩阵必须完整 level 1–5 并验证现存 group，通知组整组行锁替换、同组成员名大小写不敏感唯一且每人至少一种合法联系方式，被矩阵引用时拒绝删除。测试只接受启用的既有成员，正文拒绝链接，先同事务写 kind=test 流水与不含正文 / 接收人的审计，再按精确流水 ID 投递，避免 worker 抢占其他待发项
+- T5-05 流水与契约：通知记录对全部认证用户开放，channel / status / kind / 关键字 / 分页全部下推数据库；关键字对 `% / _ / \\` 转义并覆盖接收人、guid、告警内容、资源和位置。API 永不选择或返回 `notifications.text`，只允许有限 detail / error 分类；OpenAPI 同步角色、完整请求 / 响应、模板预览、member_id 测试与无正文边界
+- T5-05 UI：原型未覆盖页面按 UI_BASELINE 复用 desktop 246px shell、tokens、卡片、矩阵密度、筛选、表格和弹层；admin 可编辑五级矩阵、组成员、预览四类实际纯文本模板并指定成员测试，viewer 导航隐藏配置但可读通知记录。mobile“更多”保留两项桌面端提示，bigscreen 不新增管理入口；未修改 handoff 原件，也未引入 EMS 规则 / 控制量写入
+- T5-05 真实验收：最终容器经真实 admin / viewer 登录验证配置 403 / 流水 200 角色边界；创建并更新临时组、把 level 5 临时映射后证实引用删除 409，再恢复原五级矩阵。实际 wecom fake 测试得到唯一 kind=test / sent / attempt=1 / detail=fake 流水，viewer 以五项服务端筛选精确命中且响应无 text；链接正文 422，模板四类均取 worker 渲染且无链接。审计逐项含用户名 / peer IP / before / after，测试审计只含 channel / member_id / notification_id
+- T5-05 数据库与清理：现有库 `010_notification_config.sql` 连续执行两次通过，六个命名 CHECK 全部 validated，成员唯一索引固定为 `(group_id, lower(name))`，通知组合筛选索引存在。临时 `dcm_t505_schema_probe` 执行完整 schema + 010×2 后验证五行种子并删除；验收组 / 成员 / 流水 / 8 条审计 / Redis fake_outbox 均精确清为 0，矩阵全级恢复 group 1，tong / viewer1 last_login 恢复验收前事实
+- T5-05 验证：定向后端 40/40（warnings-as-errors）；`make ci` → Python pytest 583/583（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 74/74、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿。最终 API / worker 镜像与容器分别一致为 `e3badc135912...` / `6a169aef0886...`，pip check 无破损，健康体为 `{"status":"ok","service":"api"}` 且启动日志无异常；Vite 两条路由 HTTP 均 200。既有 ECharts 500.99kB 仍只有构建提示
+- T5-05 UI 验证边界：继续遵守既有浏览器策略，未访问应用内浏览器的 `127.0.0.1:25173`，也未绕过到 Chrome、Computer Use 或 raw CDP；本任务用 handoff / UI_BASELINE 映射、Vue/jsdom 交互、production build、Vite HTTP、真实 API / DB / Redis 组成替代证据，真实视口截图仍由 T6-05 / A14 在允许入口恢复后闭合
+- T5-05 复审：权限、矩阵事务 / 引用、组并发 / 唯一性、联系人、模板同源、测试竞态、正文 / 错误脱敏、查询转义 / 分页、依赖故障 503、迁移重入、desktop / mobile / bigscreen 映射、清理和一期禁 EMS 写逐项复核；最终 Critical / Important / Minor = 0 / 0 / 0
 - T5-04 开始时间：2026-07-26T14:14:34+08:00；基线提交：`abf59ab`
 - T5-04 完成时间：2026-07-26T15:08:07+08:00
 - T5-04 RED：先以模块缺失固定端点 CRUD / test / 流水、URL 白名单、HMAC、occur / recover / ack 同事务路由、1 / 5 / 15min 重试与连续 20 次失败停用；复审继续用失败用例复现显式端口 0 被当作默认端口、HTTP peer 不可取得时未 fail closed、损坏流水阻塞队列、DNS 解析无时间上限、测试发送与 worker 抢占，以及 asyncpg advisory lock 参数类型不确定，均先保留失败证据再修复

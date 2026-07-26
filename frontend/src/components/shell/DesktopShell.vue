@@ -20,6 +20,14 @@ const interfaceStore = useInterfaceStore();
 const authStore = useAuthStore();
 const overviewStore = useOverviewStore();
 const { activeAlarmCount, connections } = storeToRefs(interfaceStore);
+const visibleNavigation = computed(() =>
+  desktopNavigation.map((group) => ({
+    ...group,
+    items: group.items.filter(
+      (item) => !item.adminOnly || authStore.user?.role === "admin",
+    ),
+  })),
+);
 const profileInitial = computed(
   () =>
     authStore.user?.display_name?.trim().charAt(0) ||
@@ -45,7 +53,7 @@ function logout() {
       </div>
 
       <nav class="desktop-shell__nav" aria-label="主导航">
-        <section v-for="group in desktopNavigation" :key="group.label">
+        <section v-for="group in visibleNavigation" :key="group.label">
           <h2 class="desktop-shell__nav-heading">{{ group.label }}</h2>
           <RouterLink
             v-for="item in group.items"

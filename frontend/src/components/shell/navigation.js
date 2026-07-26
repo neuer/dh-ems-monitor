@@ -25,6 +25,17 @@ export const desktopNavigation = [
     label: "配置",
     items: [
       { name: "silences", label: "维护静默", icon: "silence" },
+      {
+        name: "notification-config",
+        label: "通知配置",
+        icon: "notification",
+        adminOnly: true,
+      },
+      {
+        name: "notification-logs",
+        label: "通知记录",
+        icon: "notification-log",
+      },
       { name: "system", label: "系统与连接", icon: "system" },
     ],
   },
@@ -44,6 +55,18 @@ export const moreNavigation = [
   { name: "trends", label: "历史趋势分析", titleEn: "TREND" },
   { name: "history", label: "历史告警查询", titleEn: "HISTORY" },
   { name: "silences", label: "维护静默", titleEn: "SILENCE", desktop: true },
+  {
+    name: "notification-config",
+    label: "通知配置",
+    titleEn: "NOTIFICATION",
+    desktop: true,
+  },
+  {
+    name: "notification-logs",
+    label: "通知记录",
+    titleEn: "DELIVERY RECORDS",
+    desktop: true,
+  },
   { name: "bigscreen", label: "监控大屏", titleEn: "COMMAND", desktop: true },
   { name: "topology", label: "空间设备拓扑", titleEn: "TOPOLOGY", desktop: true },
   { name: "event-rules", label: "告警规则配置", titleEn: "EVENT RULES", desktop: true },

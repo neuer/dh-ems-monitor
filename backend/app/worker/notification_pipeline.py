@@ -125,7 +125,7 @@ class DatabaseNotificationPipeline:
                 kind="recover",
                 source_key=f"alarm:{message.guid}:recover",
                 channels=channels,
-                body=_render_alarm(row, kind="recover"),
+                body=render_alarm_notification(row, kind="recover"),
             )
         if message.msg_type != 0 or not _eligible_occurrence(row):
             return 0
@@ -140,7 +140,7 @@ class DatabaseNotificationPipeline:
             kind=kind,
             source_key=f"alarm:{message.guid}:{kind}",
             channels=None,
-            body=_render_alarm(row, kind=kind),
+            body=render_alarm_notification(row, kind=kind),
         )
 
     async def route_due_reminders(
@@ -211,7 +211,7 @@ class DatabaseNotificationPipeline:
                         f"alarm:{guid}:remind:{sequence}"
                     ),
                     channels=None,
-                    body=_render_alarm(row, kind="remind"),
+                    body=render_alarm_notification(row, kind="remind"),
                 )
                 await session.execute(
                     text(
@@ -284,7 +284,7 @@ class DatabaseNotificationPipeline:
                     kind="storm_summary",
                     source_key=f"storm:{summary_id}",
                     channels=None,
-                    body=_render_storm_summary(summary),
+                    body=render_storm_notification(summary),
                 )
                 await session.execute(
                     text(
@@ -319,6 +319,22 @@ class DatabaseNotificationPipeline:
                 break
             processed += 1
         return processed
+
+    async def deliver_one(
+        self,
+        notification_id: int,
+        *,
+        now: datetime,
+    ) -> bool:
+        normalized_id = _positive_integer(
+            notification_id,
+            "notification id",
+        )
+        normalized_now = _aware_utc(now, "delivery now")
+        return await self._deliver_one(
+            normalized_now,
+            notification_id=normalized_id,
+        )
 
     async def _route_level(
         self,
@@ -407,7 +423,12 @@ class DatabaseNotificationPipeline:
             else rowcount
         )
 
-    async def _deliver_one(self, now: datetime) -> bool:
+    async def _deliver_one(
+        self,
+        now: datetime,
+        *,
+        notification_id: int | None = None,
+    ) -> bool:
         opened_channel: str | None = None
         recovered_channel: str | None = None
         async with self._database.session() as session:
@@ -437,9 +458,8 @@ class DatabaseNotificationPipeline:
                 ),
                 {"now": now},
             )
-            result = await session.execute(
-                text(
-                    """
+            if notification_id is None:
+                select_sql = """
                     SELECT
                       notification.id,
                       notification.kind,
@@ -457,9 +477,31 @@ class DatabaseNotificationPipeline:
                     ORDER BY notification.next_attempt_at, notification.id
                     FOR UPDATE OF notification SKIP LOCKED
                     LIMIT 1
-                    """
-                ),
-                {"now": now},
+                """
+                select_params = {"now": now}
+            else:
+                select_sql = """
+                    SELECT
+                      notification.id,
+                      notification.kind,
+                      notification.channel,
+                      notification.receiver,
+                      notification.text,
+                      notification.attempt,
+                      state.consecutive_failures,
+                      state.circuit_open_until
+                    FROM notifications AS notification
+                    LEFT JOIN notification_channel_state AS state
+                      ON state.channel = notification.channel
+                    WHERE notification.id = :notification_id
+                      AND notification.status IN ('pending', 'retrying')
+                    FOR UPDATE OF notification SKIP LOCKED
+                    LIMIT 1
+                """
+                select_params = {"notification_id": notification_id}
+            result = await session.execute(
+                text(select_sql),
+                select_params,
             )
             raw = result.mappings().one_or_none()
             if raw is None:
@@ -1096,7 +1138,7 @@ def _eligible_recovery(row: Mapping[str, Any]) -> bool:
     )
 
 
-def _render_alarm(
+def render_alarm_notification(
     row: Mapping[str, Any],
     *,
     kind: str,
@@ -1134,7 +1176,7 @@ def _render_alarm(
     return _bounded_template("\n".join(lines))
 
 
-def _render_storm_summary(summary: Mapping[str, Any]) -> str:
+def render_storm_notification(summary: Mapping[str, Any]) -> str:
     alarm_count = _positive_integer(
         summary.get("alarm_count"),
         "storm alarm_count",

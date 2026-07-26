@@ -560,6 +560,32 @@ async def test_delivery_success_marks_sent_and_resets_channel_state() -> None:
 
 
 @pytest.mark.asyncio
+async def test_explicit_test_delivery_targets_only_requested_notification() -> None:
+    adapter = FakeAdapter(SendResult(True, "fake", 1))
+    session = DeliverySession(
+        [delivery_row(id=19, kind="test", channel="wecom", receiver="ops")]
+    )
+    pipeline = DatabaseNotificationPipeline(
+        database=DeliveryDatabase(session),
+        adapters={"wecom": adapter},
+    )
+
+    delivered = await pipeline.deliver_one(19, now=NOW)
+
+    assert delivered is True
+    select_sql, select_params = next(
+        (sql, params)
+        for sql, params in session.calls
+        if "LEFT JOIN notification_channel_state" in sql
+    )
+    assert "notification.id = :notification_id" in select_sql
+    assert "next_attempt_at <= :now" not in select_sql
+    assert select_params == {"notification_id": 19}
+    assert adapter.calls[0][0] == "test"
+    assert adapter.calls[0][1][0].wecom_account == "ops"
+
+
+@pytest.mark.asyncio
 async def test_tenth_consecutive_failure_opens_persistent_circuit() -> None:
     adapter = FakeAdapter(
         SendResult(False, "network_error", 9)

@@ -52,6 +52,14 @@ defineProps({
       <path d="M14.8 13.6A7 7 0 0 1 6.4 5.2a7 7 0 1 0 8.4 8.4Z" />
       <path d="M13.5 4.5h4M15.5 2.5v4" />
     </template>
+    <template v-else-if="name === 'notification'">
+      <path d="M10 2.5v2M4.5 9a5.5 5.5 0 0 1 11 0c0 4.2 1.5 5.5 1.5 5.5H3S4.5 13.2 4.5 9Z" />
+      <path d="M8 17a2 2 0 0 0 4 0M14.5 3.5l2 2M16.5 3.5l-2 2" />
+    </template>
+    <template v-else-if="name === 'notification-log'">
+      <rect x="3" y="3" width="14" height="14" rx="2" />
+      <path d="M6 7h8M6 10h8M6 13h5" />
+    </template>
     <template v-else-if="name === 'system'">
       <path d="M8 12l-3.5 3.5a2.5 2.5 0 0 1-3.5-3.5L4.5 8.5M12 8l3.5-3.5a2.5 2.5 0 0 1 3.5 3.5L15.5 11.5" />
       <line x1="8" y1="12" x2="12" y2="8" />

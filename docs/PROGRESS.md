@@ -6,9 +6,11 @@
 
 - 状态：`DONE`
 - 原因：Sprint 0–6 的无人值守开发 DoD 已全部完成；人工发布门禁保持未完成、未伪报
-- 最近完成：T6-07 全过程审计整改
+- 最近完成：全库代码审核六项整改
 - 当前任务：无
 - `IN_PROGRESS`：无
+- 全库审核整改：活动防抖组按当前活动成员展示且不改变原父组；collector 终态坏命令死信前进、依赖故障重试并裁剪已处理流；collector 实际加载断流 / 补数 / 对账设置且初始化采用保存天数；WebSocket 随 JWT 到期 4401；导出完成事务回读对账并启动清孤儿；历史迁移保持 checksum 原件、事务内执行正文与账本，生产 `dcm_app` 仅有业务 DML / sequence 权限
+- 全库审核最终门禁：`make ci` 退出 0 → Python pytest 645/645、前端源码契约 13/13 + Vitest/jsdom 99/99、Vite production build 738 modules、黑盒 10/10 + 三进程重启 1/1、Playwright 七项目 7/7、Ruff、规格 40/40、Compose / diff check 全绿；500 设备 / 10,000 测点 smoke 为 868.07 rows/s、队列 5→0、三类失败均为 0。`make prod-verify` 退出 0，实际验证 runtime 最小权限、TLS / 隔离 / 迁移 / 本地备份恢复，隔离恢复耗时 3s
 - T6-07 基线提交：`4990391`；完成时间：2026-07-26T22:01:30+08:00
 - T6-07 通知与审计：系统设置补齐企微群机器人、SMTP、短信供应商；凭据只写、Fernet 密文保存、响应只返回 configured 状态，配置变更审计不含秘密。审计来源 IP 仅接受固定 Nginx 地址的有界转发链，直连伪造 `X-Forwarded-For` 不再生效
 - T6-07 生产加固：运行密钥改由 Compose secrets / `*_FILE` 注入；后端 UID/GID 10001、Nginx UID 101，服务只读、最小 capability、`no-new-privileges`、pids / tmpfs / 日志轮转 / 健康检查 / always restart 齐备。镜像均锁定 digest，Nginx 升至 1.30.4 Alpine；内部 CA 通过组合 CA 文件提供给出站调用

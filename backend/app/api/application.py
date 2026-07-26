@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import datetime
+from enum import IntEnum
 from typing import Any, Literal, Protocol
 
 from fastapi import (
@@ -71,6 +72,11 @@ class SyncDispatcher(Protocol):
         username: str,
         client_ip: str,
     ) -> SyncJobResult: ...
+
+
+class CommunicationStatus(IntEnum):
+    OFFLINE = 0
+    ONLINE = 1
 
 
 class AuthenticationServiceProtocol(Protocol):
@@ -416,7 +422,7 @@ def create_app(
             default=None,
             max_length=128,
         ),
-        comm_status: Literal[0, 1] | None = Query(default=None),
+        comm_status: CommunicationStatus | None = Query(default=None),
         page: int = Query(default=1, ge=1, le=1_000_000),
         page_size: int = Query(default=20, ge=1, le=200),
         _principal: AuthenticatedPrincipal = Depends(
@@ -428,7 +434,11 @@ def create_app(
                 q=q,
                 space_id=space_id,
                 device_type=device_type,
-                comm_status=comm_status,
+                comm_status=(
+                    None
+                    if comm_status is None
+                    else int(comm_status)
+                ),
                 page=page,
                 page_size=page_size,
             )

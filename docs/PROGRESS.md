@@ -5,10 +5,18 @@
 ## 当前状态
 
 - 状态：`READY`
-- 原因：T3-05 概览页已完成并通过独立终审，下一项按顺序执行 T3-06
-- 最近完成：T3-05 概览页（本提交）
-- 当前任务：T3-06（下一项，尚未开始）
+- 原因：T3-06 资产监控页已完成并通过独立终审，下一项按顺序执行 T3-07
+- 最近完成：T3-06 资产监控页（本提交）
+- 当前任务：T3-07（下一项，尚未开始）
 - `IN_PROGRESS`：无
+- T3-06 开始时间：2026-07-24T11:19:43+08:00；基线提交：`f54bed5`
+- T3-06 完成时间：2026-07-24T11:51:29+08:00
+- T3-06 RED：先从缺失资产页与设备全集摘要入手，覆盖 V2.23 空间类型 1–7 / -1、树路径与分支范围、筛选分页、通信中断与 stale 状态、真实中断时长、实时刷新、缩页竞态、无坐标热力图空态及设备详情跳转；复审继续用失败用例复现告警 resource_id 跨类型碰撞、分页外脏 comm_status 被静默算作离线，以及总览 `comm_status=0` 深链未在首轮加载前生效
+- T3-06 GREEN：`GET /devices` 返回筛选后、分页前全集 summary，设备 / 测点告警按 resource_kind 隔离，通信状态以 IntEnum 接受查询串 0 / 1，任何筛选范围内脏状态均 fail closed；前端空间树可选择分支并查询完整后代范围，设备卡展示类型、路径、状态、活动告警、测点数与真实中断时长，300ms WebSocket 静默刷新与 30s 轮询均受 generation / request-id 竞态保护，筛选缩页自动回到有效页
+- T3-06 原型与只读：保留原型 296px 树、面包屑、标题、三摘要卡、设备卡和机房热力图布局；数据契约没有温度测点坐标时明确显示“暂无可定位的温度数据”，不伪造热力值。未实现或调用 `set_event_rules` / `/north/setting`，设备卡只导航至只读实时详情
+- T3-06 真实验收：最新 API 镜像重建后，机房301 返回 117 台设备 / 600 测点 / 2 条活动告警、首屏 24 台；通信中断筛选返回 0 台且 summary 同步为 0，UPS 类型筛选返回 4 台 / 96 测点；7 个 dev 服务持续运行，api / collector / worker 最近日志无 ERROR / FATAL / PANIC
+- T3-06 最终验证：`make ci` → Python pytest 422/422（backend + Mock）、前端源码契约 12/12 + Vitest/jsdom 32/32、Vite production build、Ruff、29 项规格回归、OpenAPI 引用 / Compose config / diff check 全绿；后端资产定向 33/33、前端资产定向 9/9
+- T3-06 复审：后端与前端独立复审指出的聚合、脏数据及深链问题均先回归复现后关闭；最终 Critical / Important / Minor = 0 / 0 / 0
 - T3-05 开始时间：2026-07-24T10:36:57+08:00；基线提交：`6df2e4c`
 - T3-05 完成时间：2026-07-24T11:18:33+08:00
 - T3-05 RED：从 overview API / 真实登录门禁 / 页面缺失开始覆盖固定五子系统、活动告警、设备通信状态、EMS 会话与队列、最新告警、24h 趋势、ready→缓冲→快照合并和 desktop / mobile 原型结构；复审继续用失败用例复现返回页面不重连、stale 无提示、401 / 4401 不退登、未订阅即在线、平台告警误归环境、初始空白、ECharts legend 缺失、无事实源指标、后台轮询假同步、关窗假在线、身份硬编码，以及普通路由切换假断流
@@ -170,6 +178,8 @@
 
 ## 最近验证（2026-07-24）
 
+- T3-06 回归 → Python pytest 422/422（backend + Mock）、前端 12 项源码契约 + 32 项 Vitest/jsdom 运行时回归、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
+- 实际只读资产 API → 机房301 为 117 台设备 / 600 测点 / 2 条活动告警，`comm_status=0` 与设备类型筛选的 total / summary 一致；最新 API 镜像运行且业务进程日志无错误。
 - T3-05 回归 → Python pytest 421/421（backend + Mock）、前端 12 项源码契约 + 23 项 Vitest/jsdom 运行时回归、Ruff、29 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
 - 实际 Vite 代理 → dev Mock 登录、`GET /api/v1/overview` 200（5 子系统 / 24 桶 / 128 设备 / link online）；WebSocket 无 URL 凭据并在 token / sub 两帧后 ready。
 - T3-04 回归 → Python pytest 417/417（backend + Mock）、前端 12 项源码契约 + 10 项 Vitest/jsdom 运行时回归、Ruff、28 项规格 / UI 范围回归、OpenAPI 引用、Compose config、diff check 与 production build 全绿。
@@ -185,7 +195,7 @@
 | Sprint 0 | DONE | T0-04 | `make ci` 全绿；7 服务编排、schema / policies、HTTP / Redis 与 Node 20 production build 验证通过 |
 | Sprint 1 | DONE | T1-05 | `make mock-selftest` 全流程 `ok=true`；pytest 5/5；11 控制、真实后台推送、reset 语义与终审通过 |
 | Sprint 2 | DONE | T2-07 | A5 断线恢复、补数 / 对账、自监控恢复、真实 Compose 与终审通过 |
-| Sprint 3 | IN_PROGRESS | T3-05 | desktop / mobile 概览、真实会话与全局实时合并、Mock Compose 与独立终审通过；下一项 T3-06 |
+| Sprint 3 | IN_PROGRESS | T3-06 | 资产树、设备全集摘要 / 筛选 / 实时状态、真实 Compose 与独立终审通过；下一项 T3-07 |
 | Sprint 4 | NOT_STARTED | — | — |
 | Sprint 5 | NOT_STARTED | — | — |
 | Sprint 6 | NOT_STARTED | — | — |

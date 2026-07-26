@@ -93,6 +93,15 @@ class SpecClosureTests(unittest.TestCase):
         self.assertIn("UNION ALL", dev_spec)
         self.assertIn("刷新 `cagg_5m` / `cagg_1h`", dev_spec)
         self.assertIn("不产生任何 EMS 写能力", dev_spec)
+        self.assertIn("DeviceSummary:", openapi)
+        self.assertIn(
+            "required: [summary, items]",
+            openapi,
+        )
+        self.assertIn(
+            "required: [devices, online, offline, point_count, active_alarms]",
+            openapi,
+        )
 
     def test_websocket_contract_is_authenticated_bounded_and_visible(self) -> None:
         openapi = read("openapi.yaml")

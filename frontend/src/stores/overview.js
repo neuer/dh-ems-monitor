@@ -10,6 +10,7 @@ import {
   expireSession,
   getSessionToken,
 } from "../api/session.js";
+import { publishRealtimeEvent } from "../api/realtime.js";
 import { useInterfaceStore } from "./interface.js";
 
 const RECONNECT_MAX_MS = 60_000;
@@ -212,6 +213,7 @@ export const useOverviewStore = defineStore("overview", {
       if (generation !== this.connectionGeneration || this.stopped) {
         return;
       }
+      publishRealtimeEvent(event);
       if (this.snapshotSyncGeneration === generation) {
         this.bufferedEvents.push(event);
         return;

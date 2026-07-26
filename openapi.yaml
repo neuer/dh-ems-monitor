@@ -114,10 +114,12 @@ paths:
                   - { $ref: '#/components/schemas/PageMeta' }
                   - type: object
                     properties:
+                      summary:
+                        $ref: '#/components/schemas/DeviceSummary'
                       items:
                         type: array
                         items: { $ref: '#/components/schemas/Device' }
-                    required: [items]
+                    required: [summary, items]
           description: OK
         '401': { $ref: '#/components/responses/Err' }
         '422': { $ref: '#/components/responses/Err' }
@@ -917,6 +919,17 @@ components:
         active_alarms: { type: integer }
         point_count: { type: integer }
         is_deleted: { type: boolean }
+
+    DeviceSummary:
+      type: object
+      additionalProperties: false
+      required: [devices, online, offline, point_count, active_alarms]
+      properties:
+        devices: { type: integer, minimum: 0 }
+        online: { type: integer, minimum: 0 }
+        offline: { type: integer, minimum: 0 }
+        point_count: { type: integer, minimum: 0 }
+        active_alarms: { type: integer, minimum: 0 }
 
     Point:
       type: object

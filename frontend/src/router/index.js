@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from "vue-router";
 const FoundationView = () => import("../views/FoundationView.vue");
 const BigscreenFoundationView = () => import("../views/BigscreenFoundationView.vue");
 const OverviewView = () => import("../views/OverviewView.vue");
+const AssetView = () => import("../views/AssetView.vue");
 
 const routes = [
   {
@@ -20,7 +21,7 @@ const routes = [
   {
     path: "/topology",
     name: "topology",
-    component: FoundationView,
+    component: AssetView,
     meta: { title: "空间与设备拓扑", titleEn: "TOPOLOGY", section: "resource" },
   },
   {

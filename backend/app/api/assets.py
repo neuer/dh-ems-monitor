@@ -44,7 +44,11 @@ class AssetRepository(Protocol):
         query: DeviceQuery,
         *,
         stale_ids: set[str],
-    ) -> tuple[int, tuple[dict[str, Any], ...]]: ...
+    ) -> tuple[
+        int,
+        tuple[dict[str, Any], ...],
+        dict[str, int],
+    ]: ...
 
     async def get_device(
         self,
@@ -102,12 +106,18 @@ class DatabaseAssetRepository:
           AND NOT a.recovered
           AND NOT a.manual_closed
           AND (
-            a.resource_id = d.resource_id
-            OR a.resource_id IN (
-              SELECT p.resource_id
-              FROM points AS p
-              WHERE p.parent_id = d.resource_id
-                AND NOT p.is_deleted
+            (
+              a.resource_kind = 'device'
+              AND a.resource_id = d.resource_id
+            )
+            OR (
+              a.resource_kind = 'point'
+              AND a.resource_id IN (
+                SELECT p.resource_id
+                FROM points AS p
+                WHERE p.parent_id = d.resource_id
+                  AND NOT p.is_deleted
+              )
             )
           )
       ) AS active_alarms
@@ -143,7 +153,11 @@ class DatabaseAssetRepository:
         query: DeviceQuery,
         *,
         stale_ids: set[str],
-    ) -> tuple[int, tuple[dict[str, Any], ...]]:
+    ) -> tuple[
+        int,
+        tuple[dict[str, Any], ...],
+        dict[str, int],
+    ]:
         prefix = ""
         conditions = ["NOT d.is_deleted"]
         params: dict[str, Any] = {
@@ -191,14 +205,64 @@ class DatabaseAssetRepository:
                 "ANY(CAST(:stale_ids AS text[]))))"
             )
         where = " AND ".join(conditions)
+        summary_prefix = f"{prefix.rstrip()}," if prefix else "WITH"
         async with self._database.session() as session:
-            count_result = await session.execute(
+            summary_result = await session.execute(
                 text(
                     f"""
-                    {prefix}
-                    SELECT count(*)::integer
-                    FROM devices AS d
-                    WHERE {where}
+                    {summary_prefix}
+                    filtered_devices AS (
+                      SELECT d.resource_id, d.comm_status
+                      FROM devices AS d
+                      WHERE {where}
+                    )
+                    SELECT
+                      count(*)::integer AS total,
+                      count(*) FILTER (
+                        WHERE d.comm_status = 1
+                          AND NOT (
+                            d.resource_id =
+                            ANY(CAST(:stale_ids AS text[]))
+                          )
+                      )::integer AS online,
+                      count(*) FILTER (
+                        WHERE d.comm_status IS NULL
+                           OR d.comm_status NOT IN (0, 1)
+                      )::integer AS invalid_status,
+                      (
+                        SELECT count(*)::integer
+                        FROM points AS p
+                        JOIN filtered_devices AS point_devices
+                          ON point_devices.resource_id = p.parent_id
+                        WHERE NOT p.is_deleted
+                      ) AS point_count,
+                      (
+                        SELECT count(*)::integer
+                        FROM alarms AS a
+                        WHERE a.occurred
+                          AND NOT a.recovered
+                          AND NOT a.manual_closed
+                          AND (
+                            (
+                              a.resource_kind = 'device'
+                              AND a.resource_id IN (
+                                SELECT resource_id
+                                FROM filtered_devices
+                              )
+                            )
+                            OR (
+                              a.resource_kind = 'point'
+                              AND a.resource_id IN (
+                                SELECT p.resource_id
+                                FROM points AS p
+                                JOIN filtered_devices AS alarm_devices
+                                  ON alarm_devices.resource_id = p.parent_id
+                                WHERE NOT p.is_deleted
+                              )
+                            )
+                          )
+                      ) AS active_alarms
+                    FROM filtered_devices AS d
                     """
                 ),
                 params,
@@ -216,11 +280,31 @@ class DatabaseAssetRepository:
                 ),
                 params,
             )
+        summary_row = dict(summary_result.mappings().one())
+        total = _stored_count(
+            summary_row.get("total"),
+            field="device total",
+        )
+        if _stored_count(
+            summary_row.get("invalid_status"),
+            field="invalid device status count",
+        ):
+            raise AssetDataError("invalid device communication status")
+        summary = {
+            field: _stored_count(
+                summary_row.get(field),
+                field=f"device summary {field}",
+            )
+            for field in ("online", "point_count", "active_alarms")
+        }
+        if summary["online"] > total:
+            raise AssetDataError("invalid device summary online count")
         return (
-            int(count_result.scalar_one()),
+            total,
             tuple(
                 dict(row) for row in rows_result.mappings().all()
             ),
+            summary,
         )
 
     async def get_device(
@@ -446,14 +530,33 @@ class AssetQueryService:
             page_size=_bounded_int(page_size, 1, 200),
         )
         stale_ids = await self._stale_ids()
-        total, rows = await self._repository.list_devices(
+        total, rows, summary = await self._repository.list_devices(
             query,
             stale_ids=stale_ids,
         )
+        online = _stored_count(
+            summary.get("online"),
+            field="device summary online",
+        )
+        if online > total:
+            raise AssetDataError("invalid device summary online count")
         return {
             "total": int(total),
             "page": query.page,
             "page_size": query.page_size,
+            "summary": {
+                "devices": int(total),
+                "online": online,
+                "offline": int(total) - online,
+                "point_count": _stored_count(
+                    summary.get("point_count"),
+                    field="device summary point count",
+                ),
+                "active_alarms": _stored_count(
+                    summary.get("active_alarms"),
+                    field="device summary active alarms",
+                ),
+            },
             "items": [
                 _device_payload(row, stale_ids)
                 for row in rows
@@ -814,6 +917,12 @@ def _bounded_int(value: int, minimum: int, maximum: int) -> int:
         or not minimum <= value <= maximum
     ):
         raise InvalidAssetQueryError("integer is out of range")
+    return value
+
+
+def _stored_count(value: object, *, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise AssetDataError(f"invalid {field}")
     return value
 
 

@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.api.application import create_app
 from app.api.assets import (
+    AssetDataError,
     AssetQueryService,
     DatabaseAssetRepository,
     DeviceQuery,
@@ -47,6 +48,7 @@ class FakeAssetRepository:
     spaces: list[dict[str, Any]] = field(default_factory=list)
     device_rows: list[dict[str, Any]] = field(default_factory=list)
     device_total: int = 0
+    device_summary: dict[str, int] | None = None
     one_device: dict[str, Any] | None = None
     point_rows: list[dict[str, Any]] = field(default_factory=list)
     one_point: dict[str, Any] | None = None
@@ -66,9 +68,26 @@ class FakeAssetRepository:
         query: DeviceQuery,
         *,
         stale_ids: set[str],
-    ) -> tuple[int, tuple[dict[str, Any], ...]]:
+    ) -> tuple[
+        int,
+        tuple[dict[str, Any], ...],
+        dict[str, int],
+    ]:
         self.device_queries.append((query, set(stale_ids)))
-        return self.device_total, tuple(self.device_rows)
+        summary = self.device_summary or {
+            "online": sum(
+                row["comm_status"] == 1
+                and row["resource_id"] not in stale_ids
+                for row in self.device_rows
+            ),
+            "point_count": sum(
+                row["point_count"] for row in self.device_rows
+            ),
+            "active_alarms": sum(
+                row["active_alarms"] for row in self.device_rows
+            ),
+        }
+        return self.device_total, tuple(self.device_rows), summary
 
     async def get_device(
         self,
@@ -293,6 +312,13 @@ async def test_device_list_merges_stale_status_and_forwards_filters() -> None:
     assert result["total"] == 2
     assert result["page"] == 2
     assert result["page_size"] == 50
+    assert result["summary"] == {
+        "devices": 2,
+        "online": 0,
+        "offline": 2,
+        "point_count": 6,
+        "active_alarms": 4,
+    }
     assert result["items"][0]["comm_status"] == 0
     assert result["items"][0]["data_stale"] is True
     assert result["items"][0]["comm_since"] == (
@@ -650,6 +676,10 @@ class FakeMappings:
         assert len(self.rows) == 1
         return self.rows[0]
 
+    def one(self) -> dict[str, Any]:
+        assert len(self.rows) == 1
+        return self.rows[0]
+
 
 class FakeResult:
     def __init__(
@@ -706,13 +736,23 @@ class FakeDatabase:
 async def test_device_repository_uses_recursive_space_filter_and_safe_like() -> None:
     session = FakeDatabaseSession(
         [
-            FakeResult(scalar=1),
+            FakeResult(
+                rows=[
+                    {
+                        "total": 1,
+                        "online": 0,
+                        "point_count": 3,
+                        "active_alarms": 2,
+                        "invalid_status": 0,
+                    }
+                ]
+            ),
             FakeResult(rows=[device_row("dev-1")]),
         ]
     )
     repository = DatabaseAssetRepository(FakeDatabase(session))
 
-    total, rows = await repository.list_devices(
+    total, rows, summary = await repository.list_devices(
         DeviceQuery(
             q="ups%_",
             space_id="floor-1",
@@ -726,16 +766,56 @@ async def test_device_repository_uses_recursive_space_filter_and_safe_like() -> 
 
     assert total == 1
     assert rows[0]["resource_id"] == "dev-1"
+    assert summary == {
+        "online": 0,
+        "point_count": 3,
+        "active_alarms": 2,
+    }
     count_sql, params = session.calls[0]
     list_sql, list_params = session.calls[1]
     assert "WITH RECURSIVE descendant_spaces" in count_sql
     assert "UNION" in count_sql
     assert "ILIKE :query ESCAPE" in count_sql
     assert "d.resource_id = ANY" in count_sql
+    assert "filtered_devices" in count_sql
+    assert "point_count" in count_sql
+    assert "active_alarms" in count_sql
+    assert "invalid_status" in count_sql
+    assert "a.resource_kind = 'device'" in count_sql
+    assert "a.resource_kind = 'point'" in count_sql
+    assert "a.resource_kind = 'device'" in list_sql
+    assert "a.resource_kind = 'point'" in list_sql
     assert "LIMIT :limit OFFSET :offset" in list_sql
     assert params["query"] == r"%ups\%\_%"
     assert params["stale_ids"] == ["dev-stale"]
     assert list_params["offset"] == 0
+
+
+@pytest.mark.asyncio
+async def test_device_repository_rejects_corrupt_status_outside_current_page() -> None:
+    session = FakeDatabaseSession(
+        [
+            FakeResult(
+                rows=[
+                    {
+                        "total": 1,
+                        "online": 0,
+                        "point_count": 0,
+                        "active_alarms": 0,
+                        "invalid_status": 1,
+                    }
+                ]
+            ),
+            FakeResult(rows=[]),
+        ]
+    )
+    repository = DatabaseAssetRepository(FakeDatabase(session))
+
+    with pytest.raises(AssetDataError):
+        await repository.list_devices(
+            DeviceQuery(page=2, page_size=20),
+            stale_ids=set(),
+        )
 
 
 @pytest.mark.asyncio
@@ -872,10 +952,17 @@ async def test_asset_routes_require_jwt_and_allow_viewer() -> None:
                 "/api/v1/spaces/tree",
                 headers={"Authorization": f"Bearer {token}"},
             )
+            offline = await client.get(
+                "/api/v1/devices",
+                params={"comm_status": "0"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
 
     assert unauthorized.status_code == 401
     assert authorized.status_code == 200
     assert authorized.json() == []
+    assert offline.status_code == 200
+    assert repository.device_queries[-1][0].comm_status == 0
 
 
 @pytest.mark.asyncio

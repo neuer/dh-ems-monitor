@@ -9,6 +9,7 @@ const props = defineProps({
   selectedId: { type: [String, Number], default: null },
   level: { type: Number, default: 0 },
   root: { type: Boolean, default: true },
+  selectBranches: Boolean,
   ariaLabel: { type: String, default: "空间与设备" },
 });
 
@@ -23,7 +24,9 @@ function expanded(id) {
 
 function activate(node) {
   if (node.children?.length) emit("toggle", node);
-  else emit("select", node);
+  if (!node.children?.length || props.selectBranches) {
+    emit("select", node);
+  }
 }
 
 function findNode(nodes, id) {
@@ -134,7 +137,10 @@ onUpdated(syncTabStop);
         :data-node-id="String(node.id)"
         class="space-tree__row"
         :class="{ 'space-tree__row--selected': node.id === selectedId }"
-        :style="{ paddingLeft: `${10 + level * 15}px` }"
+        :style="{
+          paddingLeft: `${10 + level * 15}px`,
+          ...(node.typeStyle || {}),
+        }"
         :aria-expanded="node.children?.length ? expanded(node.id) : undefined"
         :aria-selected="node.id === selectedId"
         :aria-level="level + 1"
@@ -157,6 +163,7 @@ onUpdated(syncTabStop);
         :selected-id="selectedId"
         :level="level + 1"
         :root="false"
+        :select-branches="selectBranches"
         @toggle="emit('toggle', $event)"
         @select="emit('select', $event)"
       />
@@ -206,8 +213,8 @@ onUpdated(syncTabStop);
   flex: none;
   border-radius: 4px;
   padding: 1px 5px;
-  background: #fff2e8;
-  color: #e5701a;
+  background: var(--space-type-bg, #fff2e8);
+  color: var(--space-type-color, #e5701a);
   font-size: 10px;
   font-weight: 600;
 }

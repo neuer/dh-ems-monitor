@@ -9,7 +9,7 @@ import LoginView from "./views/LoginView.vue";
 const auth = useAuthStore();
 
 function sessionExpired() {
-  auth.logout();
+  void auth.logout();
 }
 
 onMounted(() => {

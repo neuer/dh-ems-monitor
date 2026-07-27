@@ -336,6 +336,24 @@ class WebhookDeliveryPipeline:
         ):
             raise ValueError("invalid webhook delivery limit")
         async with self._database.session() as session:
+            await session.execute(
+                text(
+                    """
+                    UPDATE webhook_deliveries
+                    SET status = 'retrying',
+                        attempt = GREATEST(attempt - 1, 0),
+                        next_attempt_at = :now,
+                        error = 'sending_reclaimed',
+                        updated_at = :now
+                    WHERE status = 'sending'
+                      AND updated_at < :stale_before
+                    """
+                ),
+                {
+                    "now": current,
+                    "stale_before": current - timedelta(minutes=5),
+                },
+            )
             result = await session.execute(
                 text(
                     """
@@ -543,15 +561,69 @@ class WebhookDeliveryPipeline:
                     http_code=None,
                     cost_ms=0,
                 )
-            else:
-                send_result = await self._sender.send(
-                    url=row["url"],
-                    secret=secret,
-                    body=row["body"].encode("utf-8"),
-                    timestamp=int(current.timestamp()),
-                    policy=policy,
+                attempt = row["attempt"] + 1
+                # Config errors stay in the same transaction (no external I/O).
+                await session.execute(
+                    text(
+                        """
+                        UPDATE webhook_deliveries
+                        SET status = 'failed',
+                            attempt = :attempt,
+                            next_attempt_at = NULL,
+                            http_code = NULL,
+                            cost_ms = 0,
+                            error = :error,
+                            updated_at = :now
+                        WHERE id = :delivery_id
+                        """
+                    ),
+                    {
+                        "delivery_id": normalized_id,
+                        "attempt": attempt,
+                        "error": detail,
+                        "now": current,
+                    },
                 )
+                await session.commit()
+                return {
+                    "id": normalized_id,
+                    "status": "failed",
+                    "attempt": attempt,
+                    "next_attempt_at": None,
+                    "http_code": None,
+                    "cost_ms": 0,
+                    "error": detail,
+                }
+            # Issue #43: claim then release locks before HTTP send.
             attempt = row["attempt"] + 1
+            await session.execute(
+                text(
+                    """
+                    UPDATE webhook_deliveries
+                    SET status = 'sending',
+                        attempt = :attempt,
+                        next_attempt_at = NULL,
+                        updated_at = :now
+                    WHERE id = :delivery_id
+                      AND status IN ('pending', 'retrying')
+                    """
+                ),
+                {
+                    "delivery_id": normalized_id,
+                    "attempt": attempt,
+                    "now": current,
+                },
+            )
+            await session.commit()
+
+        send_result = await self._sender.send(
+            url=row["url"],
+            secret=secret,
+            body=row["body"].encode("utf-8"),
+            timestamp=int(current.timestamp()),
+            policy=policy,
+        )
+        async with self._database.session() as session:
             if send_result.ok:
                 await session.execute(
                     text(
@@ -565,6 +637,7 @@ class WebhookDeliveryPipeline:
                             error = NULL,
                             updated_at = :now
                         WHERE id = :delivery_id
+                          AND status = 'sending'
                         """
                     ),
                     {
@@ -616,6 +689,7 @@ class WebhookDeliveryPipeline:
                             error = :error,
                             updated_at = :now
                         WHERE id = :delivery_id
+                          AND status = 'sending'
                         """
                     ),
                     {

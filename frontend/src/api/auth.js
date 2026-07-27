@@ -24,9 +24,13 @@ export async function fetchCurrentUser() {
   return normalizeUser(response.data);
 }
 
-export async function revokeSession() {
+export async function revokeSession(token) {
   try {
-    await apiClient.post("/auth/logout");
+    const headers =
+      typeof token === "string" && token.length > 0
+        ? { Authorization: `Bearer ${token}` }
+        : undefined;
+    await apiClient.post("/auth/logout", null, { headers });
   } catch {
     // Best-effort server revoke; client always clears local token.
   }

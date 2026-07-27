@@ -41,7 +41,7 @@ async def cancel_pending_reminders(
                 updated_at = :now
             WHERE alarm_guid = ANY(CAST(:alarm_guids AS text[]))
               AND kind = 'remind'
-              AND status IN ('pending', 'retrying')
+              AND status IN ('pending', 'retrying', 'sending')
             """
         ),
         {

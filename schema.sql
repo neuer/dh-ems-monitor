@@ -403,7 +403,7 @@ CREATE TABLE webhook_deliveries (
     event IN ('occur','recover','ack','test')
   ),
   CONSTRAINT ck_webhook_deliveries_status CHECK (
-    status IN ('pending','retrying','sent','failed')
+    status IN ('pending','retrying','sending','sent','failed')
   ),
   CONSTRAINT ck_webhook_deliveries_attempt CHECK (
     attempt BETWEEN 0 AND 4
@@ -413,7 +413,7 @@ CREATE TABLE webhook_deliveries (
   ),
   CONSTRAINT ck_webhook_deliveries_due CHECK (
     (status IN ('pending','retrying') AND next_attempt_at IS NOT NULL)
-    OR (status IN ('sent','failed') AND next_attempt_at IS NULL)
+    OR (status IN ('sending','sent','failed') AND next_attempt_at IS NULL)
   ),
   CONSTRAINT ck_webhook_deliveries_alarm CHECK (
     (event = 'test' AND alarm_guid IS NULL)

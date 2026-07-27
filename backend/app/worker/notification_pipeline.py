@@ -458,6 +458,7 @@ class DatabaseNotificationPipeline:
                     """
                     UPDATE notifications
                     SET status = 'retrying',
+                        attempt = GREATEST(attempt - 1, 0),
                         next_attempt_at = :now,
                         detail = 'sending_reclaimed',
                         updated_at = :now
@@ -480,7 +481,9 @@ class DatabaseNotificationPipeline:
                         error = NULL,
                         updated_at = :now
                     WHERE notification.kind = 'remind'
-                      AND notification.status IN ('pending', 'retrying')
+                      AND notification.status IN (
+                        'pending', 'retrying', 'sending'
+                      )
                       AND NOT EXISTS (
                         SELECT 1
                         FROM alarms AS alarm

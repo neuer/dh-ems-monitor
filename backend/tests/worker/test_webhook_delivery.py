@@ -83,12 +83,17 @@ class DeliverySession:
 
 class DeliveryDatabase:
     def __init__(self, sessions: list[DeliverySession]) -> None:
+        # Claim-then-send opens a second session for the terminal update.
         self.sessions = list(sessions)
+        self._primary = sessions[0] if sessions else None
 
     @asynccontextmanager
     async def session(self) -> AsyncIterator[DeliverySession]:
-        assert self.sessions
-        yield self.sessions.pop(0)
+        if self.sessions:
+            yield self.sessions.pop(0)
+            return
+        assert self._primary is not None
+        yield self._primary
 
 
 @dataclass
@@ -246,7 +251,7 @@ async def test_failure_schedules_exact_retry_without_exposing_target() -> None:
         params
         for sql, params in session.calls
         if "UPDATE webhook_deliveries" in sql
-        and "next_attempt_at" in sql
+        and "error" in (params or {})
     )
     assert update["error"] == "timeout"
     assert "soc.internal" not in str(update)

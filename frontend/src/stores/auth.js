@@ -9,6 +9,7 @@ import {
   clearSessionToken,
   getSessionToken,
   setSessionToken,
+  takeExpiringToken,
 } from "../api/session.js";
 
 export const useAuthStore = defineStore("auth", {
@@ -50,7 +51,8 @@ export const useAuthStore = defineStore("auth", {
       }
     },
     async logout() {
-      await revokeSession();
+      const token = getSessionToken() || takeExpiringToken();
+      await revokeSession(token);
       clearSessionToken();
       this.user = null;
       this.error = "";

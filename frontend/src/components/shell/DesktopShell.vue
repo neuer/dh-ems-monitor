@@ -35,9 +35,9 @@ const profileInitial = computed(
     "运",
 );
 
-function logout() {
+async function logout() {
   overviewStore.stop();
-  authStore.logout();
+  await authStore.logout();
 }
 </script>
 

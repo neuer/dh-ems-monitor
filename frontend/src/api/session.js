@@ -17,6 +17,17 @@ export function clearSessionToken() {
 }
 
 export function expireSession() {
+  // Capture token before clear so logout can still revoke jti (#46).
+  const token = getSessionToken();
+  if (token) {
+    window.sessionStorage.setItem("dcm.jwt.expiring", token);
+  }
   clearSessionToken();
   window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+}
+
+export function takeExpiringToken() {
+  const token = window.sessionStorage.getItem("dcm.jwt.expiring");
+  window.sessionStorage.removeItem("dcm.jwt.expiring");
+  return token;
 }

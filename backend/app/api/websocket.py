@@ -74,6 +74,7 @@ class WebSocketGateway:
             raise ValueError("invalid WebSocket gateway bounds")
         self._redis = redis
         self._token_codec = token_codec
+        self._auth_env = "dev"  # overridden from Settings.env by create_app
         self._authentication_timeout = authentication_timeout
         self._subscription_timeout = subscription_timeout
         self._send_timeout = send_timeout
@@ -171,7 +172,7 @@ class WebSocketGateway:
                     codec=self._token_codec,
                     token=token,
                     redis=self._redis,
-                    env="dev",
+                    env=self._auth_env,
                 )
             except (
                 TimeoutError,

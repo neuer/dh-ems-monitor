@@ -639,6 +639,23 @@ class DatabaseNotificationPipeline:
             )
             await session.commit()
 
+        # Re-check claim still active (cancel may have raced after claim).
+        async with self._database.session() as session:
+            still = await session.execute(
+                text(
+                    """
+                    SELECT id
+                    FROM notifications
+                    WHERE id = :notification_id
+                      AND status = 'sending'
+                    """
+                ),
+                {"notification_id": notification_id},
+            )
+            rows = still.mappings().all()
+            if not rows:
+                return True
+
         try:
             send_result = await adapter.send(
                 kind,
@@ -667,7 +684,7 @@ class DatabaseNotificationPipeline:
         )
         async with self._database.session() as session:
             if safe_result.ok:
-                await session.execute(
+                terminal = await session.execute(
                     text(
                         """
                         UPDATE notifications
@@ -691,18 +708,20 @@ class DatabaseNotificationPipeline:
                         "cost_ms": safe_result.cost_ms,
                     },
                 )
-                await _save_channel_state(
-                    session,
-                    channel=channel,
-                    failures=0,
-                    circuit_open_until=None,
-                    now=now,
-                )
-                if (
-                    circuit_until is not None
-                    or previous_failures >= _CIRCUIT_THRESHOLD
-                ):
-                    recovered_channel = channel
+                # Only advance channel health when we still owned the claim.
+                if getattr(terminal, "rowcount", 0) == 1:
+                    await _save_channel_state(
+                        session,
+                        channel=channel,
+                        failures=0,
+                        circuit_open_until=None,
+                        now=now,
+                    )
+                    if (
+                        circuit_until is not None
+                        or previous_failures >= _CIRCUIT_THRESHOLD
+                    ):
+                        recovered_channel = channel
             else:
                 transition = failure_transition(
                     completed_attempt,
@@ -714,7 +733,7 @@ class DatabaseNotificationPipeline:
                     if failures >= _CIRCUIT_THRESHOLD
                     else None
                 )
-                await session.execute(
+                terminal = await session.execute(
                     text(
                         """
                         UPDATE notifications
@@ -743,18 +762,19 @@ class DatabaseNotificationPipeline:
                         "now": now,
                     },
                 )
-                await _save_channel_state(
-                    session,
-                    channel=channel,
-                    failures=failures,
-                    circuit_open_until=new_circuit_until,
-                    now=now,
-                )
-                if (
-                    previous_failures < _CIRCUIT_THRESHOLD
-                    and failures >= _CIRCUIT_THRESHOLD
-                ):
-                    opened_channel = channel
+                if getattr(terminal, "rowcount", 0) == 1:
+                    await _save_channel_state(
+                        session,
+                        channel=channel,
+                        failures=failures,
+                        circuit_open_until=new_circuit_until,
+                        now=now,
+                    )
+                    if (
+                        previous_failures < _CIRCUIT_THRESHOLD
+                        and failures >= _CIRCUIT_THRESHOLD
+                    ):
+                        opened_channel = channel
             await session.commit()
         if opened_channel is not None:
             await self._report_opened(opened_channel, now)

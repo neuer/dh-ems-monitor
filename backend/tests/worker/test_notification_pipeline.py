@@ -512,7 +512,9 @@ class DeliverySession:
             rows = self.deliveries[:1]
             self.deliveries = self.deliveries[1:]
             return FakeResult(rows=rows)
-        return FakeResult()
+        if "status = 'sending'" in sql and "SELECT id" in sql:
+            return FakeResult(rows=[{"id": params.get("notification_id", 1)}])
+        return FakeResult(rowcount=1)
 
     async def commit(self) -> None:
         self.commits += 1

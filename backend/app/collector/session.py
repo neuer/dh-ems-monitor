@@ -338,6 +338,16 @@ class EmsSessionManager:
             self.state = SessionState.DISCONNECTED
             raise
         except Exception:
+            # Issue #51: best-effort EMS logout so the northbound session
+            # does not linger after a failed establish.
+            if config is not None and token is not None:
+                try:
+                    await self._client.logout(config, token)
+                except Exception:
+                    LOGGER.warning(
+                        "EMS logout after failed establish failed",
+                        exc_info=False,
+                    )
             await self._clear_token()
             self.state = SessionState.DISCONNECTED
             raise

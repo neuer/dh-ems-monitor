@@ -1101,6 +1101,7 @@ def create_app(
             redis=active_redis,
             token_codec=resolved_token_codec,
         )
+        resolved_websocket_gateway._auth_env = resolved_settings.env
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -1813,6 +1814,8 @@ def create_app(
         request: Request,
         principal: AuthenticatedPrincipal = Depends(require_admin),
     ) -> dict[str, Any]:
+        # Issue #50: reload channel adapters so tests use latest secrets.
+        await _reload_notification_adapters(app)
         service = await _notification_service(app)
         return await _notification_response(
             service.test(
@@ -2299,6 +2302,35 @@ async def _silence_response(operation: Awaitable[Any]) -> Any:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="silence operation unavailable",
         ) from None
+
+
+async def _reload_notification_adapters(app: FastAPI) -> None:
+    """Refresh real-mode adapters after settings change (issue #50)."""
+    async with app.state.notification_service_lock:
+        service = app.state.notification_service
+        if service is None:
+            return
+        settings = app.state.settings
+        previous = app.state.notification_adapters
+        adapters = await NotificationAdapterFactory(
+            mode=settings.notify_mode,
+            redis=app.state.redis,
+            database=app.state.database,
+            cipher=(
+                CredentialCipher(settings.secret_key)
+                if settings.notify_mode == "real"
+                else None
+            ),
+        ).load()
+        executor = getattr(service, "_delivery_executor", None)
+        if executor is not None and hasattr(executor, "replace_adapters"):
+            executor.replace_adapters(adapters)
+        app.state.notification_adapters = adapters
+        if previous is not None and previous is not adapters:
+            try:
+                await previous.aclose()
+            except Exception:
+                pass
 
 
 async def _notification_service(

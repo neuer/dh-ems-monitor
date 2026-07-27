@@ -7,6 +7,7 @@ import json
 import math
 import re
 import shutil
+import socket
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
@@ -1615,7 +1616,38 @@ def _base_url(raw: Any) -> str:
         or parsed.path not in {"", "/"}
     ):
         raise SystemDataError("EMS base URL is invalid")
+    # Issue #42: block metadata / loopback / link-local EMS targets.
+    _reject_sensitive_hostname(parsed.hostname, field="ems.base_url")
     return value.rstrip("/")
+
+
+def _reject_sensitive_hostname(hostname: str, *, field: str) -> None:
+    try:
+        ipaddress.ip_address(hostname)
+        candidates = [hostname]
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(hostname, None)
+        except OSError as exc:
+            raise SystemDataError(f"{field} is invalid") from exc
+        candidates = [item[4][0] for item in infos]
+    sensitive = (
+        ipaddress.ip_network("169.254.169.254/32"),
+        ipaddress.ip_network("100.100.100.200/32"),
+        ipaddress.ip_network("127.0.0.0/8"),
+        ipaddress.ip_network("::1/128"),
+        ipaddress.ip_network("169.254.0.0/16"),
+        ipaddress.ip_network("fe80::/10"),
+        ipaddress.ip_network("0.0.0.0/32"),
+        ipaddress.ip_network("::/128"),
+    )
+    for raw in candidates:
+        try:
+            address = ipaddress.ip_address(raw)
+        except ValueError as exc:
+            raise SystemDataError(f"{field} is invalid") from exc
+        if any(address in network for network in sensitive):
+            raise SystemDataError(f"{field} targets a blocked network")
 
 
 def _http_url(

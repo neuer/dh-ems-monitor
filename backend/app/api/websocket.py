@@ -12,7 +12,10 @@ from typing import Any
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from fastapi import HTTPException
+
 from app.api.auth import JwtCodec, TokenValidationError
+from app.api.security import validate_access_token
 
 
 LOGGER = logging.getLogger("api.websocket")
@@ -163,11 +166,18 @@ class WebSocketGateway:
                     timeout=self._authentication_timeout,
                 )
                 token = self._authentication_token(auth_message)
-                access = self._token_codec.decode_with_expiry(token)
+                # Issue #35: honor jti/disabled denylist like HTTP Bearer auth.
+                access = await validate_access_token(
+                    codec=self._token_codec,
+                    token=token,
+                    redis=self._redis,
+                    env="dev",
+                )
             except (
                 TimeoutError,
                 TokenValidationError,
                 WebSocketProtocolError,
+                HTTPException,
             ):
                 await self._safe_close(websocket, code=4401)
                 return

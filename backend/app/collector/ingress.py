@@ -420,10 +420,18 @@ class EmsPushIngress:
             forwarded_for=forwarded_for,
         )
         received_at = self._wall_clock()
+        # Kind resolution must not delay ACK: only use a warm cache hit.
+        known: KnownResources | None = None
+        provider = self._known_resources
+        if provider is not None:
+            cached = getattr(provider, "_cached", None)
+            if isinstance(cached, KnownResources):
+                known = cached
         items = _normalize_alarm_push(
             payload,
             expected_version=policy.expected_version,
             now=received_at,
+            known=known,
         )
         queue_items = tuple(
             (
@@ -589,12 +597,11 @@ class EmsPushIngress:
                 1,
                 "receiver unavailable",
             ) from exc
-        # When a live EMS session token exists, push must present it.
-        # Missing header is treated as invalid (issue #12).
+        # When a live EMS session token exists, push must present it (#12).
+        # When no active token (disconnect / restart), skip comparison so EMS
+        # may still push under IP allowlist with its last header (#36).
         if not isinstance(active, str) or not active:
-            if token is None:
-                return
-            raise IngressRejection(2, "token invalid")
+            return
         if token is None or not hmac.compare_digest(active, token):
             raise IngressRejection(2, "token invalid")
 
@@ -828,6 +835,7 @@ def _normalize_alarm_push(
     *,
     expected_version: str,
     now: datetime | None = None,
+    known: KnownResources | None = None,
 ) -> list[dict[str, Any]]:
     if not isinstance(payload, Mapping):
         raise ValueError("invalid EMS alarm push")
@@ -883,6 +891,10 @@ def _normalize_alarm_push(
             allow_unknown=msg_type in {2, 3},
         )
         current = now or datetime.now(UTC)
+        resource_kind = _resolve_resource_kind(
+            resource_id,
+            known=known,
+        )
         normalized_item = {
             **dict(item),
             "guid": guid,
@@ -894,6 +906,7 @@ def _normalize_alarm_push(
             },
             "_raw_payload": dict(item),
             "_ingest_source": "realtime",
+            "_resource_kind": resource_kind,
         }
         normalized_item.pop("resource_ids", None)
         parse_alarm_payload(
@@ -902,6 +915,23 @@ def _normalize_alarm_push(
         )
         normalized.append(normalized_item)
     return normalized
+
+
+def _resolve_resource_kind(
+    resource_id: str,
+    *,
+    known: KnownResources | None = None,
+) -> str:
+    """Map EMS resource_id to point/device/space when topology is known."""
+    if known is None:
+        return "point"
+    if resource_id in known.points:
+        return "point"
+    if resource_id in known.devices:
+        return "device"
+    if resource_id in known.spaces:
+        return "space"
+    return "point"
 
 
 def _resource_id(item: Mapping[str, Any]) -> str:

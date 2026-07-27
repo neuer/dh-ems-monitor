@@ -41,6 +41,8 @@ services:
       MOCK_PUSH_PAGE_DEVICES: ${MOCK_PUSH_PAGE_DEVICES:-50}
       MOCK_PUSH_ALLOWED_HOSTS: ${MOCK_PUSH_ALLOWED_HOSTS:-collector}
       MOCK_PUSH_MAX_PENDING_ALARMS: ${MOCK_PUSH_MAX_PENDING_ALARMS:-10000}
+      # Issue #41: require control token by default on published host port.
+      MOCK_CONTROL_TOKEN: ${MOCK_CONTROL_TOKEN:-dev-mock-control-token}
       MOCK_PORT: 9000
     ports:
       - "${MOCK_EMS_PORT:-29000}:9000"

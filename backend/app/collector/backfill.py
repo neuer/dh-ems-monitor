@@ -1251,6 +1251,9 @@ def _historical_alarms(
         item.pop("resource_ids", None)
         item["_raw_payload"] = dict(raw_alarm)
         item["_ingest_source"] = ingest_source
+        # Historical offline_alarm batches are point-scoped by job design;
+        # keep kind explicit for parse (issue #39).
+        item["_resource_kind"] = item.get("_resource_kind", "point")
         message = parse_alarm_payload(item)
         if (
             message.resource_id not in expected_resources

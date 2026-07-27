@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import Depends, HTTPException, Request, status
 
 from app.api.auth import (
     AuthenticatedPrincipal,
     JwtCodec,
     TokenValidationError,
+    ValidatedAccessToken,
 )
 
 
@@ -15,6 +18,34 @@ def _unauthorized() -> HTTPException:
         detail="authentication required",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+async def validate_access_token(
+    *,
+    codec: JwtCodec,
+    token: str,
+    redis: Any | None,
+    env: str = "dev",
+) -> ValidatedAccessToken:
+    """Decode JWT and enforce jti / disabled denylist (HTTP + WebSocket)."""
+    access = codec.decode_with_expiry(token)
+    if redis is None:
+        return access
+    try:
+        revoked = await redis.get(f"dcm:auth:revoked:{access.jti}")
+        disabled = await redis.get(
+            f"dcm:auth:disabled:{access.principal.username}"
+        )
+    except Exception:
+        if env == "prod":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="authentication service unavailable",
+            ) from None
+        return access
+    if revoked is not None or disabled is not None:
+        raise TokenValidationError("token revoked")
+    return access
 
 
 async def require_authenticated(
@@ -34,36 +65,24 @@ async def require_authenticated(
     codec = getattr(request.app.state, "token_codec", None)
     if not isinstance(codec, JwtCodec):
         raise _unauthorized()
+    settings = getattr(request.app.state, "settings", None)
+    env = getattr(settings, "env", "dev") if settings is not None else "dev"
+    redis = getattr(request.app.state, "redis", None)
     try:
-        access = codec.decode_with_expiry(token)
+        access = await validate_access_token(
+            codec=codec,
+            token=token,
+            redis=redis,
+            env=env,
+        )
     except TokenValidationError:
         raise _unauthorized() from None
+    except HTTPException:
+        raise
 
-    # jti denylist (logout / forced revoke) — issue #14
-    redis = getattr(request.app.state, "redis", None)
-    principal = access.principal
-    if redis is not None:
-        try:
-            revoked = await redis.get(f"dcm:auth:revoked:{access.jti}")
-            disabled = await redis.get(
-                f"dcm:auth:disabled:{principal.username}"
-            )
-        except Exception:
-            settings = getattr(request.app.state, "settings", None)
-            # Prod fail-closed when the denylist backend is unreachable.
-            if settings is not None and settings.env == "prod":
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="authentication service unavailable",
-                ) from None
-            revoked = None
-            disabled = None
-        if revoked is not None or disabled is not None:
-            raise _unauthorized()
-
-    request.state.principal = principal
+    request.state.principal = access.principal
     request.state.access_token = access
-    return principal
+    return access.principal
 
 
 async def require_admin(

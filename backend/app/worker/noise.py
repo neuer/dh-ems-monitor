@@ -216,6 +216,8 @@ class DatabaseNoiseReducer:
                   ON a.resource_kind = 'point'
                  AND p.resource_id = a.resource_id
                 WHERE a.occurred
+                  AND NOT a.recovered
+                  AND NOT a.manual_closed
                   AND NOT a.silenced
                   AND NOT a.masked
                   AND a.dedup_parent_guid IS NULL

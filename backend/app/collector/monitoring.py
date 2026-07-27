@@ -48,7 +48,7 @@ class DatabaseMonitoringRepository:
                     """
                     SELECT guid, resource_id, event_time
                     FROM alarms
-                    WHERE resource_kind = 'point'
+                    WHERE resource_kind IN ('point', 'device', 'space')
                       AND occurred
                       AND NOT recovered
                       AND NOT manual_closed

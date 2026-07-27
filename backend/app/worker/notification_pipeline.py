@@ -452,6 +452,24 @@ class DatabaseNotificationPipeline:
         opened_channel: str | None = None
         recovered_channel: str | None = None
         async with self._database.session() as session:
+            # Reclaim stale sending claims (crash between claim and terminal).
+            await session.execute(
+                text(
+                    """
+                    UPDATE notifications
+                    SET status = 'retrying',
+                        next_attempt_at = :now,
+                        detail = 'sending_reclaimed',
+                        updated_at = :now
+                    WHERE status = 'sending'
+                      AND updated_at < :stale_before
+                    """
+                ),
+                {
+                    "now": now,
+                    "stale_before": now - timedelta(minutes=5),
+                },
+            )
             await session.execute(
                 text(
                     """
@@ -595,32 +613,56 @@ class DatabaseNotificationPipeline:
                 )
                 await session.commit()
                 return True
-            try:
-                send_result = await adapter.send(
-                    kind,
-                    [receiver],
-                    body,
-                )
-            except NotificationInputError:
+            # Issue #38: claim as sending and commit before external I/O so a
+            # crash after provider accept cannot re-deliver the same intent.
+            completed_attempt = attempt + 1
+            await session.execute(
+                text(
+                    """
+                    UPDATE notifications
+                    SET status = 'sending',
+                        attempt = :attempt,
+                        detail = 'sending',
+                        updated_at = :now
+                    WHERE id = :notification_id
+                      AND status IN ('pending', 'retrying')
+                    """
+                ),
+                {
+                    "notification_id": notification_id,
+                    "attempt": completed_attempt,
+                    "now": now,
+                },
+            )
+            await session.commit()
+
+        try:
+            send_result = await adapter.send(
+                kind,
+                [receiver],
+                body,
+            )
+        except NotificationInputError:
+            async with self._database.session() as session:
                 await _terminal_invalid_notification(
                     session,
                     notification_id=notification_id,
                     now=now,
                 )
                 await session.commit()
-                return True
-            except Exception:
-                send_result = SendResult(
-                    ok=False,
-                    detail="adapter_unavailable",
-                    cost_ms=0,
-                )
-            safe_result = _safe_send_result(send_result)
-            completed_attempt = attempt + 1
-            previous_failures = _optional_nonnegative_integer(
-                row.get("consecutive_failures"),
-                "channel consecutive_failures",
+            return True
+        except Exception:
+            send_result = SendResult(
+                ok=False,
+                detail="adapter_unavailable",
+                cost_ms=0,
             )
+        safe_result = _safe_send_result(send_result)
+        previous_failures = _optional_nonnegative_integer(
+            row.get("consecutive_failures"),
+            "channel consecutive_failures",
+        )
+        async with self._database.session() as session:
             if safe_result.ok:
                 await session.execute(
                     text(
@@ -635,6 +677,7 @@ class DatabaseNotificationPipeline:
                             cost_ms = :cost_ms,
                             updated_at = :sent_at
                         WHERE id = :notification_id
+                          AND status = 'sending'
                         """
                     ),
                     {
@@ -681,6 +724,7 @@ class DatabaseNotificationPipeline:
                             cost_ms = :cost_ms,
                             updated_at = :now
                         WHERE id = :notification_id
+                          AND status = 'sending'
                         """
                     ),
                     {

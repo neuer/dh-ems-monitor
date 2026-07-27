@@ -290,7 +290,7 @@ CREATE TABLE notifications (
   channel    text NOT NULL,                      -- voice|sms|wecom|email
   receiver   text NOT NULL,
   text       text NOT NULL,                      -- 纯文本发送快照，供重试；不经 API 回显
-  status     text NOT NULL DEFAULT 'pending',    -- pending|retrying|sent|failed|cancelled
+  status     text NOT NULL DEFAULT 'pending',    -- pending|retrying|sending|sent|failed|cancelled
   attempt    smallint NOT NULL DEFAULT 0,        -- 已执行次数：初次 + 1/5/15min 三次重试
   next_attempt_at timestamptz DEFAULT now(),
   sent_at    timestamptz,
@@ -304,7 +304,7 @@ CREATE TABLE notifications (
   CONSTRAINT ck_notifications_channel
     CHECK (channel IN ('voice', 'sms', 'wecom', 'email')),
   CONSTRAINT ck_notifications_status
-    CHECK (status IN ('pending', 'retrying', 'sent', 'failed', 'cancelled')),
+    CHECK (status IN ('pending', 'retrying', 'sending', 'sent', 'failed', 'cancelled')),
   CONSTRAINT ck_notifications_attempt CHECK (attempt >= 0),
   CONSTRAINT ck_notifications_text CHECK (char_length(text) <= 4096)
 );

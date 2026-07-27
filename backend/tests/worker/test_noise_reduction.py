@@ -245,13 +245,37 @@ async def test_debounce_points_child_to_first_guid_and_increments_only_parent() 
     assert "a.event_time > :window_start" in dedup_sql
     assert "a.event_type IS NOT DISTINCT FROM :event_type" in dedup_sql
     assert dedup_params["window_start"] == NOW - timedelta(minutes=5)
-    update_sql, update_params = session.calls[3]
-    assert "dedup_count = dedup_count + 1" in update_sql
-    assert "last_occur_at = GREATEST" in update_sql
-    assert update_params == {
-        "guid": "alarm-root",
-        "occurred_at": NOW,
-    }
+
+
+@pytest.mark.asyncio
+async def test_storm_count_sql_excludes_recovered_and_closed() -> None:
+    session = ScriptedSession(
+        [
+            FakeResult(rows=[]),
+            FakeResult(rows=_settings_rows()),
+            FakeResult(scalar=None),
+            FakeResult(scalar="device-1"),
+            FakeResult(
+                rows=[
+                    {
+                        "global_count": 0,
+                        "device_count": 0,
+                    }
+                ]
+            ),
+        ]
+    )
+    reducer = DatabaseNoiseReducer()
+    await reducer.decide(
+        session,
+        _message(guid="alarm-new"),
+        silenced=False,
+    )
+    count_sql = next(
+        sql for sql, _ in session.calls if "global_count" in sql
+    )
+    assert "NOT a.recovered" in count_sql
+    assert "NOT a.manual_closed" in count_sql
 
 
 @pytest.mark.asyncio

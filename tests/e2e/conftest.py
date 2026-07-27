@@ -104,10 +104,17 @@ def api() -> httpx.Client:
 
 @pytest.fixture(scope="session")
 def mock() -> httpx.Client:
+    import os
+
+    control_token = os.environ.get(
+        "MOCK_CONTROL_TOKEN",
+        "dev-mock-control-token",
+    )
     with httpx.Client(
         base_url=MOCK_URL,
         timeout=10,
         trust_env=False,
+        headers={"X-Mock-Token": control_token},
     ) as client:
         yield client
 

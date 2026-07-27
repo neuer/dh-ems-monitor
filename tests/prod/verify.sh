@@ -180,6 +180,14 @@ if [ "$runtime_acl" != "t" ]; then
   exit 1
 fi
 
+# Issue #25: collector/worker are single-instance contracts.
+collector_count=$(compose ps -q collector | wc -l | tr -d ' ')
+worker_count=$(compose ps -q worker | wc -l | tr -d ' ')
+if [ "$collector_count" != "1" ] || [ "$worker_count" != "1" ]; then
+  echo "collector/worker must run as exactly one replica each" >&2
+  exit 1
+fi
+
 PLAYWRIGHT_BROWSERS_PATH="$ROOT_DIR/tmp/playwright" \
 PROD_VERIFY_URL="https://localhost:$HTTPS_PORT/" \
   node "$ROOT_DIR/tests/prod/font-check.mjs"

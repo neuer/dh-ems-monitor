@@ -268,6 +268,8 @@ class SmtpConfig:
             raise AdapterConfigError("smtp password is invalid")
         if not _is_email(self.from_address):
             raise AdapterConfigError("smtp from address is invalid")
+        # Issue #13: block metadata / loopback SMTP targets.
+        _reject_sensitive_hostname(self.host, name="smtp host")
 
 
 @dataclass(frozen=True, slots=True)
@@ -804,6 +806,40 @@ def _validate_base_url(value: str, *, name: str) -> None:
         and not 1 <= port <= 65535
     ):
         raise AdapterConfigError(f"{name} is invalid")
+    # Issue #13: reject metadata / loopback / link-local SMS targets.
+    _reject_sensitive_hostname(parsed.hostname, name=name)
+
+
+def _reject_sensitive_hostname(hostname: str, *, name: str) -> None:
+    import ipaddress
+    import socket
+
+    try:
+        ipaddress.ip_address(hostname)
+        candidates = [hostname]
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(hostname, None)
+        except OSError as exc:
+            raise AdapterConfigError(f"{name} is invalid") from exc
+        candidates = [item[4][0] for item in infos]
+    sensitive = (
+        ipaddress.ip_network("169.254.169.254/32"),
+        ipaddress.ip_network("100.100.100.200/32"),
+        ipaddress.ip_network("127.0.0.0/8"),
+        ipaddress.ip_network("::1/128"),
+        ipaddress.ip_network("169.254.0.0/16"),
+        ipaddress.ip_network("fe80::/10"),
+        ipaddress.ip_network("0.0.0.0/32"),
+        ipaddress.ip_network("::/128"),
+    )
+    for raw in candidates:
+        try:
+            address = ipaddress.ip_address(raw)
+        except ValueError as exc:
+            raise AdapterConfigError(f"{name} is invalid") from exc
+        if any(address in network for network in sensitive):
+            raise AdapterConfigError(f"{name} targets a blocked network")
 
 
 def _strict_json_loads(value: bytes) -> Any:

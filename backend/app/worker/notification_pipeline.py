@@ -96,6 +96,12 @@ class DatabaseNotificationPipeline:
         self._adapters = dict(adapters)
         self._reporter = reporter
 
+    def replace_adapters(
+        self,
+        adapters: Mapping[str, NotificationAdapter],
+    ) -> None:
+        self._adapters = dict(adapters)
+
     async def route_lifecycle(
         self,
         session: Any,
@@ -466,7 +472,9 @@ class DatabaseNotificationPipeline:
                           AND NOT alarm.acked
                           AND NOT alarm.manual_closed
                           AND NOT alarm.silenced
+                          AND NOT alarm.masked
                           AND NOT alarm.storm_merged
+                          AND alarm.dedup_parent_guid IS NULL
                       )
                     """
                 ),
@@ -644,7 +652,10 @@ class DatabaseNotificationPipeline:
                     circuit_open_until=None,
                     now=now,
                 )
-                if circuit_until is not None or previous_failures >= 10:
+                if (
+                    circuit_until is not None
+                    or previous_failures >= _CIRCUIT_THRESHOLD
+                ):
                     recovered_channel = channel
             else:
                 transition = failure_transition(
@@ -746,6 +757,8 @@ class NotificationPipelineScheduler:
         wall_clock: Callable[[], datetime] = (
             lambda: datetime.now(UTC)
         ),
+        adapter_reloader: Callable[[], Awaitable[None]] | None = None,
+        adapter_reload_interval_s: float = 30.0,
     ) -> None:
         if (
             isinstance(poll_interval_s, bool)
@@ -761,6 +774,11 @@ class NotificationPipelineScheduler:
         )
         self._sleep = sleep
         self._wall_clock = wall_clock
+        self._adapter_reloader = adapter_reloader
+        self._adapter_reload_interval_s = float(
+            adapter_reload_interval_s
+        )
+        self._next_adapter_reload_at = 0.0
         self._task: asyncio.Task[None] | None = None
 
     @property
@@ -800,6 +818,21 @@ class NotificationPipelineScheduler:
             self._wall_clock(),
             "notification scheduler clock",
         )
+        # Issue #16: periodically reload channel adapters so settings
+        # updates (wecom/sms/smtp secrets) take effect without restart.
+        if self._adapter_reloader is not None:
+            monotonic_now = asyncio.get_running_loop().time()
+            if monotonic_now >= self._next_adapter_reload_at:
+                try:
+                    await self._adapter_reloader()
+                except Exception:
+                    LOGGER.warning(
+                        "notification adapter reload failed",
+                        exc_info=False,
+                    )
+                self._next_adapter_reload_at = (
+                    monotonic_now + self._adapter_reload_interval_s
+                )
         storms = await self._run_stage(
             "storm",
             self._pipeline.route_due_storm_summaries(now),
@@ -905,10 +938,11 @@ def _member_intents(
     }
     intents: list[NotificationIntent] = []
     for channel in _CHANNELS:
-        if selected is None:
-            if enabled[channel] is not True:
-                continue
-        elif channel not in selected:
+        # Matrix channel switches always apply; recover_notice.channels is
+        # an additional allow-list, not a bypass (issue #19).
+        if enabled[channel] is not True:
+            continue
+        if selected is not None and channel not in selected:
             continue
         contact = contacts[channel]
         if contact is None:

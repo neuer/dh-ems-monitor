@@ -77,7 +77,12 @@ class FakeLimiter:
     pending: set[str] = field(default_factory=set)
     next_reservation: int = 0
 
-    async def reserve_attempt(self, username: str) -> str | None:
+    async def reserve_attempt(
+        self,
+        username: str,
+        *,
+        client_ip: str = "",
+    ) -> str | None:
         if self.failures + len(self.pending) >= 5:
             return None
         self.next_reservation += 1
@@ -89,6 +94,8 @@ class FakeLimiter:
         self,
         username: str,
         reservation: str,
+        *,
+        client_ip: str = "",
     ) -> int:
         if reservation in self.pending:
             self.pending.remove(reservation)
@@ -99,6 +106,8 @@ class FakeLimiter:
         self,
         username: str,
         reservation: str,
+        *,
+        client_ip: str = "",
     ) -> None:
         self.pending.discard(reservation)
         self.failures = 0
@@ -108,6 +117,8 @@ class FakeLimiter:
         self,
         username: str,
         reservation: str,
+        *,
+        client_ip: str = "",
     ) -> None:
         self.pending.discard(reservation)
 
@@ -305,6 +316,9 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
 
     strong_secret = "Prod-JWT_2026!aB7#kL9$mN2%qR4&sT6"
     strong_fernet = Fernet.generate_key().decode("ascii")
+    prod_dsn = (
+        "postgresql+asyncpg://dcm_app:testpass@database:5432/testdb"
+    )
 
     with pytest.raises(ValueError):
         settings(
@@ -313,6 +327,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             notify_mode="fake",
             jwt_secret=strong_secret,
             secret_key=strong_fernet,
+            database_url=prod_dsn,
         )
     with pytest.raises(ValueError):
         settings(
@@ -321,6 +336,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             notify_mode="real",
             jwt_secret=strong_secret,
             secret_key=strong_fernet,
+            database_url=prod_dsn,
         )
     with pytest.raises(ValueError):
         settings(
@@ -329,6 +345,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             notify_mode="real",
             jwt_secret="weak",
             secret_key=strong_fernet,
+            database_url=prod_dsn,
         )
     with pytest.raises(ValueError):
         settings(
@@ -338,6 +355,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             jwt_secret=strong_secret,
             jwt_expire_hours=24,
             secret_key=strong_fernet,
+            database_url=prod_dsn,
         )
     with pytest.raises(ValueError):
         settings(
@@ -346,6 +364,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             notify_mode="real",
             jwt_secret="dev-jwt-secret-change-me-0123456789",
             secret_key=strong_fernet,
+            database_url=prod_dsn,
         )
     with pytest.raises(ValueError):
         settings(
@@ -354,6 +373,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             notify_mode="real",
             jwt_secret="please-change-this-JWT-secret-2026!AB",
             secret_key=strong_fernet,
+            database_url=prod_dsn,
         )
     # Example / low-entropy SECRET_KEY must fail closed (issue #9).
     with pytest.raises(ValueError, match="SECRET_KEY"):
@@ -363,6 +383,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             notify_mode="real",
             jwt_secret=strong_secret,
             secret_key="ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQ=",
+            database_url=prod_dsn,
         )
     with pytest.raises(ValueError, match="SECRET_KEY"):
         settings(
@@ -371,6 +392,18 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             notify_mode="real",
             jwt_secret=strong_secret,
             secret_key="not-a-fernet-key",
+            database_url=prod_dsn,
+        )
+    with pytest.raises(ValueError, match="dcm_app"):
+        settings(
+            env="prod",
+            mock_ad=False,
+            notify_mode="real",
+            jwt_secret=strong_secret,
+            secret_key=strong_fernet,
+            database_url=(
+                "postgresql+asyncpg://dcm:testpass@database:5432/testdb"
+            ),
         )
 
     production = settings(
@@ -380,6 +413,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
         jwt_secret=strong_secret,
         jwt_expire_hours=8,
         secret_key=strong_fernet,
+        database_url=prod_dsn,
     )
     assert not production.mock_ad
     assert production.notify_mode == "real"
@@ -391,20 +425,41 @@ async def test_redis_limiter_locks_fifth_failure_for_15_minutes() -> None:
     limiter = RedisLoginAttemptLimiter(redis)
 
     for expected in range(1, 6):
-        reservation = await limiter.reserve_attempt("Tong")
+        reservation = await limiter.reserve_attempt(
+            "Tong",
+            client_ip="203.0.113.9",
+        )
         assert reservation is not None
         assert (
-            await limiter.record_failure("Tong", reservation)
+            await limiter.record_failure(
+                "Tong",
+                reservation,
+                client_ip="203.0.113.9",
+            )
             == expected
         )
 
-    assert await limiter.is_locked("tong")
-    assert await limiter.reserve_attempt("tong") is None
-    assert redis.ttls["dcm:auth:failures:tong"] == 900
+    assert await limiter.is_locked("tong", client_ip="203.0.113.9")
+    assert (
+        await limiter.reserve_attempt(
+            "tong",
+            client_ip="203.0.113.9",
+        )
+        is None
+    )
+    # Different source IP must not inherit the lock (issue #15).
+    assert (
+        await limiter.reserve_attempt(
+            "tong",
+            client_ip="198.51.100.10",
+        )
+        is not None
+    )
+    assert redis.ttls["dcm:auth:failures:tong|203.0.113.9"] == 900
 
-    await limiter.clear("TONG")
+    await limiter.clear("TONG", client_ip="203.0.113.9")
 
-    assert not await limiter.is_locked("tong")
+    assert not await limiter.is_locked("tong", client_ip="203.0.113.9")
 
 
 @pytest.mark.asyncio

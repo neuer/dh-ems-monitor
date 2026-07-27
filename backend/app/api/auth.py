@@ -65,24 +65,35 @@ class CredentialVerifier(Protocol):
 
 
 class LoginAttemptLimiter(Protocol):
-    async def reserve_attempt(self, username: str) -> str | None: ...
+    async def reserve_attempt(
+        self,
+        username: str,
+        *,
+        client_ip: str = "",
+    ) -> str | None: ...
 
     async def record_failure(
         self,
         username: str,
         reservation: str,
+        *,
+        client_ip: str = "",
     ) -> int: ...
 
     async def record_success(
         self,
         username: str,
         reservation: str,
+        *,
+        client_ip: str = "",
     ) -> None: ...
 
     async def release_reservation(
         self,
         username: str,
         reservation: str,
+        *,
+        client_ip: str = "",
     ) -> None: ...
 
 
@@ -104,6 +115,7 @@ class ValidatedAccessToken:
     principal: AuthenticatedPrincipal
     expires_at: datetime
     expires_in_s: float
+    jti: str
 
 
 class JwtCodec:
@@ -239,6 +251,7 @@ class JwtCodec:
             principal=principal,
             expires_at=expiry,
             expires_in_s=(expiry - now_value).total_seconds(),
+            jti=token_id,
         )
 
 
@@ -298,13 +311,19 @@ return 1
         self._key_prefix = key_prefix
         self._pending_prefix = pending_prefix
 
-    async def reserve_attempt(self, username: str) -> str | None:
+    async def reserve_attempt(
+        self,
+        username: str,
+        *,
+        client_ip: str = "",
+    ) -> str | None:
         reservation = str(uuid.uuid4())
+        identity = self._identity(username, client_ip)
         raw = await self._redis.eval(
             self._RESERVE_SCRIPT,
             2,
-            self._key(username),
-            self._pending_key(username),
+            self._key(identity),
+            self._pending_key(identity),
             self._max_failures,
             reservation,
             self._reservation_ttl_s,
@@ -317,8 +336,15 @@ return 1
             )
         return reservation
 
-    async def is_locked(self, username: str) -> bool:
-        raw = await self._redis.get(self._key(username))
+    async def is_locked(
+        self,
+        username: str,
+        *,
+        client_ip: str = "",
+    ) -> bool:
+        raw = await self._redis.get(
+            self._key(self._identity(username, client_ip))
+        )
         if raw is None:
             return False
         try:
@@ -333,12 +359,15 @@ return 1
         self,
         username: str,
         reservation: str,
+        *,
+        client_ip: str = "",
     ) -> int:
+        identity = self._identity(username, client_ip)
         raw = await self._redis.eval(
             self._FAILURE_SCRIPT,
             2,
-            self._key(username),
-            self._pending_key(username),
+            self._key(identity),
+            self._pending_key(identity),
             reservation,
             self._window_s,
         )
@@ -357,12 +386,15 @@ return 1
         self,
         username: str,
         reservation: str,
+        *,
+        client_ip: str = "",
     ) -> None:
+        identity = self._identity(username, client_ip)
         raw = await self._redis.eval(
             self._SUCCESS_SCRIPT,
             2,
-            self._key(username),
-            self._pending_key(username),
+            self._key(identity),
+            self._pending_key(identity),
             reservation,
         )
         if raw != 1:
@@ -374,11 +406,14 @@ return 1
         self,
         username: str,
         reservation: str,
+        *,
+        client_ip: str = "",
     ) -> None:
+        identity = self._identity(username, client_ip)
         raw = await self._redis.eval(
             self._RELEASE_SCRIPT,
             1,
-            self._pending_key(username),
+            self._pending_key(identity),
             reservation,
         )
         if raw != 1:
@@ -386,17 +421,31 @@ return 1
                 "authentication state is invalid"
             )
 
-    async def clear(self, username: str) -> None:
+    async def clear(
+        self,
+        username: str,
+        *,
+        client_ip: str = "",
+    ) -> None:
+        identity = self._identity(username, client_ip)
         await self._redis.delete(
-            self._key(username),
-            self._pending_key(username),
+            self._key(identity),
+            self._pending_key(identity),
         )
 
-    def _key(self, username: str) -> str:
-        return f"{self._key_prefix}{_normalize_username(username)}"
+    def _identity(self, username: str, client_ip: str) -> str:
+        # Scope lockouts to username+source IP so one client cannot lock
+        # an account for the whole network (issue #15).
+        ip = (client_ip or "unknown").strip() or "unknown"
+        if len(ip) > 64 or any(ch in ip for ch in ("\n", "\r", "\0")):
+            ip = "unknown"
+        return f"{_normalize_username(username)}|{ip}"
 
-    def _pending_key(self, username: str) -> str:
-        return f"{self._pending_prefix}{_normalize_username(username)}"
+    def _key(self, identity: str) -> str:
+        return f"{self._key_prefix}{identity}"
+
+    def _pending_key(self, identity: str) -> str:
+        return f"{self._pending_prefix}{identity}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -728,6 +777,29 @@ class DatabaseUserRepository:
         )
 
 
+async def mark_user_disabled_in_cache(
+    redis: Any,
+    username: str,
+    *,
+    ttl_s: int = 8 * 3600,
+) -> None:
+    """Block already-issued JWTs for a disabled user until expiry window."""
+    await redis.set(
+        f"dcm:auth:disabled:{_normalize_username(username)}",
+        "1",
+        ex=max(1, ttl_s),
+    )
+
+
+async def clear_user_disabled_in_cache(
+    redis: Any,
+    username: str,
+) -> None:
+    await redis.delete(
+        f"dcm:auth:disabled:{_normalize_username(username)}"
+    )
+
+
 class AuthenticationService:
     def __init__(
         self,
@@ -753,7 +825,8 @@ class AuthenticationService:
         try:
             normalized = _normalize_username(username)
             reservation = await self._limiter.reserve_attempt(
-                normalized
+                normalized,
+                client_ip=client_ip,
             )
             if reservation is None:
                 raise InvalidCredentialsError
@@ -768,6 +841,7 @@ class AuthenticationService:
                 await self._limiter.record_failure(
                     normalized,
                     reservation,
+                    client_ip=client_ip,
                 )
                 reservation = None
                 raise InvalidCredentialsError
@@ -780,12 +854,14 @@ class AuthenticationService:
                 await self._limiter.record_failure(
                     normalized,
                     reservation,
+                    client_ip=client_ip,
                 )
                 reservation = None
                 raise InvalidCredentialsError from None
             await self._limiter.record_success(
                 normalized,
                 reservation,
+                client_ip=client_ip,
             )
             reservation = None
         except ValueError:
@@ -793,6 +869,7 @@ class AuthenticationService:
                 await self._release_reservation(
                     normalized,
                     reservation,
+                    client_ip=client_ip,
                 )
             raise InvalidCredentialsError from None
         except (InvalidCredentialsError, AuthenticationUnavailableError):
@@ -800,6 +877,7 @@ class AuthenticationService:
                 await self._release_reservation(
                     normalized,
                     reservation,
+                    client_ip=client_ip,
                 )
             raise
         except Exception as exc:
@@ -807,6 +885,7 @@ class AuthenticationService:
                 await self._release_reservation(
                     normalized,
                     reservation,
+                    client_ip=client_ip,
                 )
             raise AuthenticationUnavailableError(
                 "authentication dependency failed"
@@ -816,15 +895,36 @@ class AuthenticationService:
             user=persisted,
         )
 
+    async def revoke_token(
+        self,
+        *,
+        jti: str,
+        expires_at: datetime,
+        redis: Any,
+    ) -> None:
+        """Put jti on a denylist until natural JWT expiry (issue #14)."""
+        if not jti or not isinstance(jti, str) or len(jti) > 128:
+            raise TokenValidationError("invalid bearer token")
+        now = datetime.now(UTC)
+        ttl = max(1, int((expires_at - now).total_seconds()))
+        await redis.set(
+            f"dcm:auth:revoked:{jti}",
+            "1",
+            ex=ttl,
+        )
+
     async def _release_reservation(
         self,
         username: str,
         reservation: str,
+        *,
+        client_ip: str = "",
     ) -> None:
         try:
             await self._limiter.release_reservation(
                 username,
                 reservation,
+                client_ip=client_ip,
             )
         except Exception:
             # The short reservation TTL is the fail-safe when Redis is down.

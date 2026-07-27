@@ -1132,10 +1132,19 @@ def create_app(
                         finally:
                             await resolved_database.dispose()
 
+    docs_kwargs: dict[str, Any] = {}
+    if resolved_settings.env == "prod":
+        # Issue #29: do not expose interactive OpenAPI in production.
+        docs_kwargs = {
+            "docs_url": None,
+            "redoc_url": None,
+            "openapi_url": None,
+        }
     app = FastAPI(
         title="动环监控平台",
         version="0.1.0",
         lifespan=lifespan,
+        **docs_kwargs,
     )
     app.state.settings = resolved_settings
     app.state.api_trusted_proxy_networks = _proxy_networks(
@@ -1213,6 +1222,29 @@ def create_app(
             "token": result.token,
             "user": _user_payload(result.user),
         }
+
+    @app.post("/api/v1/auth/logout")
+    async def logout(
+        request: Request,
+        principal: AuthenticatedPrincipal = Depends(
+            require_authenticated
+        ),
+    ) -> dict[str, bool]:
+        access = getattr(request.state, "access_token", None)
+        redis = app.state.redis
+        if access is not None and redis is not None:
+            try:
+                await app.state.auth_service.revoke_token(
+                    jti=access.jti,
+                    expires_at=access.expires_at,
+                    redis=redis,
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="authentication service unavailable",
+                ) from exc
+        return {"ok": True}
 
     @app.get("/api/v1/auth/me")
     async def current_user(

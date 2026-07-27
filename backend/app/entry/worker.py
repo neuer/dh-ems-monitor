@@ -213,6 +213,25 @@ async def run_worker(
                     platform_alarm_publisher
                 ),
             )
+            adapter_factory = NotificationAdapterFactory(
+                mode=resolved_settings.notify_mode,
+                redis=redis,
+                database=active_database,
+                cipher=(
+                    CredentialCipher(resolved_settings.secret_key)
+                    if resolved_settings.notify_mode == "real"
+                    else None
+                ),
+            )
+
+            async def _reload_notification_adapters() -> None:
+                nonlocal notification_adapters
+                reloaded = await adapter_factory.load()
+                previous = notification_adapters
+                notification_adapters = reloaded
+                notification_pipeline.replace_adapters(reloaded)
+                if previous is not None and previous is not reloaded:
+                    await previous.aclose()
             webhook_router = DatabaseWebhookRouter()
             webhook_sender = WebhookHttpSender(
                 validator=WebhookTargetValidator()
@@ -257,6 +276,7 @@ async def run_worker(
                     ),
                     NotificationPipelineScheduler(
                         pipeline=notification_pipeline,
+                        adapter_reloader=_reload_notification_adapters,
                     ),
                     WebhookDeliveryScheduler(
                         pipeline=webhook_pipeline,

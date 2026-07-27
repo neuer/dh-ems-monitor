@@ -576,8 +576,6 @@ class EmsPushIngress:
         return added
 
     async def _require_token(self, token: str | None) -> None:
-        if token is None:
-            return
         try:
             active = await self._redis.get("dcm:ems:active_token")
             if isinstance(active, bytes):
@@ -591,7 +589,13 @@ class EmsPushIngress:
                 1,
                 "receiver unavailable",
             ) from exc
-        if not isinstance(active, str) or not hmac.compare_digest(active, token):
+        # When a live EMS session token exists, push must present it.
+        # Missing header is treated as invalid (issue #12).
+        if not isinstance(active, str) or not active:
+            if token is None:
+                return
+            raise IngressRejection(2, "token invalid")
+        if token is None or not hmac.compare_digest(active, token):
             raise IngressRejection(2, "token invalid")
 
     async def _observe_data_resources(

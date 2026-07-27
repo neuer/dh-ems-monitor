@@ -746,10 +746,12 @@ def _validated_settings(
             "allowed_sources": _networks(
                 ems_raw.get("allowed_sources"),
                 "ems.allowed_sources",
+                min_prefixlen=9,
             ),
             "trusted_proxies": _networks(
                 ems_raw.get("trusted_proxies"),
                 "ems.trusted_proxies",
+                min_prefixlen=9,
             ),
         }
         _exact_keys(
@@ -1720,7 +1722,12 @@ def _host(raw: Any, field: str) -> str:
     return value
 
 
-def _networks(raw: Any, field: str) -> list[str]:
+def _networks(
+    raw: Any,
+    field: str,
+    *,
+    min_prefixlen: int | None = None,
+) -> list[str]:
     if not isinstance(raw, list) or len(raw) > 64:
         raise SystemDataError(f"{field} is invalid")
     result: list[str] = []
@@ -1728,9 +1735,16 @@ def _networks(raw: Any, field: str) -> list[str]:
         value = _plain_text(item, field, maximum=64)
         try:
             if "/" in value:
-                normalized = str(
-                    ipaddress.ip_network(value, strict=False)
-                )
+                network = ipaddress.ip_network(value, strict=False)
+                # Reject internet-wide prefixes for EMS push trust (#12).
+                if (
+                    min_prefixlen is not None
+                    and network.prefixlen < min_prefixlen
+                ):
+                    raise SystemDataError(
+                        f"{field} network is too broad"
+                    )
+                normalized = str(network)
             else:
                 normalized = str(ipaddress.ip_address(value))
         except ValueError as exc:

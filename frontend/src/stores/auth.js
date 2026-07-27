@@ -1,6 +1,10 @@
 import { defineStore } from "pinia";
 
-import { authenticate, fetchCurrentUser } from "../api/auth.js";
+import {
+  authenticate,
+  fetchCurrentUser,
+  revokeSession,
+} from "../api/auth.js";
 import {
   clearSessionToken,
   getSessionToken,
@@ -45,7 +49,8 @@ export const useAuthStore = defineStore("auth", {
         this.initialized = true;
       }
     },
-    logout() {
+    async logout() {
+      await revokeSession();
       clearSessionToken();
       this.user = null;
       this.error = "";

@@ -279,18 +279,16 @@ def create_collector_app(
     async def healthz() -> dict[str, str] | JSONResponse:
         active_manager = app.state.session_manager
         sync_runtime = app.state.config_sync_runtime
-        state = active_manager.state
-        state_value = getattr(state, "value", str(state))
         if not active_manager.is_running or (
             sync_runtime is not None
             and not sync_runtime.is_running
         ):
+            # Issue #28: omit session detail on the public push port.
             return JSONResponse(
                 status_code=503,
                 content={
                     "status": "error",
                     "service": "collector",
-                    "session": state_value,
                 },
             )
         return {"status": "ok", "service": "collector"}

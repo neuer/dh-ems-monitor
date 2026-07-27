@@ -716,6 +716,12 @@ class AlarmStreamConsumer:
                 type(exc).__name__,
                 self._lease_token,
             )
+            # Issue #34: collector wait can observe quarantine vs success.
+            await self._redis.set(
+                f"dcm:worker:alarm-dead:{message_id}",
+                "1",
+                ex=86_400,
+            )
             return False
 
         result = await self._repository.apply(message_id, message)
@@ -742,6 +748,11 @@ class AlarmStreamConsumer:
             *event_arguments,
         )
         await self._repository.acknowledge(message_id)
+        await self._redis.set(
+            f"dcm:worker:alarm-applied:{message_id}",
+            "1",
+            ex=86_400,
+        )
         return True
 
 

@@ -1,5 +1,7 @@
 import { createRouter, createWebHistory } from "vue-router";
 
+import { useAuthStore } from "../stores/auth.js";
+
 const FoundationView = () => import("../views/FoundationView.vue");
 const BigscreenView = () => import("../views/BigscreenView.vue");
 const OverviewView = () => import("../views/OverviewView.vue");
@@ -161,6 +163,23 @@ const router = createRouter({
   history: createWebHistory(),
   routes,
   scrollBehavior: () => ({ top: 0 }),
+});
+
+router.beforeEach(async (to) => {
+  // Keep this guard resilient: unit tests may mount shells without full app setup.
+  try {
+    const auth = useAuthStore();
+    if (!auth.initialized) {
+      await auth.bootstrap();
+    }
+    // Issue #26: admin-only routes need a client-side guard in addition to API 403.
+    if (to.meta?.adminOnly && auth.user?.role !== "admin") {
+      return { name: "overview" };
+    }
+  } catch {
+    return true;
+  }
+  return true;
 });
 
 export default router;

@@ -959,7 +959,6 @@ async def test_collector_health_fails_when_session_task_is_not_running() -> None
     assert response.json() == {
         "status": "error",
         "service": "collector",
-        "session": "disconnected",
     }
 
 

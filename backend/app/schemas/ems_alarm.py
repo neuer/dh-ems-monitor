@@ -47,14 +47,16 @@ def parse_alarm_payload(
         "platform",
     }:
         raise ValueError("invalid alarm ingest source")
-    resource_kind = (
-        "platform" if ingest_source == "platform" else "point"
-    )
-    if (
-        ingest_source == "platform"
-        and payload.get("_resource_kind") != "platform"
-    ):
-        raise ValueError("invalid platform alarm resource kind")
+    if ingest_source == "platform":
+        if payload.get("_resource_kind") != "platform":
+            raise ValueError("invalid platform alarm resource kind")
+        resource_kind = "platform"
+    else:
+        # Allow ingress/worker to resolve device/space vs point (issue #17).
+        declared = payload.get("_resource_kind", "point")
+        if declared not in {"point", "device", "space"}:
+            raise ValueError("invalid alarm resource kind")
+        resource_kind = declared
 
     guid = _nonempty_string(payload.get("guid"), "guid")
     resource_id = _nonempty_string(

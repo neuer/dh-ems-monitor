@@ -683,7 +683,7 @@ paths:
   /api/v1/webhooks/{id}/test:
     post:
       tags: [webhooks]
-      summary: 发送测试事件并回显响应（FR-1005）
+      summary: 发送测试事件并回显响应（FR-1005，仅管理员）
       parameters: [{ $ref: '#/components/parameters/NumId' }]
       responses:
         '200':
@@ -699,7 +699,7 @@ paths:
   /api/v1/webhooks/{id}/deliveries:
     get:
       tags: [webhooks]
-      summary: 端点投递流水（FR-1004）
+      summary: 端点投递流水（FR-1004，仅管理员）
       parameters:
         - { $ref: '#/components/parameters/NumId' }
         - { $ref: '#/components/parameters/Page' }

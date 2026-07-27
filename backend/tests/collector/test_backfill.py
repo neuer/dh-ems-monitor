@@ -570,7 +570,12 @@ class FakeAlarmRedis:
         self.cursor = message_id
         return message_id
 
-    async def get(self, key: str) -> str:
+    async def get(self, key: str) -> str | None:
+        if key.startswith("dcm:worker:alarm-applied:"):
+            # Issue #34: success marker preferred when present.
+            return None
+        if key.startswith("dcm:worker:alarm-dead:"):
+            return None
         assert key == "dcm:worker:alarm-cursor"
         return self.cursor
 

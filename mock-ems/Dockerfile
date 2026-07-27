@@ -9,9 +9,13 @@ COPY requirements.lock ./requirements.lock
 RUN python -m pip install \
     --disable-pip-version-check \
     --no-cache-dir \
-    -r requirements.lock
+    -r requirements.lock \
+    && useradd --create-home --uid 10001 --shell /usr/sbin/nologin dcm
 
 COPY . .
+RUN chown -R dcm:dcm /app
+
+USER 10001:10001
 
 EXPOSE 9000
 

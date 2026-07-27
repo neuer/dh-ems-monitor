@@ -35,10 +35,34 @@ async def require_authenticated(
     if not isinstance(codec, JwtCodec):
         raise _unauthorized()
     try:
-        principal = codec.decode(token)
+        access = codec.decode_with_expiry(token)
     except TokenValidationError:
         raise _unauthorized() from None
+
+    # jti denylist (logout / forced revoke) — issue #14
+    redis = getattr(request.app.state, "redis", None)
+    principal = access.principal
+    if redis is not None:
+        try:
+            revoked = await redis.get(f"dcm:auth:revoked:{access.jti}")
+            disabled = await redis.get(
+                f"dcm:auth:disabled:{principal.username}"
+            )
+        except Exception:
+            settings = getattr(request.app.state, "settings", None)
+            # Prod fail-closed when the denylist backend is unreachable.
+            if settings is not None and settings.env == "prod":
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="authentication service unavailable",
+                ) from None
+            revoked = None
+            disabled = None
+        if revoked is not None or disabled is not None:
+            raise _unauthorized()
+
     request.state.principal = principal
+    request.state.access_token = access
     return principal
 
 

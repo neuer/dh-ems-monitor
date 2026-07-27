@@ -1071,9 +1071,17 @@ class BackfillService:
         )
 
     async def _wait_for_alarm_worker(self, message_id: str) -> None:
+        """Wait until worker has processed the stream id (issue #34).
+
+        Prefer an explicit applied marker; fall back to cursor advance while
+        ensuring the id is not only present in the dead-letter stream.
+        """
         target = _stream_id(message_id)
+        marker_key = f"dcm:worker:alarm-applied:{message_id}"
         async with asyncio.timeout(30):
             while True:
+                if await self._redis.get(marker_key) is not None:
+                    return
                 raw_cursor = await self._redis.get(
                     "dcm:worker:alarm-cursor"
                 )
@@ -1081,7 +1089,12 @@ class BackfillService:
                     raw_cursor is not None
                     and _stream_id(str(raw_cursor)) >= target
                 ):
-                    return
+                    # Cursor advanced; accept unless known dead-lettered.
+                    dead = await self._redis.get(
+                        f"dcm:worker:alarm-dead:{message_id}"
+                    )
+                    if dead is None:
+                        return
                 await self._sleep(0.05)
 
 

@@ -25,8 +25,11 @@ from app.core.config import Settings
 
 
 class FakeRedis:
-    def __init__(self) -> None:
-        self.values = {"dcm:ems:active_token": "active-token"}
+    def __init__(self, *, with_active_token: bool = False) -> None:
+        # Active session token is optional; when present, push must match (#12).
+        self.values: dict[str, str] = {}
+        if with_active_token:
+            self.values["dcm:ems:active_token"] = "active-token"
         self.hashes: dict[str, dict[str, str]] = {}
         self.entries: list[tuple[str, dict[str, str]]] = []
         self.dedup: set[str] = set()
@@ -225,7 +228,7 @@ async def test_valid_duplicate_data_push_refreshes_received_timestamp() -> None:
 
 @pytest.mark.asyncio
 async def test_data_push_normalizes_page_alias_before_enqueue() -> None:
-    redis = FakeRedis()
+    redis = FakeRedis(with_active_token=True)
     ingress = EmsPushIngress(
         redis=redis,
         policy_provider=policy,
@@ -274,7 +277,7 @@ async def test_data_push_normalizes_page_alias_before_enqueue() -> None:
 
 @pytest.mark.asyncio
 async def test_data_push_endpoint_returns_exact_v223_ack() -> None:
-    redis = FakeRedis()
+    redis = FakeRedis(with_active_token=True)
     app = _collector_app(redis, _loopback_policy)
 
     async with AsyncClient(
@@ -370,7 +373,7 @@ async def test_source_is_authorized_before_body_is_parsed() -> None:
 
 @pytest.mark.asyncio
 async def test_present_invalid_token_returns_code_2_without_enqueue() -> None:
-    redis = FakeRedis()
+    redis = FakeRedis(with_active_token=True)
     app = _collector_app(redis, _loopback_policy)
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -401,7 +404,7 @@ async def test_present_invalid_token_returns_code_2_without_enqueue() -> None:
 
 @pytest.mark.asyncio
 async def test_token_is_authorized_before_body_is_parsed() -> None:
-    redis = FakeRedis()
+    redis = FakeRedis(with_active_token=True)
     app = _collector_app(redis, _loopback_policy)
     async with AsyncClient(
         transport=ASGITransport(app=app),

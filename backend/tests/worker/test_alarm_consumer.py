@@ -767,13 +767,15 @@ class FakeRedis:
         key: str,
         value: str,
         *,
-        nx: bool,
-        ex: int,
-    ) -> bool:
-        assert nx is True
-        assert ex > 0
-        if key in self.values:
-            return False
+        nx: bool = False,
+        ex: int | None = None,
+    ) -> bool | None:
+        if nx:
+            assert ex is None or ex > 0
+            if key in self.values:
+                return False
+            self.values[key] = value
+            return True
         self.values[key] = value
         return True
 

@@ -588,3 +588,12 @@ INSERT INTO app_settings(key, value) VALUES
   ('wecom',          '{"mode":"group_robot","webhook_url":""}'),
   ('smtp',           '{"host":"","port":465,"user":"","password_enc":"","from":""}'),
   ('sms',            '{"base_url":"","app_key":"","app_secret_enc":""}');
+
+-- alarms is created before silence_rules; attach FK after both exist (issue #31).
+ALTER TABLE alarms
+  DROP CONSTRAINT IF EXISTS alarms_silence_rule_id_fkey;
+ALTER TABLE alarms
+  ADD CONSTRAINT alarms_silence_rule_id_fkey
+  FOREIGN KEY (silence_rule_id)
+  REFERENCES silence_rules (id)
+  ON DELETE SET NULL;

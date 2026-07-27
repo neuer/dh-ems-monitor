@@ -24,6 +24,14 @@ export async function fetchCurrentUser() {
   return normalizeUser(response.data);
 }
 
+export async function revokeSession() {
+  try {
+    await apiClient.post("/auth/logout");
+  } catch {
+    // Best-effort server revoke; client always clears local token.
+  }
+}
+
 function normalizeUser(user) {
   if (
     !user ||

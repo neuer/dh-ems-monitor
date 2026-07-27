@@ -106,6 +106,15 @@ services:
       timeout: 3s
       retries: 30
     restart: always
+    pids_limit: 512
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
     logging: *json-logging
@@ -152,9 +161,9 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - >-
-        exec redis-server
-        --appendonly yes
-        --requirepass "$$(cat /run/secrets/redis_password)"
+        printf 'appendonly yes\nrequirepass %s\n' "$$(cat /run/secrets/redis_password)"
+        > /tmp/redis.conf
+        && exec redis-server /tmp/redis.conf
     volumes:
       - redis-data:/data
     networks: [core]
@@ -162,14 +171,21 @@ services:
       test:
         - CMD-SHELL
         - >-
-          redis-cli --no-auth-warning
-          -a "$$(cat /run/secrets/redis_password)" ping
+          REDISCLI_AUTH="$$(cat /run/secrets/redis_password)"
+          redis-cli --no-auth-warning ping
       interval: 5s
       timeout: 3s
       retries: 30
     secrets:
       - redis_password
     restart: always
+    pids_limit: 256
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
     logging: *json-logging

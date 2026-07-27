@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import inspect
 import logging
 import math
@@ -598,7 +599,8 @@ def create_app(
         return await _dispatch(request, service, service.offline_alarm)
 
     @app.get("/mock/state")
-    async def mock_state() -> dict[str, object]:
+    async def mock_state(request: Request) -> dict[str, object]:
+        _require_control_auth(request)
         return service.control.state()
 
     @app.post("/mock/set_value")
@@ -690,11 +692,29 @@ async def _dispatch(
         return response(5)
 
 
+def _require_control_auth(request: Request) -> None:
+    """Optional shared-secret gate for /mock/* (issue #24).
+
+    When MOCK_CONTROL_TOKEN is set, require matching X-Mock-Token header.
+    Empty env keeps CI/e2e open for automation on trusted networks.
+    """
+    expected = os.environ.get("MOCK_CONTROL_TOKEN", "").strip()
+    if not expected:
+        return
+    provided = request.headers.get("x-mock-token")
+    if not isinstance(provided, str) or not hmac.compare_digest(
+        provided,
+        expected,
+    ):
+        raise HTTPException(status_code=401, detail="mock control unauthorized")
+
+
 async def _control_dispatch(
     request: Request,
     service: MockEmsService,
     command: str,
 ) -> dict[str, bool]:
+    _require_control_auth(request)
     try:
         body = await request.json()
     except (ValueError, UnicodeDecodeError) as exc:

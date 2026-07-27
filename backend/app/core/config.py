@@ -185,6 +185,14 @@ class Settings(BaseSettings):
             raise ValueError(
                 "SECRET_KEY is not production-safe"
             )
+        # Issue #21: runtime role separation requires dcm_app DSN in prod.
+        database_user = _asyncpg_username(
+            self.database_url.get_secret_value()
+        )
+        if database_user != "dcm_app":
+            raise ValueError(
+                "DATABASE_URL must use dcm_app role in production"
+            )
         return self
 
     @field_validator("database_url", mode="before")
@@ -201,6 +209,18 @@ class Settings(BaseSettings):
     def validate_redis_url(cls, value: object) -> SecretStr:
         raw_value = value.get_secret_value() if isinstance(value, SecretStr) else value
         return SecretStr(str(RedisDsn(raw_value)))
+
+
+def _asyncpg_username(dsn: str) -> str:
+    try:
+        parsed = PostgresDsn(dsn)
+        hosts = parsed.hosts()
+    except Exception:
+        return ""
+    if not hosts:
+        return ""
+    username = hosts[0].get("username")
+    return username if isinstance(username, str) else ""
 
 
 def _is_production_safe_secret_key(value: str) -> bool:

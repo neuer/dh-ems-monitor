@@ -328,6 +328,34 @@ class AlarmReconciler:
                 await self._sleep(0.05)
 
 
+# Atomic edge publish for platform self-monitor (issue #7).
+# KEYS[1]=active hash, KEYS[2]=alarm stream
+# ARGV[1]=alarm_type, ARGV[2]=guid, ARGV[3]=payload json
+_PLATFORM_OCCUR_LUA = """
+local active = redis.call('HGET', KEYS[1], ARGV[1])
+if active then
+  return active
+end
+redis.call('XADD', KEYS[2], '*', 'kind', 'alarm', 'payload', ARGV[3])
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+return ARGV[2]
+"""
+
+# ARGV[1]=alarm_type, ARGV[2]=payload json with __PLATFORM_GUID__ placeholder
+_PLATFORM_RECOVER_LUA = """
+local active = redis.call('HGET', KEYS[1], ARGV[1])
+if not active then
+  return false
+end
+local payload = string.gsub(ARGV[2], '__PLATFORM_GUID__', active, 2)
+redis.call('XADD', KEYS[2], '*', 'kind', 'alarm', 'payload', payload)
+redis.call('HDEL', KEYS[1], ARGV[1])
+return active
+"""
+
+_PLATFORM_GUID_PLACEHOLDER = "__PLATFORM_GUID__"
+
+
 class PlatformAlarmPublisher:
     """Publish platform incidents through the existing alarm pipeline."""
 
@@ -352,12 +380,6 @@ class PlatformAlarmPublisher:
     ) -> str:
         _validate_platform_alarm(alarm_type, reason, level)
         occurred_at = _aware_utc(event_time, "platform event time")
-        active = await self._redis.hget(
-            self._active_key,
-            alarm_type,
-        )
-        if active is not None:
-            return str(active)
         guid = str(
             uuid.uuid5(
                 uuid.NAMESPACE_URL,
@@ -388,23 +410,22 @@ class PlatformAlarmPublisher:
             "_ingest_source": "platform",
             "_resource_kind": "platform",
         }
-        await self._redis.xadd(
-            self._stream,
-            {
-                "kind": "alarm",
-                "payload": json.dumps(
-                    payload,
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                ),
-            },
-        )
-        await self._redis.hset(
+        # Atomic edge: XADD + HSET in one Lua so concurrent/crash cannot
+        # double-open the same platform alarm type (issue #7).
+        result = await self._redis.eval(
+            _PLATFORM_OCCUR_LUA,
+            2,
             self._active_key,
+            self._stream,
             alarm_type,
             guid,
+            json.dumps(
+                payload,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
         )
-        return guid
+        return str(result)
 
     async def recover(
         self,
@@ -419,15 +440,8 @@ class PlatformAlarmPublisher:
             event_time,
             "platform recovery time",
         )
-        active = await self._redis.hget(
-            self._active_key,
-            alarm_type,
-        )
-        if active is None:
-            return None
-        guid = str(active)
         raw = {
-            "guid": guid,
+            "guid": _PLATFORM_GUID_PLACEHOLDER,
             "resource_id": f"platform:{alarm_type}",
             "msg_type": 1,
             "event_recover": {
@@ -442,19 +456,21 @@ class PlatformAlarmPublisher:
             "_ingest_source": "platform",
             "_resource_kind": "platform",
         }
-        await self._redis.xadd(
+        result = await self._redis.eval(
+            _PLATFORM_RECOVER_LUA,
+            2,
+            self._active_key,
             self._stream,
-            {
-                "kind": "alarm",
-                "payload": json.dumps(
-                    payload,
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                ),
-            },
+            alarm_type,
+            json.dumps(
+                payload,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
         )
-        await self._redis.hdel(self._active_key, alarm_type)
-        return guid
+        if result is None or result is False:
+            return None
+        return str(result)
 
 
 class DataFreshnessMonitor:

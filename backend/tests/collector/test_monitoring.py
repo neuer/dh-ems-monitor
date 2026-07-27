@@ -138,6 +138,40 @@ class FakeRedis:
             self.alarm_cursor = message_id
         return message_id
 
+    async def eval(
+        self,
+        script: str,
+        numkeys: int,
+        *args: Any,
+    ) -> Any:
+        keys = list(args[:numkeys])
+        argv = list(args[numkeys:])
+        if "HSET" in script and "XADD" in script and "return ARGV[2]" in script:
+            # platform occur
+            active_key, stream = keys
+            alarm_type, guid, payload = argv
+            existing = self.hashes.get(active_key, {}).get(alarm_type)
+            if existing is not None:
+                return existing
+            await self.xadd(stream, {"kind": "alarm", "payload": payload})
+            await self.hset(active_key, alarm_type, guid)
+            return guid
+        if "HDEL" in script and "XADD" in script:
+            active_key, stream = keys
+            alarm_type, payload_template = argv
+            existing = self.hashes.get(active_key, {}).get(alarm_type)
+            if existing is None:
+                return False
+            payload = str(payload_template).replace(
+                "__PLATFORM_GUID__",
+                existing,
+                2,
+            )
+            await self.xadd(stream, {"kind": "alarm", "payload": payload})
+            await self.hdel(active_key, alarm_type)
+            return existing
+        raise AssertionError(f"unsupported eval script: {script[:80]}")
+
 
 @dataclass
 class FakeSessionManager:

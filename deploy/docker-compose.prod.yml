@@ -82,7 +82,7 @@ services:
       - -c
       - archive_mode=on
       - -c
-      - archive_command=test ! -f /backups/wal/%f && cp %p /backups/wal/%f
+      - archive_command=cp %p /backups/wal/%f.tmp && mv /backups/wal/%f.tmp /backups/wal/%f
       - -c
       - archive_timeout=300s
       - -c

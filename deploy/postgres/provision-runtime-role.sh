@@ -101,6 +101,12 @@ REVOKE ALL PRIVILEGES
   ON ALL TABLES IN SCHEMA public FROM :"app_user";
 GRANT SELECT, INSERT, UPDATE, DELETE
   ON ALL TABLES IN SCHEMA public TO :"app_user";
+-- Integrity tables: app may append/read audit and read migration ledger,
+-- but must not rewrite history or delete audit rows (issue #11).
+REVOKE INSERT, UPDATE, DELETE ON TABLE schema_migrations FROM :"app_user";
+GRANT SELECT ON TABLE schema_migrations TO :"app_user";
+REVOKE UPDATE, DELETE ON TABLE audit_logs FROM :"app_user";
+GRANT SELECT, INSERT ON TABLE audit_logs TO :"app_user";
 REVOKE ALL PRIVILEGES
   ON ALL SEQUENCES IN SCHEMA public FROM :"app_user";
 GRANT USAGE, SELECT

@@ -345,7 +345,6 @@ class DatabaseRealtimeRepository:
                     or device_rows[device.device_id][1] <= observed_at
                 )
             )
-            accepted_ids = {device.device_id for device in accepted_devices}
             status_changes = tuple(
                 DeviceStatusChange(
                     device_id=device.device_id,
@@ -410,12 +409,11 @@ class DatabaseRealtimeRepository:
                         for change in status_changes
                     ],
                 )
+            # Cache every persisted point sample. Device last_seen / status
+            # still only advance for accepted periods; Lua compares save_time
+            # per point so reordered pages do not leave Redis behind DB (#6).
             result = RealtimeWriteResult(
-                cache_values=tuple(
-                    value
-                    for value in persisted_values
-                    if value.device_id in accepted_ids
-                ),
+                cache_values=persisted_values,
                 accepted_devices=accepted_devices,
                 status_changes=status_changes,
                 discarded_values=discarded,

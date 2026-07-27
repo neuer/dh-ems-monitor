@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import ipaddress
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from cryptography.fernet import Fernet
 from pydantic import (
     PostgresDsn,
     RedisDsn,
@@ -13,6 +16,14 @@ from pydantic import (
     model_validator,
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Public example / all-identical material must never boot in production.
+_FORBIDDEN_SECRET_KEYS = frozenset(
+    {
+        # .env.example Fernet key (32 × 0x64)
+        "ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQ=",
+    }
+)
 
 
 class Settings(BaseSettings):
@@ -169,6 +180,11 @@ class Settings(BaseSettings):
             raise ValueError(
                 "JWT_SECRET is not production-safe"
             )
+        secret_key = self.secret_key.get_secret_value()
+        if not _is_production_safe_secret_key(secret_key):
+            raise ValueError(
+                "SECRET_KEY is not production-safe"
+            )
         return self
 
     @field_validator("database_url", mode="before")
@@ -185,6 +201,35 @@ class Settings(BaseSettings):
     def validate_redis_url(cls, value: object) -> SecretStr:
         raw_value = value.get_secret_value() if isinstance(value, SecretStr) else value
         return SecretStr(str(RedisDsn(raw_value)))
+
+
+def _is_production_safe_secret_key(value: str) -> bool:
+    if not value or value in _FORBIDDEN_SECRET_KEYS:
+        return False
+    try:
+        Fernet(value.encode("ascii"))
+        raw = base64.urlsafe_b64decode(value.encode("ascii"))
+    except (UnicodeEncodeError, ValueError, binascii.Error):
+        return False
+    if len(raw) != 32:
+        return False
+    # Reject low-entropy material (e.g. all-identical bytes).
+    if len(set(raw)) < 12:
+        return False
+    normalized = value.casefold()
+    if any(
+        marker in normalized
+        for marker in (
+            "dev",
+            "test",
+            "change",
+            "default",
+            "example",
+            "placeholder",
+        )
+    ):
+        return False
+    return True
 
 
 @lru_cache

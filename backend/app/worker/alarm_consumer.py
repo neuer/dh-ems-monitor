@@ -13,9 +13,6 @@ from sqlalchemy import text
 
 from app.schemas.ems_alarm import AlarmMessage, parse_alarm_payload
 from app.services.silences import SilenceMatcher
-from app.worker.notification_pipeline import (
-    NotificationPipelineConfigError,
-)
 from app.worker.noise import NoiseDecision, NoiseReducer
 
 LOGGER = logging.getLogger(__name__)
@@ -422,17 +419,13 @@ class DatabaseAlarmRepository:
                 and message.ingest_source != "init"
                 and self._notification_router is not None
             ):
-                try:
-                    await self._notification_router.route_lifecycle(
-                        session,
-                        message,
-                        row,
-                    )
-                except NotificationPipelineConfigError as exc:
-                    LOGGER.warning(
-                        "alarm notification routing skipped: %s",
-                        type(exc).__name__,
-                    )
+                # ConfigError must fail closed: never write a successful
+                # outbox without durable notification intents (issue #4).
+                await self._notification_router.route_lifecycle(
+                    session,
+                    message,
+                    row,
+                )
             if (
                 row is not None
                 and message.ingest_source != "init"

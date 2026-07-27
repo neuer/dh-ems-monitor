@@ -376,6 +376,41 @@ async def test_notification_intents_are_routed_before_alarm_commit() -> None:
 
 
 @pytest.mark.asyncio
+async def test_notification_config_error_fails_closed_without_outbox() -> None:
+    from app.worker.notification_pipeline import (
+        NotificationPipelineConfigError,
+    )
+
+    class BrokenRouter:
+        async def route_lifecycle(
+            self,
+            session: FakeSession,
+            message: AlarmMessage,
+            row: Mapping[str, Any],
+        ) -> int:
+            raise NotificationPipelineConfigError("matrix broken")
+
+    database = FakeDatabase(alarm_row=_alarm_row(occurred=True))
+    repository = DatabaseAlarmRepository(
+        database=database,
+        notification_router=BrokenRouter(),
+    )
+    message = parse_alarm_entry(
+        _entry(_occurrence_payload()),
+        now=datetime.fromtimestamp(100, UTC),
+    )
+
+    with pytest.raises(NotificationPipelineConfigError):
+        await repository.apply("10-5", message)
+
+    assert database.session_value.committed is False
+    assert not any(
+        "INSERT INTO alarm_ingest_outbox" in sql
+        for sql, _ in database.session_value.commands
+    )
+
+
+@pytest.mark.asyncio
 async def test_webhook_intents_are_routed_in_same_alarm_transaction() -> None:
     database = FakeDatabase(alarm_row=_alarm_row(occurred=True))
     notification_router = FakeNotificationRouter()

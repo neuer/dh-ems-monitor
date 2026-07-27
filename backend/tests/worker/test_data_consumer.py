@@ -1100,7 +1100,12 @@ async def test_database_write_is_batched_idempotent_and_order_safe() -> None:
             changed_at=datetime.fromtimestamp(100, UTC),
         ),
     )
-    assert [value.point_id for value in result.cache_values] == ["point-1"]
+    # Reordered-device pages still cache every persisted point; only device
+    # last_seen/status acceptance stays period-gated (issue #6).
+    assert [value.point_id for value in result.cache_values] == [
+        "point-1",
+        "point-2",
+    ]
     assert [device.device_id for device in result.accepted_devices] == ["device-1"]
     assert database.session_value.committed is True
     outbox_insert = next(

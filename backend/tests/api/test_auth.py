@@ -301,7 +301,10 @@ def test_weak_jwt_secret_is_rejected() -> None:
 
 
 def test_production_authentication_configuration_is_fail_closed() -> None:
+    from cryptography.fernet import Fernet
+
     strong_secret = "Prod-JWT_2026!aB7#kL9$mN2%qR4&sT6"
+    strong_fernet = Fernet.generate_key().decode("ascii")
 
     with pytest.raises(ValueError):
         settings(
@@ -309,6 +312,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             mock_ad=False,
             notify_mode="fake",
             jwt_secret=strong_secret,
+            secret_key=strong_fernet,
         )
     with pytest.raises(ValueError):
         settings(
@@ -316,6 +320,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             mock_ad=True,
             notify_mode="real",
             jwt_secret=strong_secret,
+            secret_key=strong_fernet,
         )
     with pytest.raises(ValueError):
         settings(
@@ -323,6 +328,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             mock_ad=False,
             notify_mode="real",
             jwt_secret="weak",
+            secret_key=strong_fernet,
         )
     with pytest.raises(ValueError):
         settings(
@@ -331,6 +337,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             notify_mode="real",
             jwt_secret=strong_secret,
             jwt_expire_hours=24,
+            secret_key=strong_fernet,
         )
     with pytest.raises(ValueError):
         settings(
@@ -338,6 +345,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             mock_ad=False,
             notify_mode="real",
             jwt_secret="dev-jwt-secret-change-me-0123456789",
+            secret_key=strong_fernet,
         )
     with pytest.raises(ValueError):
         settings(
@@ -345,6 +353,24 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
             mock_ad=False,
             notify_mode="real",
             jwt_secret="please-change-this-JWT-secret-2026!AB",
+            secret_key=strong_fernet,
+        )
+    # Example / low-entropy SECRET_KEY must fail closed (issue #9).
+    with pytest.raises(ValueError, match="SECRET_KEY"):
+        settings(
+            env="prod",
+            mock_ad=False,
+            notify_mode="real",
+            jwt_secret=strong_secret,
+            secret_key="ZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGRkZGQ=",
+        )
+    with pytest.raises(ValueError, match="SECRET_KEY"):
+        settings(
+            env="prod",
+            mock_ad=False,
+            notify_mode="real",
+            jwt_secret=strong_secret,
+            secret_key="not-a-fernet-key",
         )
 
     production = settings(
@@ -353,6 +379,7 @@ def test_production_authentication_configuration_is_fail_closed() -> None:
         notify_mode="real",
         jwt_secret=strong_secret,
         jwt_expire_hours=8,
+        secret_key=strong_fernet,
     )
     assert not production.mock_ad
     assert production.notify_mode == "real"

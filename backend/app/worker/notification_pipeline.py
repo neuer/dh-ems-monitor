@@ -109,38 +109,52 @@ class DatabaseNotificationPipeline:
                 now=message.lifecycle_time or datetime.now(UTC),
                 detail="alarm_recovered",
             )
-            if not _eligible_recovery(row):
-                return 0
-            setting = await _load_setting(
-                session,
-                "recover_notice",
+            return await self._route_recover_notice(session, row)
+        if message.msg_type != 0:
+            return 0
+        if _eligible_occurrence(row):
+            kind = (
+                "selfmon"
+                if row.get("resource_kind") == "platform"
+                else "alarm"
             )
-            enabled, levels, channels = _recover_setting(setting)
-            level = _alarm_level(row)
-            if not enabled or level not in levels:
-                return 0
             return await self._route_level(
                 session,
                 row=row,
-                kind="recover",
-                source_key=f"alarm:{message.guid}:recover",
-                channels=channels,
-                body=render_alarm_notification(row, kind="recover"),
+                kind=kind,
+                source_key=f"alarm:{message.guid}:{kind}",
+                channels=None,
+                body=render_alarm_notification(row, kind=kind),
             )
-        if message.msg_type != 0 or not _eligible_occurrence(row):
+        # recover-before-occur: skeleton recovery suppressed notify; when
+        # occurrence completes a already-recovered row, emit recover_notice
+        # so SOC is not left without a recovery signal (issue #8 / DEC-043).
+        if _eligible_recovery(row):
+            return await self._route_recover_notice(session, row)
+        return 0
+
+    async def _route_recover_notice(
+        self,
+        session: Any,
+        row: Mapping[str, Any],
+    ) -> int:
+        if not _eligible_recovery(row):
             return 0
-        kind = (
-            "selfmon"
-            if row.get("resource_kind") == "platform"
-            else "alarm"
+        setting = await _load_setting(
+            session,
+            "recover_notice",
         )
+        enabled, levels, channels = _recover_setting(setting)
+        level = _alarm_level(row)
+        if not enabled or level not in levels:
+            return 0
         return await self._route_level(
             session,
             row=row,
-            kind=kind,
-            source_key=f"alarm:{message.guid}:{kind}",
-            channels=None,
-            body=render_alarm_notification(row, kind=kind),
+            kind="recover",
+            source_key=f"alarm:{row['guid']}:recover",
+            channels=channels,
+            body=render_alarm_notification(row, kind="recover"),
         )
 
     async def route_due_reminders(

@@ -238,7 +238,6 @@ async def test_occurrence_routes_four_per_receiver_in_same_session() -> None:
         {"silenced": True},
         {"storm_merged": True},
         {"dedup_parent_guid": "parent-1"},
-        {"recovered": True},
         {"occurred": False},
     ],
 )
@@ -259,6 +258,41 @@ async def test_suppressed_occurrence_never_reads_matrix_or_routes(
 
     assert count == 0
     assert session.calls == []
+
+
+@pytest.mark.asyncio
+async def test_occurrence_after_recovery_routes_recover_notice() -> None:
+    """recover-before-occur: completing occurrence on recovered row emits recover."""
+    session = RoutingSession(
+        settings={
+            "recover_notice": {
+                "enabled": True,
+                "levels": [1, 2, 3],
+                "channels": ["wecom"],
+            }
+        }
+    )
+    pipeline = DatabaseNotificationPipeline(
+        database=None,
+        adapters={},
+    )
+    row = alarm_row(
+        recovered=True,
+        recover_time=NOW + timedelta(minutes=1),
+    )
+
+    count = await pipeline.route_lifecycle(
+        session,
+        occurrence_message(),
+        row,
+    )
+
+    assert count == 1
+    inserted = session.calls[-1][1]
+    assert len(inserted) == 1
+    assert inserted[0]["kind"] == "recover"
+    assert inserted[0]["channel"] == "wecom"
+    assert "已恢复" in inserted[0]["text"]
 
 
 @pytest.mark.asyncio

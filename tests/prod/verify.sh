@@ -165,6 +165,13 @@ runtime_acl=$(
           AND NOT has_schema_privilege('dcm_app', 'public', 'CREATE')
           AND has_table_privilege('dcm_app', 'alarms', 'SELECT,INSERT,UPDATE,DELETE')
           AND NOT has_table_privilege('dcm_app', 'alarms', 'TRUNCATE')
+          AND has_table_privilege('dcm_app', 'schema_migrations', 'SELECT')
+          AND NOT has_table_privilege('dcm_app', 'schema_migrations', 'INSERT')
+          AND NOT has_table_privilege('dcm_app', 'schema_migrations', 'UPDATE')
+          AND NOT has_table_privilege('dcm_app', 'schema_migrations', 'DELETE')
+          AND has_table_privilege('dcm_app', 'audit_logs', 'SELECT,INSERT')
+          AND NOT has_table_privilege('dcm_app', 'audit_logs', 'UPDATE')
+          AND NOT has_table_privilege('dcm_app', 'audit_logs', 'DELETE')
         FROM pg_roles
         WHERE rolname = 'dcm_app';"
 )

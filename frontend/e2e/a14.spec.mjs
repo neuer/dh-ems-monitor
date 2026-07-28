@@ -129,6 +129,11 @@ test("@desktop desktop handoff routes keep the dense shell and visual baseline",
       fullPage: false,
     });
   }
+  // webhooks 为本期新增路由，像素基线待下次 A14 基线刷新时固化；
+  // 先覆盖 shell 渲染、横向溢出与 EMS 写守卫。
+  await navigateStable(page, "/webhooks");
+  await expect(page.locator(".desktop-shell")).toBeVisible();
+  await assertNoOverflow(page);
   expect(forbidden).toEqual([]);
 });
 

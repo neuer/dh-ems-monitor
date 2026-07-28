@@ -18,6 +18,7 @@ const NotificationConfigView = () =>
   import("../views/NotificationConfigView.vue");
 const NotificationLogView = () =>
   import("../views/NotificationLogView.vue");
+const WebhookView = () => import("../views/WebhookView.vue");
 const SystemStatusView = () => import("../views/SystemStatusView.vue");
 const SystemSettingsView = () =>
   import("../views/SystemSettingsView.vue");
@@ -137,6 +138,17 @@ const routes = [
       title: "通知记录",
       titleEn: "DELIVERY RECORDS",
       section: "configuration",
+    },
+  },
+  {
+    path: "/webhooks",
+    name: "webhooks",
+    component: WebhookView,
+    meta: {
+      title: "Webhook 管理",
+      titleEn: "WEBHOOKS",
+      section: "configuration",
+      adminOnly: true,
     },
   },
   {

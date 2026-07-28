@@ -80,6 +80,10 @@ defineProps({
       <rect x="3" y="2.5" width="14" height="15" rx="2" />
       <path d="M6 6h8M6 9.5h8M6 13h5" />
     </template>
+    <template v-else-if="name === 'webhook'">
+      <circle cx="10" cy="10" r="7.5" />
+      <path d="M2.5 10h15M10 2.5c2.8 2.2 2.8 12.8 0 15M10 2.5c-2.8 2.2-2.8 12.8 0 15" />
+    </template>
   </svg>
   <svg
     v-else

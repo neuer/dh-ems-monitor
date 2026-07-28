@@ -38,6 +38,12 @@ export const desktopNavigation = [
         label: "通知记录",
         icon: "notification-log",
       },
+      {
+        name: "webhooks",
+        label: "Webhook 管理",
+        icon: "webhook",
+        adminOnly: true,
+      },
       { name: "system", label: "系统与连接", icon: "system" },
       {
         name: "settings",
@@ -60,6 +66,18 @@ export const mobileNavigation = [
   { name: "alarms", label: "告警", icon: "alarm", badge: "alarms" },
   { name: "realtime", label: "实时", icon: "realtime" },
   { name: "more", label: "更多", icon: "more" },
+];
+
+// 移动端可达页面的单一事实源：AppShell 的移动端路由白名单、MobileShell 的
+// 标题与"更多"分组高亮都从这份清单派生。tab: true 表示底部 tab 直达，
+// 其余页面归在"更多"分组下。
+export const mobilePages = [
+  { name: "overview", title: "监控总览", titleEn: "OVERVIEW", tab: true },
+  { name: "alarms", title: "告警中心", titleEn: "ALARM CENTER", tab: true },
+  { name: "realtime", title: "实时数据", titleEn: "REALTIME", tab: true },
+  { name: "more", title: "更多", titleEn: "MORE", tab: true },
+  { name: "trends", title: "历史趋势", titleEn: "TREND ANALYSIS" },
+  { name: "history", title: "历史告警查询", titleEn: "ALARM HISTORY" },
 ];
 
 export const moreNavigation = [
@@ -93,9 +111,15 @@ export const moreNavigation = [
     titleEn: "DELIVERY RECORDS",
     desktop: true,
   },
+  {
+    name: "webhooks",
+    label: "Webhook 管理",
+    titleEn: "WEBHOOKS",
+    desktop: true,
+    adminOnly: true,
+  },
   { name: "bigscreen", label: "监控大屏", titleEn: "COMMAND", desktop: true },
   { name: "topology", label: "空间设备拓扑", titleEn: "TOPOLOGY", desktop: true },
-  { name: "event-rules", label: "告警规则配置", titleEn: "EVENT RULES", desktop: true },
   { name: "system", label: "系统与连接", titleEn: "SYSTEM", desktop: true },
   {
     name: "settings",

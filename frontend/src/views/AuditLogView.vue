@@ -23,6 +23,10 @@ const ACTIONS = [
   ["silence_delete", "删除静默"],
   ["config_change", "配置变更"],
   ["sync", "手动同步"],
+  ["backfill", "手动补数"],
+  ["initialize", "首次初始化"],
+  ["notify_test", "渠道测试"],
+  ["webhook_test", "Webhook 测试"],
   ["export", "导出"],
 ];
 
@@ -52,7 +56,6 @@ async function query(page = 1) {
     if (Date.parse(end) <= Date.parse(begin)) {
       throw new TypeError("invalid audit window");
     }
-    filters.page = page;
     await store.loadAudit({
       username: filters.username,
       action: filters.action,
@@ -91,9 +94,11 @@ function actionName(action) {
     silence_delete: "删除静默",
     config_change: "配置变更",
     sync: "手动同步",
+    backfill: "手动补数",
+    initialize: "首次初始化",
+    notify_test: "渠道测试",
+    webhook_test: "Webhook 测试",
     export: "导出",
-    notification_config: "通知配置",
-    webhook_config: "Webhook 配置",
   }[action] || action;
 }
 
@@ -254,13 +259,13 @@ function localToIso(value) {
       </span>
       <div>
         <UiButton
-          :disabled="store.audit.page <= 1"
+          :disabled="store.audit.page <= 1 || store.auditLoading"
           @click="query(store.audit.page - 1)"
         >
           上一页
         </UiButton>
         <UiButton
-          :disabled="store.audit.page >= totalPages"
+          :disabled="store.audit.page >= totalPages || store.auditLoading"
           @click="query(store.audit.page + 1)"
         >
           下一页

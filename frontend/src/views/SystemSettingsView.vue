@@ -116,7 +116,26 @@ async function save() {
     allowed_sources: lines(draft.ems.allowed_sources),
     trusted_proxies: lines(draft.ems.trusted_proxies),
   };
-  if (draft.ems.password) ems.password = draft.ems.password;
+  const emsPassword = draft.ems.password.trim();
+  if (emsPassword) ems.password = emsPassword;
+  const webhookPorts = [
+    ...new Set(
+      draft.webhook_ports
+        .split(/[\s,]+/u)
+        .filter(Boolean)
+        .map(Number),
+    ),
+  ];
+  if (
+    webhookPorts.length === 0
+    || webhookPorts.some(
+      (port) => !Number.isInteger(port) || port < 1 || port > 65_535,
+    )
+  ) {
+    store.settingsError =
+      "Webhook 允许端口须为 1–65535 的整数、去重后至少 1 个（可用逗号或空格分隔）";
+    return;
+  }
   const patch = {
     ems,
     debounce: { window_min: Number(draft.debounce_window_min) },
@@ -138,10 +157,7 @@ async function save() {
     reconcile: { daily_at: draft.reconcile_at },
     webhook: {
       allowed_cidrs: lines(draft.webhook_cidrs),
-      allowed_ports: draft.webhook_ports
-        .split(/[\s,]+/u)
-        .filter(Boolean)
-        .map(Number),
+      allowed_ports: webhookPorts,
     },
   };
   const wecomWebhook = draft.wecom_webhook_url.trim();
@@ -157,12 +173,13 @@ async function save() {
     user: draft.smtp.user.trim(),
     from: draft.smtp.from.trim(),
   };
-  if (draft.smtp.password) smtp.password = draft.smtp.password;
+  const smtpPassword = draft.smtp.password.trim();
+  if (smtpPassword) smtp.password = smtpPassword;
   if (
     smtp.host
     || smtp.user
     || smtp.from
-    || draft.smtp.password
+    || smtpPassword
   ) {
     patch.smtp = smtp;
   }
@@ -170,8 +187,9 @@ async function save() {
     base_url: draft.sms.base_url.trim(),
     app_key: draft.sms.app_key.trim(),
   };
-  if (draft.sms.app_secret) sms.app_secret = draft.sms.app_secret;
-  if (sms.base_url || sms.app_key || draft.sms.app_secret) {
+  const smsSecret = draft.sms.app_secret.trim();
+  if (smsSecret) sms.app_secret = smsSecret;
+  if (sms.base_url || sms.app_key || smsSecret) {
     patch.sms = sms;
   }
   try {
@@ -180,7 +198,7 @@ async function save() {
     draft.wecom_webhook_url = "";
     draft.smtp.password = "";
     draft.sms.app_secret = "";
-    feedback.value = "系统设置已保存；采集参数在 collector 重启后生效，通知参数在 worker 重启后生效";
+    feedback.value = "系统设置已保存；EMS 连接参数在 collector 下一次安全重连时生效，通知渠道由 worker 定时自动重载，采集与补数参数在 collector 重启后生效";
   } catch {
     feedback.value = store.settingsError;
   }

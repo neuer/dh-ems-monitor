@@ -28,6 +28,15 @@ const backfillDraft = reactive({
 
 const isAdmin = computed(() => auth.user?.role === "admin");
 const health = computed(() => store.health);
+const heroState = computed(() => {
+  const online = health.value?.ems_session?.online;
+  if (online === true) return { tone: "success", label: "EMS 会话在线" };
+  if (online === false) return { tone: "danger", label: "EMS 会话离线" };
+  return {
+    tone: "muted",
+    label: store.statusError ? "状态未知" : "状态加载中",
+  };
+});
 const combinedJobs = computed(() => [
   ...store.jobs.sync.map((job) => ({
     ...job,
@@ -188,13 +197,8 @@ function localToIso(value) {
         <p>采集链路、推送新鲜度、自监控与后台任务统一对账。</p>
       </div>
       <div class="system-status__hero-state">
-        <StatusDot
-          :tone="health?.ems_session.online ? 'success' : 'danger'"
-          pulse
-        />
-        <strong>
-          {{ health?.ems_session.online ? "EMS 会话在线" : "EMS 会话离线" }}
-        </strong>
+        <StatusDot :tone="heroState.tone" pulse />
+        <strong>{{ heroState.label }}</strong>
         <small>一期只读 · 不展示 token</small>
       </div>
     </header>
@@ -350,6 +354,10 @@ function localToIso(value) {
           </div>
         </article>
       </div>
+    </div>
+
+    <div v-else class="system-status__placeholder" role="status">
+      {{ store.statusError ? "系统状态暂不可用，正在自动重试" : "正在载入系统状态…" }}
     </div>
 
     <section class="system-jobs">
@@ -518,6 +526,16 @@ function localToIso(value) {
   grid-template-columns: repeat(2, minmax(420px, 1fr));
   align-items: start;
   gap: 20px;
+}
+
+.system-status__placeholder {
+  display: grid;
+  min-height: 240px;
+  place-items: center;
+  border: 1px dashed #dfe5ec;
+  border-radius: 14px;
+  color: #9aa4b2;
+  font-size: 13px;
 }
 
 .system-status__column {

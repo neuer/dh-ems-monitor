@@ -443,4 +443,102 @@ describe("asset store and prototype-preserving view", () => {
     ).toBe("2天1小时");
     expect(formatInterruptionDuration(null, now)).toBe("时长未知");
   });
+
+  it("re-applies route filters when the query changes without remounting", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useAssetsStore();
+    store.tree = normalizeSpaceTree(spaces);
+    store.selectedSpaceId = "room-301";
+    store.initialized = true;
+    vi.spyOn(store, "start").mockResolvedValue();
+    const loadDevices = vi
+      .spyOn(store, "loadDevices")
+      .mockResolvedValue();
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        {
+          path: "/topology",
+          name: "topology",
+          component: AssetView,
+        },
+      ],
+    });
+    await router.push({ name: "topology", query: { comm_status: "0" } });
+    await router.isReady();
+
+    const wrapper = mount(AssetView, {
+      global: { plugins: [pinia, router] },
+    });
+    await nextTick();
+    expect(store.commStatus).toBe(0);
+
+    await router.push({
+      name: "topology",
+      query: { q: "UPS", comm_status: "1" },
+    });
+    await flushPromises();
+    await nextTick();
+
+    expect(store.q).toBe("UPS");
+    expect(store.commStatus).toBe(1);
+    expect(wrapper.find("select").element.value).toBe("1");
+    expect(wrapper.find("input[type='search']").element.value).toBe("UPS");
+    expect(loadDevices).toHaveBeenCalled();
+
+    wrapper.unmount();
+  });
+
+  it("separates silent background refreshes from user-triggered filtering", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useAssetsStore();
+    store.stopped = false;
+    vi.spyOn(apiClient, "get").mockResolvedValue({ data: devicePage });
+
+    const silent = store.loadDevices(undefined, { silent: true });
+    expect(store.loading).toBe(true);
+    expect(store.filtering).toBe(false);
+    await silent;
+    expect(store.loading).toBe(false);
+
+    const user = store.applyFilters({
+      q: "UPS",
+      deviceType: "",
+      commStatus: "",
+    });
+    expect(store.filtering).toBe(true);
+    await user;
+    expect(store.filtering).toBe(false);
+    store.stop();
+  });
+
+  it("refreshes the space tree on every tenth background poll", async () => {
+    vi.useFakeTimers();
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const get = vi
+      .spyOn(apiClient, "get")
+      .mockImplementation((url) =>
+        Promise.resolve({
+          data: url === "/spaces/tree" ? spaces : devicePage,
+        }),
+      );
+    const store = useAssetsStore();
+    store.initialized = true;
+    await store.start();
+    get.mockClear();
+
+    await vi.advanceTimersByTimeAsync(9 * 30_000);
+    expect(get).toHaveBeenCalledTimes(9);
+    expect(get.mock.calls.every(([url]) => url === "/devices")).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(get).toHaveBeenCalledTimes(11);
+    expect(
+      get.mock.calls.filter(([url]) => url === "/spaces/tree"),
+    ).toHaveLength(1);
+    store.stop();
+  });
 });

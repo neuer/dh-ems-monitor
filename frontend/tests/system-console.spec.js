@@ -1,5 +1,6 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import { nextTick } from "vue";
 import {
   afterEach,
   beforeEach,
@@ -18,8 +19,10 @@ import {
   updateSystemSettings,
 } from "../src/api/system.js";
 import { useAuthStore } from "../src/stores/auth.js";
+import { useExportStore } from "../src/stores/exports.js";
 import { useSystemStore } from "../src/stores/system.js";
 import AuditLogView from "../src/views/AuditLogView.vue";
+import DownloadCenterView from "../src/views/DownloadCenterView.vue";
 import SystemSettingsView from "../src/views/SystemSettingsView.vue";
 import SystemStatusView from "../src/views/SystemStatusView.vue";
 
@@ -263,6 +266,34 @@ describe("system console transport", () => {
 
     expect(normalizeSystemSettings(fresh).ems).toEqual(fresh.ems);
   });
+
+  it("applies contract string limits per settings patch field", async () => {
+    const put = vi
+      .spyOn(apiClient, "put")
+      .mockResolvedValue({ data: settingsPayload });
+
+    await updateSystemSettings({
+      wecom: { mode: "group_robot", webhook_url: "x".repeat(2_048) },
+    });
+    await updateSystemSettings({ smtp: { password: "y".repeat(4_096) } });
+    await updateSystemSettings({ sms: { app_secret: "z".repeat(4_096) } });
+
+    expect(put).toHaveBeenCalledTimes(3);
+    expect(() =>
+      updateSystemSettings({
+        wecom: { mode: "group_robot", webhook_url: "x".repeat(2_049) },
+      }),
+    ).toThrow(/webhook_url/i);
+    expect(() =>
+      updateSystemSettings({ smtp: { password: "y".repeat(4_097) } }),
+    ).toThrow(/password/i);
+    expect(() =>
+      updateSystemSettings({ sms: { app_secret: "z".repeat(4_097) } }),
+    ).toThrow(/app_secret/i);
+    expect(() =>
+      updateSystemSettings({ reconcile: { daily_at: "0".repeat(300) } }),
+    ).toThrow(/daily_at/i);
+  });
 });
 
 
@@ -409,5 +440,204 @@ describe("system status, settings, and audit views", () => {
 
     expect(load).not.toHaveBeenCalled();
     expect(wrapper.get("[role='alert']").text()).toContain("有效");
+  });
+
+  it("keeps the status hero neutral until the first health payload arrives", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const auth = useAuthStore();
+    auth.user = { username: "tong", role: "admin", display_name: "佟工" };
+    const store = useSystemStore();
+    vi.spyOn(store, "startStatus").mockResolvedValue();
+    vi.spyOn(store, "stopStatus").mockImplementation(() => {});
+    vi.spyOn(store, "loadSettings").mockResolvedValue();
+
+    const wrapper = mount(SystemStatusView, {
+      global: { plugins: [pinia] },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("状态加载中");
+    expect(wrapper.text()).toContain("正在载入系统状态");
+    expect(wrapper.text()).not.toContain("EMS 会话离线");
+
+    store.statusError = "系统状态暂不可用";
+    await nextTick();
+    expect(wrapper.text()).toContain("状态未知");
+    expect(wrapper.text()).toContain("系统状态暂不可用，正在自动重试");
+
+    store.health = {
+      ...health,
+      ems_session: {
+        ...health.ems_session,
+        online: false,
+        connected_since: null,
+        token_refreshed_at: null,
+      },
+    };
+    await nextTick();
+    expect(wrapper.text()).toContain("EMS 会话离线");
+
+    store.statusError = "";
+    store.health = health;
+    await nextTick();
+    expect(wrapper.text()).toContain("EMS 会话在线");
+  });
+
+  it("maps backend operational audit actions and locks pagination while loading", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const auth = useAuthStore();
+    auth.user = { username: "tong", role: "admin", display_name: "佟工" };
+    const store = useSystemStore();
+    const rows = [
+      "backfill",
+      "initialize",
+      "notify_test",
+      "webhook_test",
+    ].map((action, index) => ({
+      id: index + 1,
+      created_at: "2026-07-26T08:00:00Z",
+      username: "tong",
+      action,
+      object_type: null,
+      object_id: null,
+      before: null,
+      after: null,
+      client_ip: null,
+    }));
+    store.audit = { page: 1, page_size: 20, total: 4, items: rows };
+    store.auditLoaded = true;
+    vi.spyOn(store, "loadAudit").mockResolvedValue();
+
+    const wrapper = mount(AuditLogView, {
+      global: { plugins: [pinia] },
+    });
+    await flushPromises();
+
+    for (const label of [
+      "手动补数",
+      "首次初始化",
+      "渠道测试",
+      "Webhook 测试",
+    ]) {
+      expect(wrapper.text()).toContain(label);
+    }
+    const options = wrapper
+      .find("select")
+      .findAll("option")
+      .map((option) => option.text());
+    expect(options).toEqual(expect.arrayContaining([
+      "手动补数",
+      "首次初始化",
+      "渠道测试",
+      "Webhook 测试",
+    ]));
+    expect(options).not.toContain("通知配置");
+    expect(options).not.toContain("Webhook 配置");
+
+    store.audit = {
+      page: 2,
+      page_size: 1,
+      total: 3,
+      items: rows.slice(0, 1),
+    };
+    await nextTick();
+    const [previous, next] = wrapper.findAll(".audit-pagination button");
+    expect(previous.attributes("disabled")).toBeUndefined();
+    expect(next.attributes("disabled")).toBeUndefined();
+    store.auditLoading = true;
+    await nextTick();
+    expect(previous.attributes("disabled")).toBeDefined();
+    expect(next.attributes("disabled")).toBeDefined();
+  });
+
+  it("trims blank credentials and dedupes webhook ports before saving", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const auth = useAuthStore();
+    auth.user = { username: "tong", role: "admin", display_name: "佟工" };
+    const store = useSystemStore();
+    store.settings = settingsPayload;
+    store.settingsLoaded = true;
+    vi.spyOn(store, "loadSettings").mockResolvedValue();
+    const save = vi
+      .spyOn(store, "saveSettings")
+      .mockResolvedValue(settingsPayload);
+
+    const wrapper = mount(SystemSettingsView, {
+      global: { plugins: [pinia] },
+    });
+    await flushPromises();
+
+    await wrapper.get("input[name='ems-password']").setValue("   ");
+    await wrapper.get("input[name='smtp-password']").setValue("  \t");
+    await wrapper.findAll("textarea").at(-1).setValue("80, 443 443\n8080");
+    await wrapper.get("[data-action='save-settings']").trigger("click");
+    await flushPromises();
+
+    expect(save).toHaveBeenCalledOnce();
+    const patch = save.mock.calls[0][0];
+    expect(patch.ems).not.toHaveProperty("password");
+    expect(patch.smtp).not.toHaveProperty("password");
+    expect(patch.webhook.allowed_ports).toEqual([80, 443, 8080]);
+  });
+
+  it("rejects invalid webhook ports with a concrete message before saving", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const auth = useAuthStore();
+    auth.user = { username: "tong", role: "admin", display_name: "佟工" };
+    const store = useSystemStore();
+    store.settings = settingsPayload;
+    store.settingsLoaded = true;
+    vi.spyOn(store, "loadSettings").mockResolvedValue();
+    const save = vi
+      .spyOn(store, "saveSettings")
+      .mockResolvedValue(settingsPayload);
+
+    const wrapper = mount(SystemSettingsView, {
+      global: { plugins: [pinia] },
+    });
+    await flushPromises();
+
+    const ports = wrapper.findAll("textarea").at(-1);
+    await ports.setValue("80, abc");
+    await wrapper.get("[data-action='save-settings']").trigger("click");
+    await flushPromises();
+
+    expect(save).not.toHaveBeenCalled();
+    expect(store.settingsError).toContain("端口");
+    expect(wrapper.get("[role='alert']").text()).toContain("1–65535");
+
+    await ports.setValue("   ");
+    await wrapper.get("[data-action='save-settings']").trigger("click");
+    await flushPromises();
+
+    expect(save).not.toHaveBeenCalled();
+    expect(store.settingsError).toContain("至少 1 个");
+  });
+
+  it("shows a download placeholder until the first export fetch resolves", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useExportStore();
+    vi.spyOn(store, "start").mockImplementation(async () => {
+      store.loading = true;
+    });
+    vi.spyOn(store, "stop").mockImplementation(() => {});
+
+    const wrapper = mount(DownloadCenterView, {
+      global: { plugins: [pinia] },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("正在载入导出任务");
+    expect(wrapper.text()).not.toContain("暂无导出任务");
+
+    store.loading = false;
+    store.initialized = true;
+    await nextTick();
+    expect(wrapper.text()).toContain("暂无导出任务");
   });
 });

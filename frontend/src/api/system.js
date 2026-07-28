@@ -68,6 +68,12 @@ const PATCH_FIELDS = {
   smtp: new Set(["host", "port", "user", "password", "from"]),
   sms: new Set(["base_url", "app_key", "app_secret"]),
 };
+// openapi.yaml SettingsPatch：密钥/地址类字段放宽，其余字符串保持 256。
+const PATCH_STRING_LIMITS = {
+  "wecom.webhook_url": 2_048,
+  "smtp.password": 4_096,
+  "sms.app_secret": 4_096,
+};
 
 
 export function fetchSystemHealth() {
@@ -606,7 +612,7 @@ function settingsPatch(raw) {
       } else if (typeof value === "boolean") {
         bool(value, field);
       } else if (typeof value === "string") {
-        string(value, field, 1, 256);
+        string(value, field, 1, PATCH_STRING_LIMITS[`${key}.${field}`] ?? 256);
       } else if (!Array.isArray(value)) {
         throw new TypeError("invalid system settings");
       }

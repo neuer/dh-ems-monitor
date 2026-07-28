@@ -319,7 +319,7 @@ onBeforeUnmount(() => {
             机房热力总览 · 冷通道温度分布
             <small>{{ snapshot?.room?.name ?? "暂无可用房间" }}</small>
           </strong>
-          <span>20℃ <i /> 33℃</span>
+          <span>20℃ <i /> 32℃</span>
         </header>
         <div>
           <span

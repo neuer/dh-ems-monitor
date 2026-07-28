@@ -18,7 +18,7 @@ export function formatInterruptionDuration(commSince, now = Date.now()) {
 </script>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import SpaceTree from "../components/base/SpaceTree.vue";
@@ -118,6 +118,16 @@ onMounted(() => {
   void store.start();
 });
 
+// 同路由前进/后退时同步筛选；手动筛选不改路由，不会与此回写打架。
+watch(
+  () => route.query,
+  () => {
+    if (route.name !== "topology") return;
+    applyRouteFilters();
+    void store.loadDevices();
+  },
+);
+
 onBeforeUnmount(() => {
   window.clearInterval(clockTimer);
   store.stop();
@@ -210,7 +220,7 @@ onBeforeUnmount(() => {
               <option value="0">通信中断</option>
             </select>
           </label>
-          <UiButton type="submit" variant="primary" :loading="store.loading">
+          <UiButton type="submit" variant="primary" :loading="store.filtering">
             查询
           </UiButton>
           <UiButton v-if="store.hasFilters" type="button" variant="ghost" @click="resetFilters">
@@ -292,7 +302,7 @@ onBeforeUnmount(() => {
             <span>
               20℃
               <i aria-hidden="true" />
-              33℃
+              32℃
             </span>
           </div>
           <div class="asset-heatmap__empty">

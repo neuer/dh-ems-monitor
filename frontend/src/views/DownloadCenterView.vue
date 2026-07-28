@@ -174,6 +174,13 @@ function formatTime(value) {
           </button>
         </div>
       </div>
+      <p
+        v-else-if="!store.initialized && store.loading"
+        class="download-empty"
+        role="status"
+      >
+        正在载入导出任务…
+      </p>
       <p v-else class="download-empty">
         暂无导出任务。可从历史趋势或历史告警页面创建。
       </p>

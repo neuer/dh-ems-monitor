@@ -9,6 +9,8 @@ import { REALTIME_EVENT } from "../api/realtime.js";
 
 const REALTIME_REFRESH_MS = 300;
 const SNAPSHOT_POLL_MS = 30_000;
+// 空间树（含 deviceCount）低频刷新：每 10 次设备轮询带一次。
+const TREE_REFRESH_TICKS = 10;
 
 export const useAssetsStore = defineStore("assets", {
   state: () => ({
@@ -32,10 +34,12 @@ export const useAssetsStore = defineStore("assets", {
     knownDeviceTypes: [],
     initialized: false,
     loading: false,
+    filtering: false,
     error: "",
     stopped: true,
     requestGeneration: 0,
     deviceRequestId: 0,
+    pollTicks: 0,
     realtimeTimer: null,
     pollTimer: null,
     eventHandler: null,
@@ -61,7 +65,11 @@ export const useAssetsStore = defineStore("assets", {
       this.eventHandler = (event) => this.onRealtimeEvent(event);
       window.addEventListener(REALTIME_EVENT, this.eventHandler);
       this.pollTimer = window.setInterval(() => {
-        void this.loadDevices(generation);
+        this.pollTicks += 1;
+        void this.loadDevices(generation, { silent: true });
+        if (this.pollTicks % TREE_REFRESH_TICKS === 0) {
+          void this.refreshTree(generation);
+        }
       }, SNAPSHOT_POLL_MS);
       if (!this.initialized) {
         await this.load(generation);
@@ -85,6 +93,8 @@ export const useAssetsStore = defineStore("assets", {
       }
       this.eventHandler = null;
       this.loading = false;
+      this.filtering = false;
+      this.pollTicks = 0;
     },
     async load(generation = this.requestGeneration) {
       this.loading = true;
@@ -114,11 +124,15 @@ export const useAssetsStore = defineStore("assets", {
         }
       }
     },
-    async loadDevices(generation = this.requestGeneration) {
+    async loadDevices(
+      generation = this.requestGeneration,
+      { silent = false } = {},
+    ) {
       if (generation !== this.requestGeneration || this.stopped) return;
       const requestId = this.deviceRequestId + 1;
       this.deviceRequestId = requestId;
       this.loading = true;
+      if (!silent) this.filtering = true;
       try {
         const page = await fetchDevices({
           page: this.page,
@@ -141,7 +155,7 @@ export const useAssetsStore = defineStore("assets", {
         );
         if (page.page > lastPage) {
           this.page = lastPage;
-          await this.loadDevices(generation);
+          await this.loadDevices(generation, { silent });
           return;
         }
         this.applyDevicePage(page);
@@ -161,7 +175,17 @@ export const useAssetsStore = defineStore("assets", {
           !this.stopped
         ) {
           this.loading = false;
+          if (!silent) this.filtering = false;
         }
+      }
+    },
+    async refreshTree(generation = this.requestGeneration) {
+      try {
+        const tree = await fetchSpaceTree();
+        if (generation !== this.requestGeneration || this.stopped) return;
+        this.tree = tree;
+      } catch {
+        // 低频静默刷新失败时保留现有空间树
       }
     },
     applyDevicePage(payload) {
@@ -237,7 +261,7 @@ export const useAssetsStore = defineStore("assets", {
       window.clearTimeout(this.realtimeTimer);
       const generation = this.requestGeneration;
       this.realtimeTimer = window.setTimeout(() => {
-        void this.loadDevices(generation);
+        void this.loadDevices(generation, { silent: true });
       }, REALTIME_REFRESH_MS);
     },
   },

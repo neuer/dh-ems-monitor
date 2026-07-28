@@ -12,6 +12,13 @@ import {
   takeExpiringToken,
 } from "../api/session.js";
 
+import { resetDomainStores } from "./reset.js";
+
+// In-flight guards shared across store instances so App.vue and the router
+// guard cannot double-fire bootstrap/logout for the same session.
+let bootstrapPromise = null;
+let logoutPromise = null;
+
 export const useAuthStore = defineStore("auth", {
   state: () => ({
     initialized: false,
@@ -21,19 +28,30 @@ export const useAuthStore = defineStore("auth", {
   }),
   actions: {
     async bootstrap() {
-      const token = getSessionToken();
-      if (!token) {
-        this.initialized = true;
-        return;
+      if (!bootstrapPromise) {
+        bootstrapPromise = (async () => {
+          const token = getSessionToken();
+          if (!token) {
+            this.initialized = true;
+            return;
+          }
+          try {
+            this.user = await fetchCurrentUser();
+          } catch (error) {
+            // Only a 401 proves the session is gone; transient failures
+            // (network, 5xx) must keep the token for the next retry.
+            if (error?.response?.status === 401) {
+              clearSessionToken();
+              this.user = null;
+            }
+          } finally {
+            this.initialized = true;
+          }
+        })().finally(() => {
+          bootstrapPromise = null;
+        });
       }
-      try {
-        this.user = await fetchCurrentUser();
-      } catch {
-        clearSessionToken();
-        this.user = null;
-      } finally {
-        this.initialized = true;
-      }
+      await bootstrapPromise;
     },
     async login(username, password) {
       this.busy = true;
@@ -51,11 +69,19 @@ export const useAuthStore = defineStore("auth", {
       }
     },
     async logout() {
-      const token = getSessionToken() || takeExpiringToken();
-      await revokeSession(token);
-      clearSessionToken();
-      this.user = null;
-      this.error = "";
+      if (!logoutPromise) {
+        logoutPromise = (async () => {
+          const token = getSessionToken() || takeExpiringToken();
+          await revokeSession(token);
+          clearSessionToken();
+          this.user = null;
+          this.error = "";
+          resetDomainStores();
+        })().finally(() => {
+          logoutPromise = null;
+        });
+      }
+      await logoutPromise;
     },
   },
 });

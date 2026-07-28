@@ -19,7 +19,12 @@ export function clearSessionToken() {
 export function expireSession() {
   // Capture token before clear so logout can still revoke jti (#46).
   const token = getSessionToken();
-  if (token) {
+  const expiring = window.sessionStorage.getItem("dcm.jwt.expiring");
+  // Idempotent: once the token is gone and logout already consumed the
+  // expiring copy, further 401s are noise and must not re-dispatch.
+  if (!token && !expiring) return;
+  // Keep the first captured token: it is the session still being revoked.
+  if (token && !expiring) {
     window.sessionStorage.setItem("dcm.jwt.expiring", token);
   }
   clearSessionToken();

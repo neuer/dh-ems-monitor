@@ -25,12 +25,12 @@ export async function fetchCurrentUser() {
 }
 
 export async function revokeSession(token) {
+  // No token means nothing to revoke; the backend answers 401 anyway.
+  if (typeof token !== "string" || token.length === 0) return;
   try {
-    const headers =
-      typeof token === "string" && token.length > 0
-        ? { Authorization: `Bearer ${token}` }
-        : undefined;
-    await apiClient.post("/auth/logout", null, { headers });
+    await apiClient.post("/auth/logout", null, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
   } catch {
     // Best-effort server revoke; client always clears local token.
   }

@@ -17,7 +17,14 @@ apiClient.interceptors.request.use((config) => {
 apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error?.response?.status === 401) expireSession();
+    if (error?.response?.status === 401) {
+      const url = error.config?.url ?? "";
+      // Login/logout 401s are credential feedback, not session expiry;
+      // expiring here would loop (logout -> 401 -> expire -> logout).
+      if (!url.includes("/auth/login") && !url.includes("/auth/logout")) {
+        expireSession();
+      }
+    }
     return Promise.reject(error);
   },
 );

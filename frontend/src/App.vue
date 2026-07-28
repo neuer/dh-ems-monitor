@@ -1,7 +1,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted } from "vue";
 
-import { SESSION_EXPIRED_EVENT } from "./api/session.js";
+import { SESSION_EXPIRED_EVENT, getSessionToken } from "./api/session.js";
 import AppShell from "./components/shell/AppShell.vue";
 import { useAuthStore } from "./stores/auth.js";
 import LoginView from "./views/LoginView.vue";
@@ -9,6 +9,9 @@ import LoginView from "./views/LoginView.vue";
 const auth = useAuthStore();
 
 function sessionExpired() {
+  // Expiry events can arrive after the session is already gone (e.g. a
+  // late 401 racing logout); without a live session there is nothing to do.
+  if (!auth.user && !getSessionToken()) return;
   void auth.logout();
 }
 

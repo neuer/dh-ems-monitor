@@ -3,11 +3,13 @@ import {
   computed,
   onBeforeUnmount,
   onMounted,
+  ref,
 } from "vue";
 import { useRouter } from "vue-router";
 
 import TrendChart from "../components/base/TrendChart.vue";
 import { useStatisticsStore } from "../stores/statistics.js";
+import { toShanghaiInput } from "../stores/trends.js";
 
 
 defineOptions({ name: "StatisticsView" });
@@ -38,6 +40,14 @@ const RANGE_OPTIONS = [
 
 const store = useStatisticsStore();
 const router = useRouter();
+// Custom range drafts: the store window only changes after 应用 succeeds,
+// so polling and the Top10 history jump keep using the last applied window.
+const customStartDraft = ref("");
+const customEndDraft = ref("");
+const customEditing = ref(false);
+const showCustomForm = computed(
+  () => customEditing.value || store.range === "custom",
+);
 
 const byTypes = computed(() =>
   Object.entries(store.stats?.by_type || {})
@@ -100,25 +110,39 @@ const chartLabel = computed(() => {
 });
 
 onMounted(() => {
+  if (store.range === "custom") {
+    seedCustomDrafts();
+  }
   void store.start();
 });
 onBeforeUnmount(() => store.stop());
 
-async function selectRange(range) {
+function rangeActive(value) {
+  return value === "custom"
+    ? showCustomForm.value
+    : !customEditing.value && store.range === value;
+}
+
+function seedCustomDrafts(now = Date.now()) {
+  customStartDraft.value =
+    store.customStart || toShanghaiInput(now - 30 * 24 * 60 * 60 * 1_000);
+  customEndDraft.value = store.customEnd || toShanghaiInput(now);
+}
+
+function selectRange(range) {
   if (range === "custom") {
-    if (!store.customStart || !store.customEnd) {
-      store.setDefaultCustomRange();
-    }
-    store.range = "custom";
+    seedCustomDrafts();
+    customEditing.value = true;
     return;
   }
-  await store.setPresetRange(range);
+  customEditing.value = false;
+  void store.setPresetRange(range);
 }
 
 function applyCustomRange() {
   void store.applyCustomRange({
-    start: store.customStart,
-    end: store.customEnd,
+    start: customStartDraft.value,
+    end: customEndDraft.value,
   });
 }
 
@@ -176,8 +200,8 @@ function levelPercentage(level) {
             v-for="option in RANGE_OPTIONS"
             :key="option.value"
             type="button"
-            :class="{ active: store.range === option.value }"
-            :aria-pressed="store.range === option.value"
+            :class="{ active: rangeActive(option.value) }"
+            :aria-pressed="rangeActive(option.value)"
             @click="selectRange(option.value)"
           >
             {{ option.name }}
@@ -196,7 +220,7 @@ function levelPercentage(level) {
     </section>
 
     <form
-      v-if="store.range === 'custom'"
+      v-if="showCustomForm"
       class="statistics-custom"
       aria-label="自定义统计时间"
       @submit.prevent="applyCustomRange"
@@ -204,7 +228,7 @@ function levelPercentage(level) {
       <label>
         <span>开始（上海时间）</span>
         <input
-          v-model="store.customStart"
+          v-model="customStartDraft"
           type="datetime-local"
           required
         >
@@ -213,7 +237,7 @@ function levelPercentage(level) {
       <label>
         <span>结束（上海时间）</span>
         <input
-          v-model="store.customEnd"
+          v-model="customEndDraft"
           type="datetime-local"
           required
         >

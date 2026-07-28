@@ -172,6 +172,11 @@ export function mergeOverviewEvents(snapshot, events) {
       continue;
     }
     const current = alarms.get(event.data.guid);
+    // An update for an unknown guid would spread `undefined` into a
+    // skeleton alarm row; only brand-new "alarm" events may create rows.
+    if (!current && event.type === "update") {
+      continue;
+    }
     if (
       !current ||
       alarmBusinessTime(event.data) >= alarmBusinessTime(current)

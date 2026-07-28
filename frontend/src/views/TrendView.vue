@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import {
@@ -10,7 +10,11 @@ import { buildPointChartOption } from "../charts/pointChart.js";
 import StatusDot from "../components/base/StatusDot.vue";
 import TrendChart from "../components/base/TrendChart.vue";
 import { useExportStore } from "../stores/exports.js";
-import { useTrendStore } from "../stores/trends.js";
+import {
+  MAX_SELECTED_POINTS,
+  toShanghaiInput,
+  useTrendStore,
+} from "../stores/trends.js";
 import { useMobileRefresh } from "../utils/mobileGestures.js";
 
 defineOptions({ name: "TrendView" });
@@ -25,6 +29,18 @@ const rangeOptions = [
   { value: "30d", label: "近 30 天" },
   { value: "custom", label: "自定义" },
 ];
+
+// Custom range drafts: the store window only changes after 应用 succeeds,
+// so polling and exports never see a half-edited datetime.
+const customStartDraft = ref("");
+const customEndDraft = ref("");
+const customEditing = ref(false);
+const showCustomForm = computed(
+  () => customEditing.value || store.range === "custom",
+);
+const selectionLimitReached = computed(
+  () => store.selectedPointIds.length >= MAX_SELECTED_POINTS,
+);
 
 const selectedPoints = computed(() =>
   store.selectedPointIds
@@ -63,21 +79,32 @@ async function togglePoint(pointId) {
   });
 }
 
-async function selectRange(range) {
+function rangeActive(value) {
+  return value === "custom"
+    ? showCustomForm.value
+    : !customEditing.value && store.range === value;
+}
+
+function seedCustomDrafts(now = Date.now()) {
+  customStartDraft.value =
+    store.customStart || toShanghaiInput(now - 24 * 60 * 60 * 1_000);
+  customEndDraft.value = store.customEnd || toShanghaiInput(now);
+}
+
+function selectRange(range) {
   if (range === "custom") {
-    if (!store.customStart || !store.customEnd) {
-      store.setDefaultCustomRange();
-    }
-    store.range = "custom";
+    seedCustomDrafts();
+    customEditing.value = true;
     return;
   }
-  await store.setPresetRange(range);
+  customEditing.value = false;
+  void store.setPresetRange(range);
 }
 
 async function applyCustomRange() {
   await store.applyCustomRange({
-    start: store.customStart,
-    end: store.customEnd,
+    start: customStartDraft.value,
+    end: customEndDraft.value,
   });
 }
 
@@ -129,13 +156,19 @@ async function queueExport() {
 useMobileRefresh(() => store.refresh());
 
 onMounted(() => {
+  if (store.range === "custom") {
+    seedCustomDrafts();
+  }
   void store.start({
     deviceId: queryValue(route.query.device),
     pointId: queryValue(route.query.point),
   });
 });
 
-onBeforeUnmount(() => store.stop());
+onBeforeUnmount(() => {
+  exportStore.clearError();
+  store.stop();
+});
 </script>
 
 <template>
@@ -168,8 +201,8 @@ onBeforeUnmount(() => store.stop());
             v-for="option in rangeOptions"
             :key="option.value"
             type="button"
-            :class="{ active: store.range === option.value }"
-            :aria-pressed="store.range === option.value"
+            :class="{ active: rangeActive(option.value) }"
+            :aria-pressed="rangeActive(option.value)"
             @click="selectRange(option.value)"
           >
             {{ option.label }}
@@ -194,7 +227,7 @@ onBeforeUnmount(() => store.stop());
       </div>
 
       <form
-        v-if="store.range === 'custom'"
+        v-if="showCustomForm"
         class="trend-custom"
         aria-label="自定义趋势时间"
         @submit.prevent="applyCustomRange"
@@ -202,7 +235,7 @@ onBeforeUnmount(() => store.stop());
         <label>
           <span>开始（上海时间）</span>
           <input
-            v-model="store.customStart"
+            v-model="customStartDraft"
             type="datetime-local"
             required
           />
@@ -211,7 +244,7 @@ onBeforeUnmount(() => store.stop());
         <label>
           <span>结束（上海时间）</span>
           <input
-            v-model="store.customEnd"
+            v-model="customEndDraft"
             type="datetime-local"
             required
           />
@@ -239,12 +272,20 @@ onBeforeUnmount(() => store.stop());
             :aria-pressed="
               store.selectedPointIds.includes(point.resource_id)
             "
+            :disabled="
+              selectionLimitReached
+              && !store.selectedPointIds.includes(point.resource_id)
+            "
             @click="togglePoint(point.resource_id)"
           >
             <i :style="{ background: pointColor(point) }" />
             {{ point.name }}
           </button>
         </div>
+        <small
+          v-if="selectionLimitReached"
+          class="trend-chips__hint"
+        >最多同时选择 {{ MAX_SELECTED_POINTS }} 个测点</small>
       </div>
     </section>
 
@@ -439,6 +480,19 @@ onBeforeUnmount(() => store.stop());
   border-color: var(--color-primary);
   background: var(--color-primary-soft);
   color: var(--color-primary-hover);
+}
+
+.trend-chips button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.trend-chips__hint {
+  flex: none;
+  align-self: center;
+  color: var(--color-faint);
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .trend-chips i {

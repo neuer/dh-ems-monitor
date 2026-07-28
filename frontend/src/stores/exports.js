@@ -115,10 +115,23 @@ export const useExportStore = defineStore("exports", {
       try {
         await downloadExportJob(job);
         return true;
-      } catch {
-        this.actionError = "文件不可用或已过期";
+      } catch (error) {
+        this.actionError = downloadErrorText(error);
         return false;
       }
     },
+    clearError() {
+      this.actionError = "";
+    },
   },
 });
+
+function downloadErrorText(error) {
+  if (error?.exportReason === "expired") {
+    return "导出文件已过期或已被清理，请重新创建导出任务";
+  }
+  if (error?.exportReason === "pending") {
+    return "导出任务尚未完成，请稍后重试";
+  }
+  return "文件不可用或已过期";
+}

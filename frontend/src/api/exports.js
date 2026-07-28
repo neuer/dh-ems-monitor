@@ -32,13 +32,18 @@ export async function downloadExportJob(job) {
   if (normalized.status !== "success" || isExportExpired(normalized)) {
     throw new TypeError("export file is not available");
   }
-  const response = await apiClient.get(
-    `/exports/${normalized.id}/download`,
-    {
-      responseType: "blob",
-      timeout: 120_000,
-    },
-  );
+  let response;
+  try {
+    response = await apiClient.get(
+      `/exports/${normalized.id}/download`,
+      {
+        responseType: "blob",
+        timeout: 120_000,
+      },
+    );
+  } catch (error) {
+    throw await downloadFailure(error);
+  }
   const disposition = response.headers?.["content-disposition"];
   const filename = downloadFilename(
     disposition,
@@ -59,8 +64,51 @@ export async function downloadExportJob(job) {
     anchor.click();
     anchor.remove();
   } finally {
-    URL.revokeObjectURL(url);
+    // Revoking synchronously can cancel the download before it starts.
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   }
+}
+
+
+async function downloadFailure(error) {
+  const status = error?.response?.status;
+  let detail = null;
+  const body = error?.response?.data;
+  if (typeof Blob !== "undefined" && body instanceof Blob) {
+    try {
+      const parsed = JSON.parse(await blobText(body));
+      if (
+        typeof parsed?.detail === "string"
+        && parsed.detail.length > 0
+        && parsed.detail.length <= 512
+      ) {
+        detail = parsed.detail;
+      }
+    } catch {
+      // Non-JSON error body; fall through to the status-based reason.
+    }
+  }
+  const failure = new Error(detail || "export download failed");
+  failure.exportReason = status === 404
+    ? "expired"
+    : status === 409
+      ? "pending"
+      : "failed";
+  return failure;
+}
+
+
+function blobText(body) {
+  if (typeof body.text === "function") {
+    return body.text();
+  }
+  // jsdom's Blob predates Blob#text; FileReader is the compatible path.
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(body);
+  });
 }
 
 
@@ -265,7 +313,7 @@ function downloadFilename(disposition, fallback) {
 function awareTime(value, field) {
   if (
     typeof value !== "string"
-    || !/(?:Z|[+-]\d{2}:\d{2})$/u.test(value)
+    || !/(?:[zZ]|[+-]\d{2}:\d{2})$/u.test(value)
   ) {
     throw new TypeError(`invalid export ${field}`);
   }

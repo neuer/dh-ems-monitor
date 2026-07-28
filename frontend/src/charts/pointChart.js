@@ -1,3 +1,8 @@
+import {
+  formatShanghaiDateTime,
+  formatShanghaiTick,
+} from "../utils/time.js";
+
 const SOURCE_LABELS = {
   realtime: "实时",
   backfill: "补数",
@@ -5,6 +10,9 @@ const SOURCE_LABELS = {
   aggregate: "聚合",
 };
 
+// Alarm level palette. ECharts options cannot read CSS custom properties at
+// runtime, so these literals intentionally duplicate the --level-1..5 tokens
+// in styles/tokens.css; keep both sides in sync when recoloring.
 const LEVEL_COLORS = {
   1: "#e5322f",
   2: "#f5701a",
@@ -20,6 +28,14 @@ export function buildPointChartOption(point, series) {
   const color = point.spot_type === 2 ? "#6b5bd0" : "#0f9d8f";
   const runs = sourceRuns(series.points, point.spot_type === 2);
   const thresholds = thresholdLines(point.event_rules);
+  const timestamps = series.points.map((sample) => sample.timestamp);
+  const spanMs = timestamps.length > 1
+    ? Math.max(...timestamps) - Math.min(...timestamps)
+    : 0;
+  const formatValue = (value) =>
+    point.spot_type === 2
+      ? point.mapperValues?.[String(value)] ?? String(value)
+      : `${value}${point.unit ? ` ${point.unit}` : ""}`;
   const markLine =
     thresholds.length === 0
       ? undefined
@@ -59,10 +75,28 @@ export function buildPointChartOption(point, series) {
           opacity: 0.55,
         },
       },
-      valueFormatter: (value) =>
-        point.spot_type === 2
-          ? point.mapperValues?.[String(value)] ?? String(value)
-          : `${value}${point.unit ? ` ${point.unit}` : ""}`,
+      // ECharts defaults render time-axis tooltips in the browser timezone;
+      // the platform contract is Asia/Shanghai everywhere.
+      formatter(params) {
+        const items = (Array.isArray(params) ? params : [params]).filter(
+          (item) =>
+            Array.isArray(item.value) &&
+            item.value[1] !== null &&
+            item.value[1] !== undefined,
+        );
+        if (items.length === 0) return "";
+        const timestamp = Number(items[0].axisValue ?? items[0].value[0]);
+        const title = Number.isFinite(timestamp)
+          ? formatShanghaiDateTime(new Date(timestamp))
+          : "";
+        return [
+          title,
+          ...items.map(
+            (item) =>
+              `${item.marker}${item.seriesName}：${formatValue(item.value[1])}`,
+          ),
+        ].join("<br/>");
+      },
     },
     xAxis: {
       type: "time",
@@ -74,6 +108,9 @@ export function buildPointChartOption(point, series) {
         fontFamily: "JetBrains Mono",
         fontSize: 10,
         hideOverlap: true,
+        // Explicit Asia/Shanghai ticks; the default would follow the
+        // browser-local timezone.
+        formatter: (value) => formatShanghaiTick(value, spanMs),
       },
       splitLine: { show: false },
     },
@@ -147,22 +184,28 @@ function sourceRuns(samples, discrete) {
       },
     ];
   }
+  // The first sample opens a run with its own source; when the source
+  // changes, the boundary sample is repeated into the new run so segments
+  // stay visually connected without stealing the first point's origin.
   const runs = [];
-  let current = null;
+  let current = {
+    source: samples[0].src || "aggregate",
+    data: [dataPoint(samples[0])],
+  };
   for (let index = 1; index < samples.length; index += 1) {
-    const previous = samples[index - 1];
     const sample = samples[index];
     const source = sample.src || "aggregate";
-    if (!current || current.source !== source) {
+    if (current.source !== source) {
+      runs.push(current);
       current = {
         source,
-        data: [dataPoint(previous), dataPoint(sample)],
+        data: [dataPoint(samples[index - 1]), dataPoint(sample)],
       };
-      runs.push(current);
       continue;
     }
     current.data.push(dataPoint(sample));
   }
+  runs.push(current);
   return runs;
 }
 

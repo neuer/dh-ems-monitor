@@ -32,6 +32,8 @@ export const useDeviceStore = defineStore("device-detail", {
     loading: false,
     seriesLoading: false,
     error: "",
+    seriesError: "",
+    droppedInvalidPoints: 0,
     realtime: "disconnected",
     initialized: false,
     stopped: true,
@@ -60,6 +62,7 @@ export const useDeviceStore = defineStore("device-detail", {
       this.stopped = false;
       this.loading = true;
       this.error = "";
+      this.seriesError = "";
       if (!token) {
         this.loading = false;
         this.error = "登录已失效，请重新登录";
@@ -158,6 +161,7 @@ export const useDeviceStore = defineStore("device-detail", {
         if (generation !== this.generation || this.stopped) return;
         this.device = snapshot.device;
         this.points = snapshot.points;
+        this.droppedInvalidPoints += snapshot.droppedInvalidPoints;
         this.selectedPointId =
           snapshot.points.some(
             (point) => point.resource_id === pointHint,
@@ -173,6 +177,8 @@ export const useDeviceStore = defineStore("device-detail", {
         this.bufferedEvents = [];
         this.initialized = true;
         this.loading = false;
+        // Only snapshot-class errors are cleared here; a curve failure is
+        // reported through seriesError and must survive the snapshot sync.
         this.error = "";
         this.realtime = "live";
         this.reconnectDelayMs = 1_000;
@@ -200,6 +206,7 @@ export const useDeviceStore = defineStore("device-detail", {
     applyEvent(event) {
       const merged = mergeDeviceValues(this.points, event);
       this.points = merged.points;
+      this.droppedInvalidPoints += merged.dropped;
       if (this.device) {
         this.device = {
           ...this.device,
@@ -244,7 +251,6 @@ export const useDeviceStore = defineStore("device-detail", {
       const cutoff = Date.now() - RANGE_MS[this.range];
       this.series = {
         ...this.series,
-        granularity: "raw",
         points: next
           .filter((item) => item.timestamp >= cutoff)
           .slice(-10_000),
@@ -287,6 +293,10 @@ export const useDeviceStore = defineStore("device-detail", {
       this.series = null;
       this.loading = true;
       this.error = "";
+      this.seriesError = "";
+      // The new device has not synced yet; without this reset a reconnect
+      // would be misreported as "stale" instead of "disconnected".
+      this.initialized = false;
       this.openSocket(token, generation, null);
     },
     async selectPoint(pointId) {
@@ -333,6 +343,7 @@ export const useDeviceStore = defineStore("device-detail", {
           !this.stopped
         ) {
           this.series = series;
+          this.seriesError = "";
         }
       } catch {
         if (
@@ -340,7 +351,7 @@ export const useDeviceStore = defineStore("device-detail", {
           requestId === this.seriesRequestId &&
           !this.stopped
         ) {
-          this.error = "测点曲线暂时不可用";
+          this.seriesError = "测点曲线暂时不可用";
         }
       } finally {
         if (
@@ -377,6 +388,7 @@ export const useDeviceStore = defineStore("device-detail", {
         if (generation !== this.generation || this.stopped) return;
         this.device = snapshot.device;
         this.points = snapshot.points;
+        this.droppedInvalidPoints += snapshot.droppedInvalidPoints;
         for (const event of buffered) this.applyEvent(event);
         this.bufferedEvents = [];
         this.error = "";

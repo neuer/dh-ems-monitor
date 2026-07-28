@@ -237,6 +237,9 @@ export const useOverviewStore = defineStore("overview", {
       }
       if (this.snapshot) {
         this.snapshot = mergeOverviewEvents(this.snapshot, [event]);
+        // A successful live merge proves the channel is healthy again; do
+        // not let a failed snapshot poll linger until the next 30s refresh.
+        this.error = "";
         this.syncInterface();
       }
       this.scheduleRefresh();

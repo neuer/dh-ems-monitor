@@ -114,6 +114,58 @@ describe("alarm statistics transport", () => {
       daily: [stats.daily[0], stats.daily[2]],
     })).toThrow(/daily/i);
   });
+
+  it("accepts backend half-even rounded percentages and lowercase z", () => {
+    const halfEven = {
+      ...stats,
+      total: 32,
+      by_level: { 1: 32, 2: 0, 3: 0, 4: 0, 5: 0 },
+      by_type: { 2: 32 },
+      top_devices: [
+        {
+          resource_id: "0_0001",
+          name: "1# UPS",
+          count: 1,
+          percentage: 3.12,
+        },
+      ],
+      top_points: [],
+      daily: stats.daily.map((item, index) => ({
+        date: item.date,
+        by_level: { 1: index === 0 ? 32 : 0, 2: 0, 3: 0, 4: 0, 5: 0 },
+      })),
+    };
+
+    const normalized = normalizeAlarmStatistics(halfEven);
+    expect(normalized.top_devices[0].percentage).toBe(3.12);
+    expect(() =>
+      normalizeAlarmStatistics({
+        ...halfEven,
+        top_devices: [
+          { resource_id: "0_0001", name: "1# UPS", count: 1, percentage: 101 },
+        ],
+      }),
+    ).toThrow(/top devices/i);
+
+    const get = vi.spyOn(apiClient, "get").mockResolvedValueOnce({
+      data: stats,
+    });
+    return expect(
+      fetchAlarmStatistics({
+        begin: "2026-07-01T00:00:00.000z",
+        end: END,
+        includeSilenced: false,
+      }),
+    ).resolves.toMatchObject({ total: 8 }).then(() => {
+      expect(get).toHaveBeenCalledWith("/alarms/stats", {
+        params: {
+          from: "2026-07-01T00:00:00.000z",
+          to: END,
+          include_silenced: false,
+        },
+      });
+    });
+  });
 });
 
 
@@ -233,6 +285,55 @@ describe("statistics store and view", () => {
         include_silenced: "false",
       },
     });
+  });
+
+  it("keeps the applied statistics window until the custom draft is applied", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useStatisticsStore();
+    store.stats = normalizeAlarmStatistics(stats);
+    store.initialized = true;
+    store.range = "30d";
+    vi.spyOn(store, "start").mockResolvedValue();
+    vi.spyOn(store, "stop").mockImplementation(() => {});
+    const apply = vi
+      .spyOn(store, "applyCustomRange")
+      .mockResolvedValue(true);
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/statistics", name: "statistics", component: StatisticsView },
+      ],
+    });
+    await router.push("/statistics");
+    await router.isReady();
+    const wrapper = mount(StatisticsView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: { TrendChart: { template: "<div />" } },
+      },
+    });
+    await flushPromises();
+
+    const customButton = wrapper
+      .findAll(".statistics-segments button")
+      .find((button) => button.text().includes("自定义"));
+    await customButton.trigger("click");
+
+    expect(store.range).toBe("30d");
+    const form = wrapper.get("form.statistics-custom");
+    const inputs = form.findAll("input");
+    await inputs[0].setValue("2026-07-01T08:00");
+    await inputs[1].setValue("2026-07-04T08:00");
+    expect(store.range).toBe("30d");
+    await form.trigger("submit");
+
+    expect(apply).toHaveBeenCalledWith({
+      start: "2026-07-01T08:00",
+      end: "2026-07-04T08:00",
+    });
+    wrapper.unmount();
   });
 
   it("hydrates the history filters carried by a Top10 jump", () => {

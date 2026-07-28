@@ -223,7 +223,7 @@ afterEach(() => {
 describe("device detail transport and chart contract", () => {
   it("normalizes the read-only point contract and formats DI through mapper", () => {
     const normalizedDevice = normalizeDeviceDetail(device);
-    const normalized = normalizeDevicePoints(points, "dev-1");
+    const normalized = normalizeDevicePoints(points, "dev-1").points;
 
     expect(normalizedDevice.point_count).toBe(3);
     expect(formatPointValue(normalized[0])).toMatchObject({
@@ -251,24 +251,69 @@ describe("device detail transport and chart contract", () => {
         "dev-1",
       ),
     ).toThrow(/duplicate/i);
-    expect(() =>
-      normalizeDevicePoints(
-        [
-          {
-            ...points[0],
-            realtime: {
-              value: "NaN",
-              save_time: "2026-07-26T01:59:50Z",
-            },
+  });
+
+  it("drops invalid snapshot realtime values per point and counts them", () => {
+    const result = normalizeDevicePoints(
+      [
+        points[0],
+        {
+          ...points[1],
+          realtime: {
+            value: "NaN",
+            save_time: "2026-07-26T01:59:50Z",
           },
-        ],
-        "dev-1",
-      ),
-    ).toThrow(/realtime/i);
+        },
+        {
+          ...points[2],
+          realtime: {
+            value: "",
+            save_time: "not-a-time",
+          },
+        },
+      ],
+      "dev-1",
+    );
+
+    expect(result.dropped).toBe(2);
+    expect(result.points[0].realtime?.value).toBe("82.44");
+    expect(result.points[1].realtime).toBeNull();
+    expect(result.points[2].realtime).toBeNull();
+  });
+
+  it("drops invalid realtime frame points without freezing the device", () => {
+    const normalized = normalizeDevicePoints(points, "dev-1").points;
+    const merged = mergeDeviceValues(normalized, {
+      status: 1,
+      points: [
+        { id: "point-ai", v: "84.1", t: 1_785_031_195 },
+        { id: "point-di", v: "", t: 1_785_031_195 },
+        { id: "point-ao", v: "Infinity", t: 1_785_031_195 },
+        { id: "point-ai", v: "85", t: 1_785_031_196 },
+        { id: "point-di", v: "1", t: -3 },
+        null,
+      ],
+    });
+
+    expect(merged.dropped).toBe(5);
+    expect(merged.points[0].realtime).toEqual({
+      value: "84.1",
+      save_time: "2026-07-26T01:59:55Z",
+    });
+    expect(merged.points[1].realtime.value).toBe("1");
+    expect(merged.points[2].realtime.value).toBe("22");
+    // Structural frame errors still reject the whole frame.
+    expect(() =>
+      mergeDeviceValues(normalized, { status: 3, points: [] }),
+    ).toThrow(/status/i);
+    expect(() =>
+      mergeDeviceValues(normalized, { status: 1, points: "broken" }),
+    ).toThrow(/points/i);
+    expect(() => mergeDeviceValues(normalized, null)).toThrow(/event/i);
   });
 
   it("uses DI last values, threshold mark lines, and dashed backfill segments", () => {
-    const normalizedPoints = normalizeDevicePoints(points, "dev-1");
+    const normalizedPoints = normalizeDevicePoints(points, "dev-1").points;
     const ai = normalizePointSeries(aiSeries, "point-ai");
     const di = normalizePointSeries(diSeries, "point-di");
     const aiOption = buildPointChartOption(normalizedPoints[0], ai);
@@ -279,9 +324,21 @@ describe("device detail transport and chart contract", () => {
         (series) => series.lineStyle?.type === "dashed",
       ),
     ).toBe(true);
-    expect(
-      aiOption.series.every((series) => series.data.length >= 2),
-    ).toBe(true);
+    // The first sample keeps its own source run; later runs repeat the
+    // boundary sample so segments stay connected.
+    expect(aiOption.series.map((series) => series.name)).toEqual([
+      "实时",
+      "补数",
+      "实时",
+    ]);
+    expect(aiOption.series[0].data).toEqual([
+      [Date.parse("2026-07-26T01:59:20Z"), 81],
+    ]);
+    for (let index = 1; index < aiOption.series.length; index += 1) {
+      expect(aiOption.series[index].data[0]).toEqual(
+        aiOption.series[index - 1].data.at(-1),
+      );
+    }
     expect(aiOption.series[0].data[0][0]).toBe(
       Date.parse("2026-07-26T01:59:20Z"),
     );
@@ -300,6 +357,69 @@ describe("device detail transport and chart contract", () => {
       [Date.parse("2026-07-26T01:50:00Z"), 0],
       [Date.parse("2026-07-26T01:55:00Z"), 1],
     ]);
+  });
+
+  it("formats chart ticks and tooltips in Asia/Shanghai", () => {
+    const normalizedPoints = normalizeDevicePoints(points, "dev-1").points;
+    const ai = normalizePointSeries(aiSeries, "point-ai");
+    const di = normalizePointSeries(diSeries, "point-di");
+    const aiOption = buildPointChartOption(normalizedPoints[0], ai);
+    const diOption = buildPointChartOption(normalizedPoints[1], di);
+    const firstTs = Date.parse("2026-07-26T01:59:20Z");
+
+    // Short spans render HH:mm, always in Shanghai time.
+    expect(aiOption.xAxis.axisLabel.formatter(firstTs, 0)).toBe("09:59");
+    const longSeries = normalizePointSeries(
+      {
+        point_id: "point-ai",
+        unit: "%",
+        granularity: "5m",
+        points: [
+          {
+            t: "2026-07-24T01:59:20Z",
+            v: 81,
+            min: null,
+            max: null,
+            last: null,
+            src: null,
+          },
+          {
+            t: "2026-07-26T01:59:20Z",
+            v: 82.44,
+            min: null,
+            max: null,
+            last: null,
+            src: null,
+          },
+        ],
+      },
+      "point-ai",
+    );
+    const longOption = buildPointChartOption(normalizedPoints[0], longSeries);
+    expect(longOption.xAxis.axisLabel.formatter(firstTs, 0)).toBe(
+      "07-26 09:59",
+    );
+
+    const aiTip = aiOption.tooltip.formatter([
+      {
+        marker: "",
+        seriesName: "实时",
+        value: [firstTs, 82.44],
+        axisValue: firstTs,
+      },
+    ]);
+    expect(aiTip).toContain("2026-07-26 09:59:20");
+    expect(aiTip).toContain("82.44 %");
+    const diTip = diOption.tooltip.formatter([
+      {
+        marker: "",
+        seriesName: "聚合",
+        value: [firstTs, 1],
+        axisValue: firstTs,
+      },
+    ]);
+    expect(diTip).toContain("旁路供电");
+    expect(aiOption.tooltip.formatter([])).toBe("");
   });
 
   it("rejects malformed, duplicate, out-of-order, and oversized series", () => {
@@ -392,7 +512,7 @@ describe("device detail transport and chart contract", () => {
   });
 
   it("merges only known, newer device values and keeps the server timestamp", () => {
-    const normalized = normalizeDevicePoints(points, "dev-1");
+    const normalized = normalizeDevicePoints(points, "dev-1").points;
     const merged = mergeDeviceValues(normalized, {
       status: 0,
       points: [
@@ -402,6 +522,7 @@ describe("device detail transport and chart contract", () => {
       ],
     });
 
+    expect(merged.dropped).toBe(0);
     expect(merged.points[0].realtime).toEqual({
       value: "84.1",
       save_time: "2026-07-26T01:59:55Z",
@@ -433,6 +554,8 @@ describe("device detail transport and chart contract", () => {
       },
     ];
     store.reconnectDelayMs = 32_000;
+    store.initialized = true;
+    store.seriesError = "测点曲线暂时不可用";
     const close = vi.fn();
     store.socket = { close, onclose: vi.fn() };
     const openSocket = vi
@@ -446,6 +569,8 @@ describe("device detail transport and chart contract", () => {
     expect(store.snapshotSync).toBe(false);
     expect(store.bufferedEvents).toEqual([]);
     expect(store.reconnectDelayMs).toBe(1_000);
+    expect(store.initialized).toBe(false);
+    expect(store.seriesError).toBe("");
     expect(openSocket).toHaveBeenCalledWith(
       "test.jwt",
       store.generation,
@@ -496,6 +621,200 @@ describe("device detail transport and chart contract", () => {
     );
     expect(store.series?.point_id).toBe("point-ai");
   });
+
+  it("routes curve failures to seriesError and keeps them out of snapshots", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useDeviceStore();
+    store.stopped = false;
+    store.selectedPointId = "point-ai";
+    const get = vi
+      .spyOn(apiClient, "get")
+      .mockRejectedValueOnce(new Error("boom"));
+
+    await store.loadSeries();
+
+    expect(store.seriesError).toBe("测点曲线暂时不可用");
+    expect(store.error).toBe("");
+
+    get.mockImplementation((url) =>
+      Promise.resolve({
+        data: url.endsWith("/points") ? points : device,
+      }),
+    );
+    store.error = "设备快照暂时不可用";
+    store.selectedDeviceId = "dev-1";
+    await store.refreshSnapshot(store.generation);
+
+    expect(store.error).toBe("");
+    expect(store.seriesError).toBe("测点曲线暂时不可用");
+    expect(store.droppedInvalidPoints).toBe(0);
+  });
+
+  it("counts dropped invalid points from frames and snapshots", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useDeviceStore();
+    store.stopped = false;
+    store.points = normalizeDevicePoints(points, "dev-1").points;
+
+    store.applyEvent({
+      status: 1,
+      points: [
+        { id: "point-ai", v: "84", t: 1_785_031_195 },
+        { id: "point-ao", v: "NaN", t: 1_785_031_195 },
+      ],
+    });
+    expect(store.droppedInvalidPoints).toBe(1);
+    expect(store.points[0].realtime.value).toBe("84");
+
+    // Events pre-normalized by the socket layer carry their own count.
+    store.applyEvent({
+      status: 1,
+      dropped: 2,
+      points: [{ id: "point-ai", v: "85", t: 1_785_031_200 }],
+    });
+    expect(store.droppedInvalidPoints).toBe(3);
+
+    vi.spyOn(apiClient, "get").mockImplementation((url) =>
+      Promise.resolve({
+        data: url.endsWith("/points")
+          ? [
+              {
+                ...points[0],
+                realtime: { value: "abc", save_time: "bad" },
+              },
+            ]
+          : device,
+      }),
+    );
+    store.selectedDeviceId = "dev-1";
+    await store.refreshSnapshot(store.generation);
+    expect(store.droppedInvalidPoints).toBe(4);
+    expect(store.points[0].realtime).toBeNull();
+  });
+
+  it("appends realtime samples without rewriting the series granularity", () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useDeviceStore();
+    store.stopped = false;
+    store.points = normalizeDevicePoints(points, "dev-1").points;
+    store.selectedPointId = "point-di";
+    const now = Date.now();
+    store.series = normalizePointSeries(
+      {
+        point_id: "point-di",
+        unit: null,
+        granularity: "5m",
+        points: [
+          {
+            t: new Date(now - 10 * 60_000).toISOString(),
+            v: 0,
+            min: 0,
+            max: 0,
+            last: 0,
+            src: null,
+          },
+          {
+            t: new Date(now - 5 * 60_000).toISOString(),
+            v: 1,
+            min: 1,
+            max: 1,
+            last: 1,
+            src: null,
+          },
+        ],
+      },
+      "point-di",
+    );
+
+    store.applyEvent({
+      status: 1,
+      points: [{ id: "point-di", v: "0", t: Math.floor(now / 1_000) }],
+    });
+
+    expect(store.series.granularity).toBe("5m");
+    expect(store.series.points.at(-1).src).toBe("realtime");
+    expect(store.series.points.at(-1).v).toBe(0);
+  });
+
+  it("limits trend selection to eight points and refuses more", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useTrendStore();
+    store.stopped = false;
+    store.points = Array.from({ length: 10 }, (_, index) => ({
+      resource_id: `p${index}`,
+      name: `P${index}`,
+      realtime: null,
+    }));
+    store.selectedPointIds = Array.from({ length: 8 }, (_, i) => `p${i}`);
+
+    await store.togglePoint("p8");
+
+    expect(store.selectedPointIds).toHaveLength(8);
+    expect(store.selectedPointIds).not.toContain("p8");
+    expect(store.error).toContain("8");
+  });
+
+  it("loads only newly added trend points and drops removed ones", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useTrendStore();
+    store.stopped = false;
+    store.points = ["p0", "p1", "p2"].map((id) => ({
+      resource_id: id,
+      name: id,
+      realtime: null,
+    }));
+    store.selectedPointIds = ["p0", "p1"];
+    const cached = {
+      point_id: "p0",
+      unit: null,
+      granularity: "raw",
+      points: [],
+    };
+    store.seriesByPoint = { p0: cached, p1: { ...cached, point_id: "p1" } };
+    const get = vi.spyOn(apiClient, "get").mockResolvedValue({
+      data: { point_id: "p2", unit: null, granularity: "raw", points: [] },
+    });
+
+    await store.togglePoint("p2");
+
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls[0][0]).toBe("/points/p2/values");
+    expect(Object.keys(store.seriesByPoint).sort()).toEqual([
+      "p0",
+      "p1",
+      "p2",
+    ]);
+    expect(store.seriesByPoint.p0).toEqual(cached);
+
+    get.mockClear();
+    await store.togglePoint("p0");
+
+    expect(get).not.toHaveBeenCalled();
+    expect(store.selectedPointIds).toEqual(["p1", "p2"]);
+    expect(store.seriesByPoint.p0).toBeUndefined();
+    expect(store.seriesByPoint.p2).toBeDefined();
+  });
+
+  it("reports invalid custom trend windows instead of rejecting", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useTrendStore();
+    store.stopped = false;
+    store.range = "custom";
+    store.customStart = "";
+    store.customEnd = "";
+
+    await expect(store.loadSeries()).resolves.toBe(false);
+
+    expect(store.loading).toBe(false);
+    expect(store.error).toContain("上海时间");
+    store.stop();
+  });
 });
 
 describe("prototype-preserving realtime and trend views", () => {
@@ -505,7 +824,7 @@ describe("prototype-preserving realtime and trend views", () => {
     const store = useDeviceStore();
     store.catalog = [normalizeDeviceDetail(device)];
     store.device = normalizeDeviceDetail(device);
-    store.points = normalizeDevicePoints(points, "dev-1");
+    store.points = normalizeDevicePoints(points, "dev-1").points;
     store.selectedPointId = "point-ao";
     store.series = normalizePointSeries(aiSeries, "point-ai");
     store.initialized = true;
@@ -549,7 +868,7 @@ describe("prototype-preserving realtime and trend views", () => {
     const store = useTrendStore();
     store.catalog = [normalizeDeviceDetail(device)];
     store.device = normalizeDeviceDetail(device);
-    store.points = normalizeDevicePoints(points, "dev-1");
+    store.points = normalizeDevicePoints(points, "dev-1").points;
     store.selectedPointIds = ["point-ai", "point-di"];
     store.seriesByPoint = {
       "point-ai": normalizePointSeries(aiSeries, "point-ai"),
@@ -589,5 +908,105 @@ describe("prototype-preserving realtime and trend views", () => {
 
     wrapper.unmount();
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the applied trend window until the custom draft is applied", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useTrendStore();
+    store.catalog = [normalizeDeviceDetail(device)];
+    store.device = normalizeDeviceDetail(device);
+    store.points = normalizeDevicePoints(points, "dev-1").points;
+    store.selectedPointIds = ["point-ai"];
+    store.initialized = true;
+    store.range = "24h";
+    vi.spyOn(store, "start").mockResolvedValue();
+    vi.spyOn(store, "stop").mockImplementation(() => {});
+    const apply = vi
+      .spyOn(store, "applyCustomRange")
+      .mockResolvedValue(true);
+    const router = await viewRouter("/trends?device=dev-1");
+
+    const wrapper = mount(TrendView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          TrendChart: {
+            props: ["ariaLabel"],
+            template: "<div data-chart>{{ ariaLabel }}</div>",
+          },
+        },
+      },
+    });
+    await flushPromises();
+
+    const customButton = wrapper
+      .findAll(".trend-segments button")
+      .find((button) => button.text().includes("自定义"));
+    await customButton.trigger("click");
+
+    // Opening the editor must not switch the query window.
+    expect(store.range).toBe("24h");
+    const form = wrapper.get("form.trend-custom");
+    const inputs = form.findAll("input");
+    expect(inputs[0].element.value).not.toBe("");
+    await inputs[0].setValue("2026-07-25T08:00");
+    await inputs[1].setValue("2026-07-26T08:00");
+    expect(store.range).toBe("24h");
+    await form.trigger("submit");
+
+    expect(apply).toHaveBeenCalledWith({
+      start: "2026-07-25T08:00",
+      end: "2026-07-26T08:00",
+    });
+    wrapper.unmount();
+  });
+
+  it("disables extra point chips once eight points are selected", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useTrendStore();
+    store.catalog = [normalizeDeviceDetail(device)];
+    store.device = normalizeDeviceDetail(device);
+    store.points = normalizeDevicePoints(points, "dev-1").points;
+    store.selectedPointIds = [
+      "p0",
+      "p1",
+      "p2",
+      "p3",
+      "p4",
+      "p5",
+      "p6",
+      "point-ai",
+    ];
+    store.initialized = true;
+    vi.spyOn(store, "start").mockResolvedValue();
+    vi.spyOn(store, "stop").mockImplementation(() => {});
+    const router = await viewRouter("/trends?device=dev-1");
+
+    const wrapper = mount(TrendView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          TrendChart: {
+            props: ["ariaLabel"],
+            template: "<div data-chart>{{ ariaLabel }}</div>",
+          },
+        },
+      },
+    });
+    await flushPromises();
+
+    const chips = wrapper.findAll(".trend-chips button");
+    const selected = chips.find((chip) =>
+      chip.text().includes("输出负载率"),
+    );
+    const unselected = chips.find((chip) =>
+      chip.text().includes("旁路状态"),
+    );
+    expect(selected.attributes("disabled")).toBeUndefined();
+    expect(unselected.attributes("disabled")).toBeDefined();
+    expect(wrapper.text()).toContain("最多同时选择 8 个测点");
+    wrapper.unmount();
   });
 });

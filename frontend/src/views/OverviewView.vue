@@ -128,7 +128,8 @@ const trendOption = computed(() => {
     series: levelDefinitions.map((item) => ({
       name: item.name,
       type: "line",
-      smooth: true,
+      // Integer alarm counts: smoothing would invent fractional curvature.
+      smooth: false,
       symbol: "none",
       lineStyle: { width: item.level === "1" ? 2.2 : 1.5, color: item.color },
       data: rows.map((row) => row[item.level]),

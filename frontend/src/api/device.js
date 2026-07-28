@@ -54,9 +54,11 @@ export async function fetchDeviceSnapshot(deviceId) {
     apiClient.get(`/devices/${encoded}`),
     apiClient.get(`/devices/${encoded}/points`),
   ]);
+  const normalizedPoints = normalizeDevicePoints(pointsResponse.data, deviceId);
   return {
     device: normalizeDeviceDetail(deviceResponse.data),
-    points: normalizeDevicePoints(pointsResponse.data, deviceId),
+    points: normalizedPoints.points,
+    droppedInvalidPoints: normalizedPoints.dropped,
   };
 }
 
@@ -112,7 +114,8 @@ export function normalizeDevicePoints(payload, deviceId) {
     throw new TypeError("invalid device points bounds");
   }
   const ids = new Set();
-  return payload.map((point) => {
+  let dropped = 0;
+  const points = payload.map((point) => {
     requireObject(point, "point");
     const resourceId = requireText(
       point.resource_id,
@@ -136,7 +139,9 @@ export function normalizeDevicePoints(payload, deviceId) {
       throw new TypeError("invalid point access");
     }
     const rules = normalizeRules(point.event_rules);
-    const realtime = normalizeRealtime(point.realtime);
+    const realtime = normalizeRealtime(point.realtime, () => {
+      dropped += 1;
+    });
     const definition = SPOT_TYPES[spotType] || {
       name: "未知类型",
       background: "#f2f4f7",
@@ -162,6 +167,7 @@ export function normalizeDevicePoints(payload, deviceId) {
       readOnly: true,
     };
   });
+  return { points, dropped };
 }
 
 export function normalizePointSeries(payload, expectedPointId) {
@@ -253,11 +259,22 @@ export function formatPointValue(point) {
 
 export function mergeDeviceValues(points, event) {
   const normalized = normalizeDeviceValueEvent(event);
+  // The WebSocket layer normalizes (and counts) invalid points before the
+  // event reaches the store; this merge re-normalizes defensively, so the
+  // total dropped count is the carry-over plus anything caught here.
+  const carried =
+    event !== null &&
+    typeof event === "object" &&
+    Number.isSafeInteger(event.dropped) &&
+    event.dropped > 0
+      ? event.dropped
+      : 0;
   const updates = new Map(
     normalized.points.map((point) => [point.id, point]),
   );
   return {
     status: normalized.status,
+    dropped: carried + normalized.dropped,
     points: points.map((point) => {
       const update = updates.get(point.resource_id);
       if (!update) return point;
@@ -367,52 +384,67 @@ function normalizeDeviceValueEvent(event) {
   ) {
     throw new TypeError("invalid device realtime points");
   }
+  // EMS pushes real_value as a string; a single bad sample must not freeze
+  // the whole device. Structural errors above still reject the frame, but
+  // point-level problems (bad value, bad timestamp, duplicate id) drop only
+  // that point and are counted for observability.
   const ids = new Set();
+  let dropped = 0;
+  const points = [];
+  for (const point of event.points) {
+    if (
+      point === null ||
+      typeof point !== "object" ||
+      Array.isArray(point)
+    ) {
+      dropped += 1;
+      continue;
+    }
+    const id =
+      typeof point.id === "string" && point.id.trim().length > 0
+        ? point.id
+        : null;
+    if (
+      id === null ||
+      ids.has(id) ||
+      typeof point.v !== "string" ||
+      point.v.length === 0 ||
+      !Number.isFinite(Number(point.v)) ||
+      !Number.isInteger(point.t) ||
+      point.t < 0 ||
+      !Number.isFinite(new Date(point.t * 1_000).getTime())
+    ) {
+      dropped += 1;
+      continue;
+    }
+    ids.add(id);
+    points.push({ id, v: point.v, t: point.t });
+  }
   return {
     status: event.status,
-    points: event.points.map((point) => {
-      requireObject(point, "device realtime point");
-      const id = requireText(point.id, "device realtime point id");
-      if (ids.has(id)) {
-        throw new TypeError("duplicate device realtime point");
-      }
-      ids.add(id);
-      if (
-        typeof point.v !== "string" ||
-        point.v.length === 0 ||
-        !Number.isFinite(Number(point.v))
-      ) {
-        throw new TypeError("invalid device realtime value");
-      }
-      if (
-        !Number.isInteger(point.t) ||
-        point.t < 0
-      ) {
-        throw new TypeError("invalid device realtime timestamp");
-      }
-      unixSecondsToIso(point.t);
-      return { id, v: point.v, t: point.t };
-    }),
+    points,
+    dropped,
   };
 }
 
-function normalizeRealtime(realtime) {
+function normalizeRealtime(realtime, registerDrop = () => {}) {
   if (realtime === null) return null;
   requireObject(realtime, "point realtime");
+  const saveTime = Date.parse(realtime.save_time);
   if (
     typeof realtime.value !== "string" ||
     realtime.value.length === 0 ||
-    !Number.isFinite(Number(realtime.value))
+    !Number.isFinite(Number(realtime.value)) ||
+    !Number.isFinite(saveTime)
   ) {
-    throw new TypeError("invalid point realtime value");
+    // Invalid snapshot values (NaN/Inf/empty string or a bad timestamp) are
+    // discarded per point and counted, never allowed to reject the device.
+    registerDrop();
+    return null;
   }
   return {
     value: realtime.value,
-    save_time: compactIso(
-      new Date(
-        parseDate(realtime.save_time, "point realtime save_time"),
-      ).toISOString(),
-    ),
+    save_time: compactIso(new Date(saveTime).toISOString()),
   };
 }
 

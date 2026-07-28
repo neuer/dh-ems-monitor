@@ -208,6 +208,8 @@ describe("history state and prototype-preserving view", () => {
     expect(wrapper.text()).toContain("旁路输出异常");
     expect(wrapper.text()).toContain("已恢复");
     expect(wrapper.text()).toContain("已确认");
+    expect(wrapper.text()).toContain("错误数据");
+    expect(wrapper.text()).toContain("停止采集");
     const exportButton = wrapper.find("[data-testid='history-export']");
     expect(exportButton.exists()).toBe(true);
     expect(exportButton.attributes("disabled")).toBeUndefined();
@@ -228,5 +230,75 @@ describe("history state and prototype-preserving view", () => {
       }),
     );
     expect(router.currentRoute.value.name).toBe("downloads");
+  });
+
+  it("keeps the applied history window until the custom draft is applied", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useHistoryStore();
+    store.stopped = false;
+    store.range = "30d";
+    vi.spyOn(store, "start").mockResolvedValue();
+    vi.spyOn(store, "stop").mockImplementation(() => {});
+    const apply = vi
+      .spyOn(store, "applyCustomRange")
+      .mockResolvedValue(true);
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/history", component: HistoryView }],
+    });
+    await router.push("/history");
+    await router.isReady();
+
+    const wrapper = mount(HistoryView, {
+      global: { plugins: [pinia, router] },
+    });
+    await flushPromises();
+
+    const customButton = wrapper
+      .findAll(".history-segments button")
+      .find((button) => button.text().includes("自定义"));
+    await customButton.trigger("click");
+
+    // Opening the editor must not switch the query window.
+    expect(store.range).toBe("30d");
+    const form = wrapper.get("form.history-custom");
+    const inputs = form.findAll("input");
+    await inputs[0].setValue("2026-07-20T08:00");
+    await inputs[1].setValue("2026-07-25T08:00");
+    expect(store.range).toBe("30d");
+    await form.trigger("submit");
+
+    expect(apply).toHaveBeenCalledWith({
+      start: "2026-07-20T08:00",
+      end: "2026-07-25T08:00",
+    });
+    wrapper.unmount();
+  });
+
+  it("clears the shared export action error when the view unmounts", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useHistoryStore();
+    const exportStore = useExportStore();
+    store.stopped = false;
+    vi.spyOn(store, "start").mockResolvedValue();
+    vi.spyOn(store, "stop").mockImplementation(() => {});
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/history", component: HistoryView }],
+    });
+    await router.push("/history");
+    await router.isReady();
+
+    const wrapper = mount(HistoryView, {
+      global: { plugins: [pinia, router] },
+    });
+    await flushPromises();
+    exportStore.actionError = "文件不可用或已过期";
+
+    wrapper.unmount();
+
+    expect(exportStore.actionError).toBe("");
   });
 });

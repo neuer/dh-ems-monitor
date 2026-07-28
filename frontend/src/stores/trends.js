@@ -12,6 +12,7 @@ const PRESET_RANGES = {
   "30d": 30 * 24 * 60 * 60 * 1_000,
 };
 const MAX_CUSTOM_RANGE_MS = 365 * 24 * 60 * 60 * 1_000;
+export const MAX_SELECTED_POINTS = 8;
 
 export const useTrendStore = defineStore("trends", {
   state: () => ({
@@ -91,6 +92,7 @@ export const useTrendStore = defineStore("trends", {
               .filter((point) => point.realtime !== null)
               .slice(0, 3)
               .map((point) => point.resource_id);
+        this.seriesByPoint = {};
         await this.loadSeries(generation);
         if (generation === this.generation && !this.stopped) {
           this.initialized = true;
@@ -128,14 +130,27 @@ export const useTrendStore = defineStore("trends", {
       ) {
         return;
       }
-      this.selectedPointIds = this.selectedPointIds.includes(pointId)
-        ? this.selectedPointIds.filter((id) => id !== pointId)
-        : [...this.selectedPointIds, pointId];
+      if (this.selectedPointIds.includes(pointId)) {
+        this.selectedPointIds = this.selectedPointIds.filter(
+          (id) => id !== pointId,
+        );
+        // Deselecting only drops the cached series; no refetch is needed.
+        const remaining = { ...this.seriesByPoint };
+        delete remaining[pointId];
+        this.seriesByPoint = remaining;
+        return;
+      }
+      if (this.selectedPointIds.length >= MAX_SELECTED_POINTS) {
+        this.error = `最多同时选择 ${MAX_SELECTED_POINTS} 个测点`;
+        return;
+      }
+      this.selectedPointIds = [...this.selectedPointIds, pointId];
       await this.loadSeries();
     },
     async setPresetRange(range) {
       if (!Object.hasOwn(PRESET_RANGES, range)) return;
       this.range = range;
+      this.seriesByPoint = {};
       await this.loadSeries();
     },
     async applyCustomRange({ start, end }) {
@@ -156,6 +171,7 @@ export const useTrendStore = defineStore("trends", {
       this.customStart = start;
       this.customEnd = end;
       this.range = "custom";
+      this.seriesByPoint = {};
       await this.loadSeries();
       return true;
     },
@@ -168,11 +184,29 @@ export const useTrendStore = defineStore("trends", {
       }
       const requestId = this.requestId + 1;
       this.requestId = requestId;
-      const window = this.rangeWindow();
+      let window;
+      try {
+        window = this.rangeWindow();
+      } catch {
+        if (
+          generation === this.generation &&
+          requestId === this.requestId &&
+          !this.stopped
+        ) {
+          this.error = "请输入有效的上海时间";
+        }
+        return false;
+      }
+      // Incremental: only fetch series for selected points that are not
+      // cached yet. Callers that change the window (preset/custom/refresh/
+      // device switch) clear seriesByPoint first to force a full refetch.
+      const missing = this.selectedPointIds.filter(
+        (pointId) => !this.seriesByPoint[pointId],
+      );
       this.loading = true;
       try {
         const entries = await Promise.all(
-          this.selectedPointIds.map(async (pointId) => [
+          missing.map(async (pointId) => [
             pointId,
             await fetchPointSeries({
               pointId,
@@ -187,7 +221,13 @@ export const useTrendStore = defineStore("trends", {
           requestId === this.requestId &&
           !this.stopped
         ) {
-          this.seriesByPoint = Object.fromEntries(entries);
+          const selected = new Set(this.selectedPointIds);
+          this.seriesByPoint = Object.fromEntries(
+            Object.entries({
+              ...this.seriesByPoint,
+              ...Object.fromEntries(entries),
+            }).filter(([pointId]) => selected.has(pointId)),
+          );
           this.error = "";
           return true;
         }
@@ -226,6 +266,7 @@ export const useTrendStore = defineStore("trends", {
         this.selectedPointIds = snapshot.points
           .filter((point) => selected.has(point.resource_id))
           .map((point) => point.resource_id);
+        this.seriesByPoint = {};
         const refreshed = await this.loadSeries(generation);
         if (!refreshed) throw new Error("trend refresh failed");
       } catch {

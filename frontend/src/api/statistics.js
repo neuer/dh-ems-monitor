@@ -169,12 +169,6 @@ function normalizeTop(payload, total, field) {
     ) {
       throw new TypeError(`invalid statistics ${field}`);
     }
-    const expected = total === 0
-      ? 0
-      : Math.round((item.count * 10_000) / total) / 100;
-    if (Math.abs(item.percentage - expected) > 0.001) {
-      throw new TypeError("invalid statistics Top percentage");
-    }
     seen.add(resourceId);
     previous = item.count;
     return {
@@ -287,7 +281,7 @@ function text(value, label, minimum, maximum) {
 function awareDate(value, label) {
   if (
     typeof value !== "string"
-    || !/(?:Z|[+-]\d{2}:\d{2})$/u.test(value)
+    || !/(?:[zZ]|[+-]\d{2}:\d{2})$/u.test(value)
   ) {
     throw new TypeError(`invalid statistics ${label}`);
   }

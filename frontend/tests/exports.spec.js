@@ -16,6 +16,7 @@ import {
 import { apiClient } from "../src/api/client.js";
 import {
   createExportJob,
+  downloadExportJob,
   fetchExportJobs,
   normalizeExportJob,
 } from "../src/api/exports.js";
@@ -99,6 +100,96 @@ describe("export transport contract", () => {
         expires_at: "2026-07-25T08:00:00Z",
       }),
     ).toThrow(/export/i);
+  });
+
+  it("accepts lowercase z timezone suffixes", () => {
+    expect(() =>
+      normalizeExportJob({
+        ...job,
+        created_at: "2026-07-26T08:00:00z",
+        expires_at: "2099-08-02T08:00:00z",
+      }),
+    ).not.toThrow();
+  });
+
+  function blobError(status, detail) {
+    const error = new Error(`Request failed with status code ${status}`);
+    error.response = {
+      status,
+      data: new Blob([JSON.stringify({ detail })], {
+        type: "application/json",
+      }),
+    };
+    return error;
+  }
+
+  it("parses blob error bodies and tags 404/409 download failures", async () => {
+    const get = vi.spyOn(apiClient, "get");
+    get.mockRejectedValueOnce(blobError(404, "export file expired"));
+    await expect(downloadExportJob(job)).rejects.toMatchObject({
+      message: "export file expired",
+      exportReason: "expired",
+    });
+
+    get.mockRejectedValueOnce(blobError(409, "export not finished"));
+    await expect(downloadExportJob(job)).rejects.toMatchObject({
+      message: "export not finished",
+      exportReason: "pending",
+    });
+
+    get.mockRejectedValueOnce(new Error("network down"));
+    await expect(downloadExportJob(job)).rejects.toMatchObject({
+      exportReason: "failed",
+    });
+  });
+
+  it("maps download failures to distinct store messages", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useExportStore();
+    const get = vi.spyOn(apiClient, "get");
+
+    get.mockRejectedValueOnce(blobError(404, "gone"));
+    await expect(store.download(job)).resolves.toBe(false);
+    expect(store.actionError).toContain("过期");
+
+    get.mockRejectedValueOnce(blobError(409, "not ready"));
+    await expect(store.download(job)).resolves.toBe(false);
+    expect(store.actionError).toContain("尚未完成");
+
+    get.mockRejectedValueOnce(new Error("network down"));
+    await expect(store.download(job)).resolves.toBe(false);
+    expect(store.actionError).toBe("文件不可用或已过期");
+
+    store.clearError();
+    expect(store.actionError).toBe("");
+  });
+
+  it("revokes the object URL only after the download starts", async () => {
+    vi.spyOn(apiClient, "get").mockResolvedValueOnce({
+      data: new Blob(["xlsx"]),
+      headers: {
+        "content-disposition": "attachment; filename*=UTF-8''report.xlsx",
+      },
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+      () => {},
+    );
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:mock");
+    URL.revokeObjectURL = vi.fn();
+    try {
+      await downloadExportJob(job);
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:mock");
+    } finally {
+      URL.createObjectURL = originalCreate;
+      URL.revokeObjectURL = originalRevoke;
+    }
   });
 });
 
@@ -232,5 +323,50 @@ describe("download center view and task entry points", () => {
       granularity: "auto",
     });
     expect(router.currentRoute.value.name).toBe("downloads");
+  });
+
+  it("clears the shared export action error when the trend view unmounts", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const trend = useTrendStore();
+    trend.stopped = false;
+    trend.initialized = true;
+    trend.device = { resource_id: "device-a", name: "UPS-01" };
+    trend.points = [
+      {
+        resource_id: "point-a",
+        name: "输出电压",
+        spot_type: 1,
+        unit: "V",
+        realtime: null,
+      },
+    ];
+    trend.selectedPointIds = ["point-a"];
+    vi.spyOn(trend, "start").mockResolvedValue();
+    vi.spyOn(trend, "stop").mockImplementation(() => {});
+    const exports = useExportStore();
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/trends", name: "trends", component: TrendView },
+      ],
+    });
+    await router.push("/trends");
+    await router.isReady();
+    const wrapper = mount(TrendView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          TrendChart: true,
+          StatusDot: true,
+        },
+      },
+    });
+    await flushPromises();
+    exports.actionError = "创建导出任务失败，请稍后重试";
+
+    wrapper.unmount();
+
+    expect(exports.actionError).toBe("");
   });
 });

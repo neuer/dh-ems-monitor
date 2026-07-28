@@ -10,6 +10,7 @@ import { useRoute, useRouter } from "vue-router";
 import UiButton from "../components/base/UiButton.vue";
 import { useExportStore } from "../stores/exports.js";
 import { useHistoryStore } from "../stores/history.js";
+import { toShanghaiInput } from "../stores/trends.js";
 
 defineOptions({ name: "HistoryView" });
 
@@ -27,6 +28,8 @@ const EVENT_TYPES = [
   { value: 21, name: "故障" },
   { value: 7, name: "事件" },
   { value: 3, name: "不正常值" },
+  { value: 5, name: "错误数据" },
+  { value: 30, name: "停止采集" },
 ];
 const RANGE_OPTIONS = [
   { value: "24h", name: "近 24 小时" },
@@ -50,6 +53,14 @@ const exportStore = useExportStore();
 const route = useRoute();
 const router = useRouter();
 const query = ref(store.q);
+// Custom range drafts: the store window only changes after 应用 succeeds,
+// so polling and exports keep using the last applied window while editing.
+const customStartDraft = ref("");
+const customEndDraft = ref("");
+const customEditing = ref(false);
+const showCustomForm = computed(
+  () => customEditing.value || store.range === "custom",
+);
 
 const pageButtons = computed(() => {
   const pages = new Set([
@@ -68,9 +79,15 @@ onMounted(() => {
   if (store.applyRouteQuery(route?.query)) {
     query.value = store.q;
   }
+  if (store.range === "custom") {
+    seedCustomDrafts();
+  }
   void store.start();
 });
-onBeforeUnmount(() => store.stop());
+onBeforeUnmount(() => {
+  exportStore.clearError();
+  store.stop();
+});
 
 function levelMeta(level) {
   return LEVELS.find((item) => item.value === level) || LEVELS[4];
@@ -141,21 +158,32 @@ function sortMark(key) {
   return store.order === "asc" ? "↑" : "↓";
 }
 
-async function selectRange(range) {
+function rangeActive(value) {
+  return value === "custom"
+    ? showCustomForm.value
+    : !customEditing.value && store.range === value;
+}
+
+function seedCustomDrafts(now = Date.now()) {
+  customStartDraft.value =
+    store.customStart || toShanghaiInput(now - 30 * 24 * 60 * 60 * 1_000);
+  customEndDraft.value = store.customEnd || toShanghaiInput(now);
+}
+
+function selectRange(range) {
   if (range === "custom") {
-    if (!store.customStart || !store.customEnd) {
-      store.setDefaultCustomRange();
-    }
-    store.range = "custom";
+    seedCustomDrafts();
+    customEditing.value = true;
     return;
   }
-  await store.setPresetRange(range);
+  customEditing.value = false;
+  void store.setPresetRange(range);
 }
 
 function applyCustomRange() {
   void store.applyCustomRange({
-    start: store.customStart,
-    end: store.customEnd,
+    start: customStartDraft.value,
+    end: customEndDraft.value,
   });
 }
 
@@ -205,8 +233,8 @@ async function queueExport() {
             v-for="option in RANGE_OPTIONS"
             :key="option.value"
             type="button"
-            :class="{ active: store.range === option.value }"
-            :aria-pressed="store.range === option.value"
+            :class="{ active: rangeActive(option.value) }"
+            :aria-pressed="rangeActive(option.value)"
             @click="selectRange(option.value)"
           >
             {{ option.name }}
@@ -225,7 +253,7 @@ async function queueExport() {
       </div>
 
       <form
-        v-if="store.range === 'custom'"
+        v-if="showCustomForm"
         class="history-custom"
         aria-label="自定义历史告警时间"
         @submit.prevent="applyCustomRange"
@@ -233,7 +261,7 @@ async function queueExport() {
         <label>
           <span>开始（上海时间）</span>
           <input
-            v-model="store.customStart"
+            v-model="customStartDraft"
             type="datetime-local"
             required
           >
@@ -242,7 +270,7 @@ async function queueExport() {
         <label>
           <span>结束（上海时间）</span>
           <input
-            v-model="store.customEnd"
+            v-model="customEndDraft"
             type="datetime-local"
             required
           >

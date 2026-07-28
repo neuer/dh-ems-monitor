@@ -109,6 +109,13 @@
 - [x] CR-04 WebSocket 在 JWT 到期时服务端关闭连接
 - [x] CR-05 导出完成状态不确定时可对账并清理孤儿文件
 - [x] CR-06 迁移原子性与生产数据库最小权限角色
+- [x] CR-07 前端认证链路：401 不再触发 /auth/logout 无限循环（拦截器跳过 login/logout、expireSession 幂等、logout in-flight 守卫）；登出 $reset 全部领域 store 杜绝换账号数据残留；bootstrap 仅 401 清 token、并发去重
+- [x] CR-08 静默规则 once 编辑崩溃修复（ISO 字符串 Date.parse）；通知组弹窗 v-model:open/宽度/testid 经 UiModal 重构（width prop、update:open、useId、多实例栈、overscroll）生效；矩阵编辑 dirty 防轮询覆盖
+- [x] CR-09 测点坏值逐点丢弃+计数（droppedInvalidPoints）不再整帧/整设备冻结；统计百分比 half-up/half-even 复算移除；趋势测点上限 8 个+增量加载；曲线时间轴统一 Asia/Shanghai 格式化
+- [x] CR-10 审计动作枚举补 backfill/initialize/notify_test/webhook_test 并删死映射；系统状态 hero 三态不再误报离线；登出/下载中心/导出错误跨页残留与设置 trim/端口校验/字段上限清理
+- [x] CR-11 前端测试基线转绿（overview DesktopShell 用例动态占位路由+unmount、logout mock 不再穿透真实 XHR）；新增 auth/login/app-router 测试补登录页、路由守卫与认证链路覆盖
+- [x] CR-12 Webhook 管理页补齐（端点 CRUD、secret 只写、级别/事件过滤、测试发送、投递流水分页，admin-only，复用桌面 shell 与 tokens）
+- [x] CR-13 openapi.yaml 对齐实现：补 POST /api/v1/auth/logout、Alarm.level 去 nullable、remind.levels 加 uniqueItems
 
 ---
 

@@ -202,4 +202,86 @@ describe("silence rules state and same-language view", () => {
     expect(wrapper.text()).toContain("必填原因");
     expect(wrapper.find("[data-testid='silence-row-actions']").exists()).toBe(true);
   });
+
+  async function mountAdminEditor(pinia, store) {
+    store.rules = [rule];
+    store.loading = false;
+    store.initialized = true;
+    vi.spyOn(store, "start").mockResolvedValue();
+    vi.spyOn(store, "stop").mockImplementation(() => {});
+    const auth = useAuthStore();
+    auth.user = {
+      username: "tong",
+      display_name: "管理员",
+      role: "admin",
+    };
+    const wrapper = mount(SilenceView, {
+      global: {
+        plugins: [pinia],
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+    const edit = wrapper.findAll("button").find(
+      (button) => button.text() === "编辑",
+    );
+    await edit.trigger("click");
+    return wrapper;
+  }
+
+  it("opens the editor with stored once-window times when editing a rule", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useSilenceStore();
+
+    const wrapper = await mountAdminEditor(pinia, store);
+
+    const editor = wrapper.find("[data-testid='silence-editor']");
+    expect(editor.exists()).toBe(true);
+    const inputs = editor.findAll("input[type='datetime-local']");
+    expect(inputs).toHaveLength(2);
+    // 04:00Z / 06:00Z 按 Asia/Shanghai 填入编辑器
+    expect(inputs[0].element.value).toBe("2026-07-26T12:00");
+    expect(inputs[1].element.value).toBe("2026-07-26T14:00");
+  });
+
+  it("rejects an inverted once window before calling the API", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useSilenceStore();
+    const save = vi.spyOn(store, "save");
+
+    const wrapper = await mountAdminEditor(pinia, store);
+    const editor = wrapper.find("[data-testid='silence-editor']");
+    const inputs = editor.findAll("input[type='datetime-local']");
+    await inputs[1].setValue("2026-07-26T10:00");
+    const submit = wrapper.findAll("button").find(
+      (button) => button.text().includes("保存规则"),
+    );
+    await submit.trigger("click");
+    await flushPromises();
+
+    expect(save).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("结束时间必须晚于开始时间");
+  });
+
+  it("shows the refresh failure instead of a success message after saving", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useSilenceStore();
+    vi.spyOn(store, "save").mockImplementation(async () => {
+      store.actionError = "规则已保存，列表刷新失败，请稍后重试";
+      return rule;
+    });
+
+    const wrapper = await mountAdminEditor(pinia, store);
+    const submit = wrapper.findAll("button").find(
+      (button) => button.text().includes("保存规则"),
+    );
+    await submit.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("规则已保存，列表刷新失败，请稍后重试");
+    expect(wrapper.text()).not.toContain("已更新静默规则 #7");
+  });
 });

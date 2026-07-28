@@ -24,6 +24,7 @@ export const useAlarmStore = defineStore("alarms", {
     sort: "level",
     order: "asc",
     counts: emptyCounts(),
+    countsError: "",
     selectedGuid: null,
     detail: null,
     initialized: false,
@@ -87,6 +88,7 @@ export const useAlarmStore = defineStore("alarms", {
       this.pageRequestId = requestId;
       this.loading = true;
       try {
+        // counts 独立容错：任一计数请求失败只降级计数展示，不阻断列表
         const [page, counts] = await Promise.all([
           fetchActiveAlarms({
             levels: this.levels,
@@ -97,7 +99,7 @@ export const useAlarmStore = defineStore("alarms", {
             sort: this.sort,
             order: this.order,
           }),
-          fetchAlarmCounts(this.q),
+          fetchAlarmCounts(this.q).catch(() => null),
         ]);
         if (
           generation !== this.requestGeneration ||
@@ -119,7 +121,13 @@ export const useAlarmStore = defineStore("alarms", {
         this.total = page.total;
         this.page = page.page;
         this.pageSize = page.page_size;
-        this.counts = counts;
+        if (counts !== null) {
+          this.counts = counts;
+          this.countsError = "";
+        } else {
+          // 计数请求失败：保留列表数据，级别/状态计数降级为 "–"
+          this.countsError = "级别与状态计数暂时不可用";
+        }
         this.error = "";
         if (
           this.selectedGuid &&
@@ -211,6 +219,25 @@ export const useAlarmStore = defineStore("alarms", {
         if (requestId === this.detailRequestId) {
           this.detailLoading = false;
         }
+      }
+    },
+    async refreshDetail() {
+      const guid = this.selectedGuid;
+      if (!guid) return;
+      const requestId = this.detailRequestId + 1;
+      this.detailRequestId = requestId;
+      try {
+        const detail = await fetchAlarmDetail(guid);
+        if (
+          requestId !== this.detailRequestId ||
+          this.selectedGuid !== guid ||
+          this.stopped
+        ) {
+          return;
+        }
+        this.detail = detail;
+      } catch {
+        // 实时事件触发的静默刷新失败时保留现有详情，不打断处理
       }
     },
     clearSelection() {
@@ -320,8 +347,13 @@ export const useAlarmStore = defineStore("alarms", {
       }
       window.clearTimeout(this.realtimeTimer);
       const generation = this.requestGeneration;
+      const eventGuid = message.data.guid;
       this.realtimeTimer = window.setTimeout(() => {
         void this.load(generation);
+        // 事件命中已打开详情的告警时，一并刷新时间线/dedup_count
+        if (eventGuid === this.selectedGuid) {
+          void this.refreshDetail();
+        }
       }, REALTIME_REFRESH_MS);
     },
   },

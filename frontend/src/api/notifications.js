@@ -90,7 +90,8 @@ export function sendNotificationTest({
   integer(memberId, "member id", 1, Number.MAX_SAFE_INTEGER);
   const normalizedText = text(message, "text", 1, 500, true);
   if (LINK.test(normalizedText)) {
-    throw new TypeError("invalid notification text");
+    // PRD D13：通知模板与文本均为纯文本，不得包含链接
+    throw new TypeError("通知模板/文本不得包含链接");
   }
   return apiClient
     .post("/notify/test", {
@@ -382,7 +383,7 @@ function optionalAwareDate(value, name) {
 function awareDate(value, name) {
   if (
     typeof value !== "string"
-    || !/(?:Z|[+-]\d{2}:\d{2})$/u.test(value)
+    || !/(?:[zZ]|[+-]\d{2}:\d{2})$/u.test(value)
   ) {
     throw new TypeError(`invalid ${name}`);
   }

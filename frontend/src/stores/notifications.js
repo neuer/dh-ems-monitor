@@ -28,6 +28,7 @@ export const useNotificationStore = defineStore("notifications", {
     configGeneration: 0,
     configRequestId: 0,
     configTimer: null,
+    previewRequestId: 0,
     mutating: false,
     error: "",
     actionError: "",
@@ -70,6 +71,7 @@ export const useNotificationStore = defineStore("notifications", {
       this.configStopped = true;
       this.configGeneration += 1;
       this.configRequestId += 1;
+      this.previewRequestId += 1;
       window.clearInterval(this.configTimer);
       this.configTimer = null;
       this.configLoading = false;
@@ -122,11 +124,18 @@ export const useNotificationStore = defineStore("notifications", {
     },
     async setPreviewLevel(level) {
       this.previewLevel = level;
+      // 快速连点级别按钮时，旧响应不得覆盖新预览
+      const requestId = this.previewRequestId + 1;
+      this.previewRequestId = requestId;
       try {
-        this.preview = await fetchNotificationTemplate(level);
+        const preview = await fetchNotificationTemplate(level);
+        if (requestId !== this.previewRequestId) return;
+        this.preview = preview;
         this.actionError = "";
       } catch {
-        this.actionError = "模板预览暂时不可用";
+        if (requestId === this.previewRequestId) {
+          this.actionError = "模板预览暂时不可用";
+        }
       }
     },
     async saveMatrix(rows) {
@@ -161,10 +170,14 @@ export const useNotificationStore = defineStore("notifications", {
         saved = groupId === null
           ? await createNotifyGroup(draft)
           : await updateNotifyGroup(groupId, draft);
-      } catch {
-        this.actionError = groupId === null
+      } catch (error) {
+        // API 层校验抛 TypeError（带字段信息），透传到界面便于定位
+        const fallback = groupId === null
           ? "创建通知组失败"
           : "更新通知组失败";
+        this.actionError = error instanceof TypeError && error.message
+          ? `${fallback}：${error.message}`
+          : fallback;
         this.mutating = false;
         throw new Error(this.actionError);
       }
@@ -215,8 +228,11 @@ export const useNotificationStore = defineStore("notifications", {
       try {
         this.lastTest = await sendNotificationTest(payload);
         return this.lastTest;
-      } catch {
-        this.actionError = "渠道测试发送失败";
+      } catch (error) {
+        // API 层校验抛 TypeError（如含链接的文本），透传具体原因
+        this.actionError = error instanceof TypeError && error.message
+          ? `渠道测试发送失败：${error.message}`
+          : "渠道测试发送失败";
         throw new Error(this.actionError);
       } finally {
         this.mutating = false;

@@ -109,6 +109,16 @@ describe("notification transport contract", () => {
     expect(result).not.toHaveProperty("text");
   });
 
+  it("rejects channel test texts containing links with an explicit reason", () => {
+    expect(() =>
+      sendNotificationTest({
+        channel: "wecom",
+        memberId: 7,
+        text: "详见 http://example.com 报告",
+      }),
+    ).toThrow(/不得包含链接/u);
+  });
+
   it("keeps log filters server-side and rejects leaked message bodies", async () => {
     const get = vi.spyOn(apiClient, "get").mockResolvedValueOnce({
       data: {
@@ -272,6 +282,142 @@ describe("notification configuration and logs views", () => {
     await expect(store.saveMatrix(matrix)).resolves.toEqual(matrix);
     expect(store.actionError).toContain("矩阵已保存");
     expect(store.mutating).toBe(false);
+  });
+
+  it("ignores stale template previews when levels are switched quickly", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useNotificationStore();
+    const levelOne = { ...preview, level: 1 };
+    const levelThree = { ...preview, level: 3 };
+    let resolveSlow;
+    const slow = new Promise((resolve) => {
+      resolveSlow = resolve;
+    });
+    vi.spyOn(apiClient, "get")
+      .mockImplementationOnce(() => slow)
+      .mockResolvedValueOnce({ data: levelThree });
+
+    const stale = store.setPreviewLevel(1);
+    const fresh = store.setPreviewLevel(3);
+    await fresh;
+    resolveSlow({ data: levelOne });
+    await stale;
+
+    expect(store.previewLevel).toBe(3);
+    expect(store.preview.level).toBe(3);
+    expect(store.actionError).toBe("");
+  });
+
+  it("passes member contact validation details through to the interface", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useNotificationStore();
+
+    await expect(
+      store.saveGroup({
+        name: "动环运维组",
+        members: [
+          {
+            name: "张三",
+            phone: "not-a-phone",
+            email: null,
+            wecom: null,
+            enabled: true,
+          },
+        ],
+      }),
+    ).rejects.toThrow();
+
+    expect(store.actionError).toContain("创建通知组失败");
+    expect(store.actionError).toContain("invalid notification member contact");
+    expect(store.mutating).toBe(false);
+  });
+
+  it("surfaces the no-link rule instead of a generic test failure", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useNotificationStore();
+
+    await expect(
+      store.sendTest({
+        channel: "wecom",
+        memberId: 7,
+        text: "详见 http://example.com 报告",
+      }),
+    ).rejects.toThrow();
+
+    expect(store.actionError).toContain("渠道测试发送失败");
+    expect(store.actionError).toContain("不得包含链接");
+    expect(store.mutating).toBe(false);
+  });
+
+  it("does not overwrite an edited matrix draft when a poll refresh arrives", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useNotificationStore();
+    store.matrix = matrix;
+    store.groups = groups;
+    store.preview = preview;
+    store.configInitialized = true;
+    vi.spyOn(store, "startConfig").mockResolvedValue();
+    vi.spyOn(store, "stopConfig").mockImplementation(() => {});
+    const auth = useAuthStore();
+    auth.user = {
+      username: "tong",
+      display_name: "管理员",
+      role: "admin",
+    };
+
+    const wrapper = mount(NotificationConfigView, {
+      global: {
+        plugins: [pinia],
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    const urgentVoice = wrapper.get("[aria-label='紧急语音']");
+    await urgentVoice.trigger("click");
+    expect(urgentVoice.attributes("aria-pressed")).toBe("false");
+
+    // 模拟 30s 轮询写回新矩阵：未保存的修改不得被冲掉
+    store.matrix = matrix.map((row) => ({ ...row, voice: true }));
+    await flushPromises();
+    expect(urgentVoice.attributes("aria-pressed")).toBe("false");
+  });
+
+  it("offers a retry on log errors and binds the configured page size", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useNotificationStore();
+    store.logs = [];
+    store.logTotal = 0;
+    store.logError = "通知记录暂时不可用";
+    store.logPageSize = 20;
+    store.logInitialized = true;
+    vi.spyOn(store, "startLogs").mockResolvedValue();
+    vi.spyOn(store, "stopLogs").mockImplementation(() => {});
+    const loadLogs = vi.spyOn(store, "loadLogs").mockResolvedValue();
+
+    const wrapper = mount(NotificationLogView, {
+      global: { plugins: [pinia] },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("通知记录暂时不可用");
+    expect(wrapper.text()).toContain("每页 20 条");
+    const retry = wrapper.findAll("button").find(
+      (button) => button.text() === "重试",
+    );
+    expect(retry).toBeTruthy();
+    await retry.trigger("click");
+    expect(loadLogs).toHaveBeenCalledOnce();
+
+    store.logError = "";
+    store.logLoading = true;
+    await flushPromises();
+    expect(wrapper.text()).toContain("正在加载通知流水…");
   });
 
   it("renders viewer-visible delivery records without message snapshots", async () => {

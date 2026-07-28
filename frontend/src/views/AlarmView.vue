@@ -166,8 +166,9 @@ function applySearch() {
 function clearSearch() {
   window.clearTimeout(searchTimer);
   searchQuery.value = "";
+  // 上面的赋值会同步触发 watch 并重新排一个 300ms 防抖，
+  // 必须再清一次，否则下方直达的 setQuery 会被重复调用
   window.clearTimeout(searchTimer);
-  searchTimer = null;
   selectedGuids.value = [];
   void store.setQuery("");
 }
@@ -433,7 +434,7 @@ function formatTime(value, compact = false) {
           @click="selectLevel(null)"
         >
           全部
-          <span>{{ store.counts.status.all }}</span>
+          <span>{{ store.countsError ? "–" : store.counts.status.all }}</span>
         </button>
         <button
           v-for="level in LEVELS"
@@ -446,7 +447,7 @@ function formatTime(value, compact = false) {
         >
           <i aria-hidden="true" />
           {{ level.name }}
-          <span>{{ store.counts.level[level.value] }}</span>
+          <span>{{ store.countsError ? "–" : store.counts.level[level.value] }}</span>
         </button>
       </section>
 
@@ -461,7 +462,7 @@ function formatTime(value, compact = false) {
           :key="status.key"
           compact
           :active="statusActive(status.value)"
-          :count="store.counts.status[status.key]"
+          :count="store.countsError ? '–' : store.counts.status[status.key]"
           @click="selectStatus(status.value)"
         >
           {{ status.name }}
@@ -533,9 +534,9 @@ function formatTime(value, compact = false) {
           <div v-else-if="!store.items.length" class="alarm-empty">
             当前筛选下没有活动告警
           </div>
+          <template v-else>
           <div
             v-for="alarm in store.items"
-            v-else
             :key="alarm.guid"
             class="alarm-grid alarm-row"
             :class="{
@@ -659,6 +660,7 @@ function formatTime(value, compact = false) {
               </span>
             </span>
           </div>
+          </template>
         </div>
       </section>
 

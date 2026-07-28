@@ -59,6 +59,7 @@ const scopeQuery = ref("");
 const feedback = ref("");
 const editorError = ref("");
 const draft = reactive(emptyDraft());
+let scopeTimer = null;
 
 const isAdmin = computed(() => auth.user?.role === "admin");
 const editorTitle = computed(() =>
@@ -68,7 +69,10 @@ const editorTitle = computed(() =>
 onMounted(() => {
   void store.start();
 });
-onBeforeUnmount(() => store.stop());
+onBeforeUnmount(() => {
+  window.clearTimeout(scopeTimer);
+  store.stop();
+});
 
 function emptyDraft() {
   const now = Date.now();
@@ -106,14 +110,19 @@ function openEdit(rule) {
   editingId.value = rule.id;
   scopeQuery.value = rule.scope_name;
   editorError.value = "";
+  const now = Date.now();
+  // stored 里是 ISO 字符串，toShanghaiInput 只接受时间戳/Date；
+  // Date.parse 失败（含 null）时回退到当前时间的默认窗口。
+  const onceStart = Date.parse(stored.once_start);
+  const onceEnd = Date.parse(stored.once_end);
   replaceDraft({
     ...stored,
-    once_start: stored.once_start
-      ? toShanghaiInput(stored.once_start)
-      : toShanghaiInput(Date.now()),
-    once_end: stored.once_end
-      ? toShanghaiInput(stored.once_end)
-      : toShanghaiInput(Date.now() + 2 * 60 * 60 * 1_000),
+    once_start: toShanghaiInput(
+      Number.isFinite(onceStart) ? onceStart : now,
+    ),
+    once_end: toShanghaiInput(
+      Number.isFinite(onceEnd) ? onceEnd : now + 2 * 60 * 60 * 1_000,
+    ),
     daily_start: stored.daily_start || "09:00",
     daily_end: stored.daily_end || "18:00",
     weekdays: stored.weekdays || [1, 2, 3, 4, 5],
@@ -137,7 +146,10 @@ function changeScopeType() {
 
 function searchScopes() {
   draft.scope_id = "";
-  void store.searchScopes(draft.scope_type, scopeQuery.value);
+  window.clearTimeout(scopeTimer);
+  scopeTimer = window.setTimeout(() => {
+    void store.searchScopes(draft.scope_type, scopeQuery.value);
+  }, 300);
 }
 
 function toggleLevel(level) {
@@ -197,11 +209,26 @@ async function submitRule() {
     editorError.value = "每周规则至少选择一天";
     return;
   }
+  if (draft.window_type === "once") {
+    if (!draft.once_start || !draft.once_end) {
+      editorError.value = "请完整填写一次性窗口的开始与结束时间";
+      return;
+    }
+    if (draft.once_end <= draft.once_start) {
+      editorError.value = "结束时间必须晚于开始时间";
+      return;
+    }
+  } else if (draft.daily_start === draft.daily_end) {
+    editorError.value = "每日开始与结束时间不能相同";
+    return;
+  }
   try {
     const result = await store.save(buildPayload(), editingId.value);
-    feedback.value = editingId.value === null
-      ? `已创建静默规则 #${result.id}`
-      : `已更新静默规则 #${result.id}`;
+    feedback.value = store.actionError || (
+      editingId.value === null
+        ? `已创建静默规则 #${result.id}`
+        : `已更新静默规则 #${result.id}`
+    );
     editorOpen.value = false;
   } catch {
     editorError.value = store.actionError;
@@ -211,7 +238,8 @@ async function submitRule() {
 async function toggleRule(rule) {
   try {
     await store.toggle(rule);
-    feedback.value = rule.enabled ? "规则已停用" : "规则已启用";
+    feedback.value = store.actionError ||
+      (rule.enabled ? "规则已停用" : "规则已启用");
   } catch {
     feedback.value = store.actionError;
   }
@@ -221,7 +249,7 @@ async function removeRule(rule) {
   if (!window.confirm(`删除“${rule.scope_name}”的静默规则？`)) return;
   try {
     await store.remove(rule.id);
-    feedback.value = "静默规则已删除";
+    feedback.value = store.actionError || "静默规则已删除";
   } catch {
     feedback.value = store.actionError;
   }
@@ -254,6 +282,7 @@ function formatTime(value) {
   if (!value) return "—";
   return new Intl.DateTimeFormat("zh-CN", {
     timeZone: "Asia/Shanghai",
+    year: "numeric",
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -320,48 +349,49 @@ function formatTime(value) {
       <div v-else-if="!store.rules.length" class="silence-empty">
         当前筛选下没有静默规则
       </div>
-      <article
-        v-for="rule in store.rules"
-        v-else
-        :key="rule.id"
-        class="silence-grid silence-row"
-        :class="{ 'silence-grid--admin': isAdmin }"
-      >
-        <span class="silence-object">
-          <strong>{{ rule.scope_name }}</strong>
-          <small>
-            {{ scopeTypeName(rule.scope_type) }}
-            <template v-if="rule.include_children">及全部下级</template>
-            · #{{ rule.id }}
-            <b v-if="rule.quick">快速静默</b>
-          </small>
-        </span>
-        <span class="silence-window">{{ scheduleText(rule) }}</span>
-        <span class="silence-levels">{{ levelNames(rule.levels) }}</span>
-        <span class="silence-reason" :title="rule.reason">{{ rule.reason }}</span>
-        <span
-          class="silence-state"
-          :class="{
-            'silence-state--active': rule.active_now,
-            'silence-state--disabled': !rule.enabled,
-          }"
+      <template v-else>
+        <article
+          v-for="rule in store.rules"
+          :key="rule.id"
+          class="silence-grid silence-row"
+          :class="{ 'silence-grid--admin': isAdmin }"
         >
-          {{ !rule.enabled ? "已停用" : rule.active_now ? "静默中" : "未生效" }}
-        </span>
-        <span
-          v-if="isAdmin"
-          class="silence-actions"
-          data-testid="silence-row-actions"
-        >
-          <button type="button" @click="openEdit(rule)">编辑</button>
-          <button type="button" @click="toggleRule(rule)">
-            {{ rule.enabled ? "停用" : "启用" }}
-          </button>
-          <button type="button" class="danger" @click="removeRule(rule)">
-            删除
-          </button>
-        </span>
-      </article>
+          <span class="silence-object">
+            <strong>{{ rule.scope_name }}</strong>
+            <small>
+              {{ scopeTypeName(rule.scope_type) }}
+              <template v-if="rule.include_children">及全部下级</template>
+              · #{{ rule.id }}
+              <b v-if="rule.quick">快速静默</b>
+            </small>
+          </span>
+          <span class="silence-window">{{ scheduleText(rule) }}</span>
+          <span class="silence-levels">{{ levelNames(rule.levels) }}</span>
+          <span class="silence-reason" :title="rule.reason">{{ rule.reason }}</span>
+          <span
+            class="silence-state"
+            :class="{
+              'silence-state--active': rule.active_now,
+              'silence-state--disabled': !rule.enabled,
+            }"
+          >
+            {{ !rule.enabled ? "已停用" : rule.active_now ? "静默中" : "未生效" }}
+          </span>
+          <span
+            v-if="isAdmin"
+            class="silence-actions"
+            data-testid="silence-row-actions"
+          >
+            <button type="button" @click="openEdit(rule)">编辑</button>
+            <button type="button" @click="toggleRule(rule)">
+              {{ rule.enabled ? "停用" : "启用" }}
+            </button>
+            <button type="button" class="danger" @click="removeRule(rule)">
+              删除
+            </button>
+          </span>
+        </article>
+      </template>
     </section>
 
     <UiModal

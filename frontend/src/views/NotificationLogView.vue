@@ -6,6 +6,7 @@ import {
   ref,
 } from "vue";
 
+import UiButton from "../components/base/UiButton.vue";
 import UiTag from "../components/base/UiTag.vue";
 import { useNotificationStore } from "../stores/notifications.js";
 import {
@@ -221,7 +222,8 @@ function detailLabel(row) {
     </section>
 
     <div v-if="store.logError" class="notification-log__error" role="alert">
-      {{ store.logError }}
+      <span>{{ store.logError }}</span>
+      <UiButton size="small" @click="store.loadLogs()">重试</UiButton>
     </div>
 
     <section
@@ -237,6 +239,12 @@ function detailLabel(row) {
         <span>状态</span>
         <span>尝试</span>
         <span>耗时 / 结果</span>
+      </div>
+      <div
+        v-if="store.logLoading && !store.logs.length"
+        class="notification-table__empty"
+      >
+        正在加载通知流水…
       </div>
       <div
         v-for="row in store.logs"
@@ -262,6 +270,7 @@ function detailLabel(row) {
           </UiTag>
         </div>
         <div class="notification-table__attempt">
+          <!-- /4 为最大尝试次数：首发 1 次 + 后端 notification_pipeline._RETRY_DELAYS 的 3 次重试 -->
           {{ row.attempt }}<span>/4</span>
         </div>
         <div class="notification-table__result">
@@ -279,7 +288,7 @@ function detailLabel(row) {
 
     <footer class="notification-log__pagination">
       <span>
-        共 <strong>{{ store.logTotal }}</strong> 条 · 每页 10 条
+        共 <strong>{{ store.logTotal }}</strong> 条 · 每页 {{ store.logPageSize }} 条
       </span>
       <div>
         <button
@@ -458,6 +467,9 @@ function detailLabel(row) {
 }
 
 .notification-log__error {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   margin-bottom: 14px;
   padding: 10px 14px;
   border: 1px solid rgba(229, 50, 47, 0.2);
@@ -465,6 +477,10 @@ function detailLabel(row) {
   background: rgba(229, 50, 47, 0.06);
   color: var(--color-danger);
   font-size: 12px;
+}
+
+.notification-log__error span {
+  flex: 1;
 }
 
 .notification-table__head,

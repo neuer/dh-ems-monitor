@@ -13,6 +13,7 @@ import {
   acknowledgeAlarms,
   closeAlarm,
   fetchActiveAlarms,
+  fetchAlarmHistory,
   normalizeAlarmDetail,
   normalizeAlarmPage,
 } from "../src/api/alarms.js";
@@ -167,6 +168,24 @@ describe("active alarm transport contract", () => {
     );
     expect(() => closeAlarm("alarm-1", "x")).toThrow(/note/i);
   });
+
+  it("accepts lowercase z timezone suffixes on history windows", async () => {
+    const get = vi.spyOn(apiClient, "get")
+      .mockResolvedValueOnce({ data: page });
+
+    await expect(
+      fetchAlarmHistory({
+        begin: "2026-07-26T00:00:00z",
+        end: "2026-07-27T00:00:00z",
+      }),
+    ).resolves.toBeTruthy();
+    expect(get).toHaveBeenCalledWith("/alarms", {
+      params: expect.objectContaining({
+        begin: "2026-07-26T00:00:00z",
+        end: "2026-07-27T00:00:00z",
+      }),
+    });
+  });
 });
 
 describe("active alarm state and prototype-preserving view", () => {
@@ -194,7 +213,30 @@ describe("active alarm state and prototype-preserving view", () => {
     expect(store.q).toBe("过高报警");
     expect(store.page).toBe(1);
     expect(store.pageSize).toBe(10);
-    expect(get).toHaveBeenCalledTimes(9);
+    const requests = get.mock.calls.map(([, options]) => options.params);
+    const listRequests = requests.filter(({ page_size }) => page_size !== 1);
+    const countRequests = requests.filter(({ page_size }) => page_size === 1);
+    // Exactly one page fetch; every other request is a count refresh.
+    expect(listRequests).toEqual([
+      expect.objectContaining({ page: 1, page_size: 10 }),
+    ]);
+    expect(
+      countRequests.filter(
+        ({ acked, levels }) => acked === undefined && levels === undefined,
+      ),
+    ).toHaveLength(1);
+    expect(
+      countRequests.filter(({ acked }) => acked === false),
+    ).toHaveLength(1);
+    expect(
+      countRequests.filter(({ acked }) => acked === true),
+    ).toHaveLength(1);
+    expect(
+      countRequests
+        .filter(({ levels }) => levels !== undefined)
+        .map(({ levels }) => levels)
+        .sort(),
+    ).toEqual(["1", "2", "3", "4", "5"]);
     expect(
       get.mock.calls.every(([, options]) =>
         options.params.q === "过高报警"
@@ -339,6 +381,69 @@ describe("active alarm state and prototype-preserving view", () => {
     ).resolves.toEqual({ ok: true });
     expect(store.actionError).toContain("关闭已提交");
     expect(store.selectedGuid).toBeNull();
+    store.stop();
+  });
+
+  it("keeps the list usable and degrades counts when count requests fail", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    vi.spyOn(apiClient, "get").mockImplementation((_path, options) => {
+      if (options?.params?.page_size === 1) {
+        return Promise.reject(new Error("counts unavailable"));
+      }
+      return Promise.resolve({ data: page });
+    });
+    const store = useAlarmStore();
+    store.stopped = false;
+
+    await store.load();
+
+    expect(store.items).toHaveLength(2);
+    expect(store.total).toBe(2);
+    expect(store.error).toBe("");
+    expect(store.countsError).toContain("计数");
+    store.stop();
+  });
+
+  it("refreshes the open detail when a realtime event hits the selected alarm", async () => {
+    vi.useFakeTimers();
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const detail = { ...alarm, timeline: [] };
+    const get = vi.spyOn(apiClient, "get").mockImplementation(
+      (path, options) => {
+        if (path === "/alarms/alarm-1") {
+          return Promise.resolve({ data: detail });
+        }
+        if (options?.params?.page_size === 1) {
+          return Promise.resolve({
+            data: { total: 1, page: 1, page_size: 1, items: [alarm] },
+          });
+        }
+        return Promise.resolve({ data: page });
+      },
+    );
+    const store = useAlarmStore();
+    await store.start();
+    store.selectedGuid = "alarm-1";
+    store.detail = detail;
+
+    publishRealtimeEvent({
+      ch: "alarms",
+      type: "update",
+      data: { ...alarm, dedup_count: 2 },
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(get).toHaveBeenCalledWith("/alarms/alarm-1");
+
+    get.mockClear();
+    publishRealtimeEvent({
+      ch: "alarms",
+      type: "update",
+      data: { ...silencedAlarm },
+    });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(get).not.toHaveBeenCalledWith("/alarms/alarm-2");
     store.stop();
   });
 

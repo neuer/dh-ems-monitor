@@ -39,6 +39,7 @@ const TEMPLATE_KINDS = [
 const store = useNotificationStore();
 const auth = useAuthStore();
 const matrixDraft = ref([]);
+const matrixDirty = ref(false);
 const groupOpen = ref(false);
 const editingGroupId = ref(null);
 const groupError = ref("");
@@ -91,6 +92,8 @@ const groupTitle = computed(() =>
 watch(
   () => store.matrix,
   (rows) => {
+    // 用户改过矩阵后，30s 轮询不再冲掉未保存的草稿
+    if (matrixDirty.value) return;
     matrixDraft.value = rows.map((row) => ({ ...row }));
   },
   { deep: true, immediate: true },
@@ -112,12 +115,18 @@ onBeforeUnmount(() => store.stopConfig());
 
 function toggleChannel(row, channel) {
   row[channel] = !row[channel];
+  matrixDirty.value = true;
+}
+
+function markMatrixDirty() {
+  matrixDirty.value = true;
 }
 
 async function saveMatrix() {
   feedback.value = "";
   try {
     await store.saveMatrix(matrixDraft.value);
+    matrixDirty.value = false;
     feedback.value = store.actionError || "通知矩阵已保存";
   } catch {
     feedback.value = store.actionError;
@@ -191,9 +200,11 @@ async function submitGroup() {
       },
       editingGroupId.value,
     );
-    feedback.value = editingGroupId.value === null
-      ? `已创建通知组“${result.name}”`
-      : `已更新通知组“${result.name}”`;
+    feedback.value = store.actionError || (
+      editingGroupId.value === null
+        ? `已创建通知组“${result.name}”`
+        : `已更新通知组“${result.name}”`
+    );
     groupOpen.value = false;
   } catch {
     groupError.value = store.actionError;
@@ -303,7 +314,19 @@ function statusName(status) {
         </UiButton>
       </header>
 
-      <div class="matrix-table">
+      <div
+        v-if="store.configLoading && !matrixDraft.length"
+        class="notify-empty"
+      >
+        正在加载通知矩阵…
+      </div>
+      <div
+        v-else-if="store.configInitialized && !matrixDraft.length"
+        class="notify-empty"
+      >
+        通知矩阵暂不可用
+      </div>
+      <div v-else class="matrix-table">
         <div class="matrix-table__head">
           <span>级别</span>
           <span v-for="channel in CHANNELS" :key="channel.value">
@@ -335,7 +358,11 @@ function statusName(status) {
           >
             <span />
           </button>
-          <select v-model.number="row.group_id" aria-label="通知组">
+          <select
+            v-model.number="row.group_id"
+            aria-label="通知组"
+            @change="markMatrixDirty"
+          >
             <option
               v-for="group in store.groups"
               :key="group.id"
@@ -362,7 +389,23 @@ function statusName(status) {
         </header>
 
         <div class="group-list">
-          <article v-for="group in store.groups" :key="group.id" class="group-card">
+          <div
+            v-if="store.configLoading && !store.groups.length"
+            class="notify-empty"
+          >
+            正在加载通知组…
+          </div>
+          <div
+            v-else-if="!store.groups.length"
+            class="notify-empty"
+          >
+            尚未创建通知组
+          </div>
+          <article
+            v-for="group in store.groups"
+            :key="group.id"
+            class="group-card"
+          >
             <header>
               <div>
                 <strong>{{ group.name }}</strong>
@@ -489,9 +532,8 @@ function statusName(status) {
     v-model:open="groupOpen"
     :title="groupTitle"
     width="760px"
-    data-testid="notify-group-editor"
   >
-    <div class="group-editor">
+    <div class="group-editor" data-testid="notify-group-editor">
       <label>
         <span>通知组名称</span>
         <input
@@ -819,6 +861,13 @@ function statusName(status) {
 
 .group-list {
   padding: 12px;
+}
+
+.notify-empty {
+  padding: 32px 20px;
+  color: var(--color-muted);
+  font-size: 12px;
+  text-align: center;
 }
 
 .group-card {

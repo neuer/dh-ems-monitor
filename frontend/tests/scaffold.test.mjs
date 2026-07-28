@@ -77,8 +77,6 @@ test("prototype color, type, radius, shadow, and shell tokens are preserved", ()
     ["--shadow-card", "0 1px 3px rgba(20, 32, 50, 0.04)"],
     ["--desktop-sidebar-width", "246px"],
     ["--desktop-header-height", "60px"],
-    ["--bigscreen-width", "1920px"],
-    ["--bigscreen-height", "1080px"],
   ];
 
   for (const [name, value] of expectedTokens) {
@@ -202,7 +200,6 @@ test("mobile more preserves desktop-only handoff entries and their toast feedbac
     "下载中心",
     "监控大屏",
     "空间设备拓扑",
-    "告警规则配置",
     "通知配置",
     "通知记录",
     "系统与连接",

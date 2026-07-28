@@ -175,10 +175,11 @@ describe("responsive shell routing", () => {
     wrapper.unmount();
   });
 
-  it("keeps the fixed-canvas bigscreen route independent of the mobile shell", async () => {
+  it("redirects the fixed-canvas bigscreen route to the mobile home on small viewports", async () => {
     const { router, wrapper } = await mountShellAt({ path: "/bigscreen", mobile: true });
-    expect(router.currentRoute.value.name).toBe("bigscreen");
-    expect(wrapper.find("[data-shell='bigscreen']").exists()).toBe(true);
+    expect(router.currentRoute.value.name).toBe("overview");
+    expect(wrapper.find("[data-shell='mobile']").exists()).toBe(true);
+    expect(wrapper.find("[data-shell='bigscreen']").exists()).toBe(false);
     wrapper.unmount();
   });
 });

@@ -1,9 +1,9 @@
 :root {
   color-scheme: light;
 
-  --font-sans: "Barlow", "Noto Sans SC";
+  --font-sans: "Barlow", "Noto Sans SC", system-ui, sans-serif;
   --font-display: "Barlow Semi Condensed", "Noto Sans SC";
-  --font-mono: "JetBrains Mono";
+  --font-mono: "JetBrains Mono", monospace;
 
   --color-canvas: #eef1f5;
   --color-surface: #ffffff;
@@ -56,12 +56,17 @@
   --shadow-sheet: 0 10px 30px rgba(0, 0, 0, 0.35);
   --shadow-modal: 0 30px 80px rgba(0, 0, 0, 0.4);
 
+  --z-header: 5;
+  --z-header-mobile: 20;
+  --z-pull: 36;
+  --z-sheet: 40;
+  --z-toast: 50;
+  --z-home-indicator: 60;
+  --z-modal: 100;
+
   --desktop-sidebar-width: 246px;
   --desktop-header-height: 60px;
   --mobile-content-width: 430px;
-  --mobile-preview-width: 393px;
-  --bigscreen-width: 1920px;
-  --bigscreen-height: 1080px;
 
   --transition-fast: 140ms ease;
   --transition-sheet: 240ms cubic-bezier(0.4, 0, 0.2, 1);

@@ -28,7 +28,6 @@ const props = defineProps({
   loading: Boolean,
   empty: Boolean,
   emptyText: { type: String, default: "暂无趋势数据" },
-  dark: Boolean,
   ariaLabel: { type: String, required: true },
 });
 
@@ -45,14 +44,14 @@ function applyOption() {
 }
 
 onMounted(() => {
-  chart = echarts.init(root.value, props.dark ? "dark" : undefined, {
+  chart = echarts.init(root.value, undefined, {
     renderer: "canvas",
   });
   applyOption();
   chart.showLoading({
     text: "加载中",
     color: "#0f9d8f",
-    textColor: props.dark ? "#8aa6bd" : "#64708a",
+    textColor: "#64708a",
     maskColor: "transparent",
   });
   if (!props.loading) chart.hideLoading();

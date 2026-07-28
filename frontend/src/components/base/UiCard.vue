@@ -6,7 +6,6 @@ defineProps({
   subtitle: { type: String, default: "" },
   padded: { type: Boolean, default: true },
   interactive: Boolean,
-  dark: Boolean,
 });
 </script>
 
@@ -16,7 +15,6 @@ defineProps({
     :class="{
       'ui-card--padded': padded,
       'ui-card--interactive': interactive,
-      'ui-card--dark': dark,
     }"
   >
     <header v-if="title || subtitle || $slots.header || $slots.actions" class="ui-card__header">
@@ -61,12 +59,6 @@ defineProps({
 .ui-card--interactive:hover {
   border-color: #7ed4c9;
   box-shadow: var(--shadow-hover);
-}
-
-.ui-card--dark {
-  border-color: rgba(120, 180, 220, 0.14);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015));
-  color: #cfe0ee;
 }
 
 .ui-card__header {

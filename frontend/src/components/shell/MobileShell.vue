@@ -18,7 +18,7 @@ import {
 } from "../../utils/mobileGestures.js";
 import BrandMark from "./BrandMark.vue";
 import NavIcon from "./NavIcon.vue";
-import { mobileNavigation } from "./navigation.js";
+import { mobileNavigation, mobilePages } from "./navigation.js";
 
 defineOptions({ name: "MobileShell" });
 
@@ -31,19 +31,18 @@ const pull = ref(0);
 const refreshing = ref(false);
 const refreshMessage = ref("");
 const refreshHandler = ref(null);
+const pullGesture = ref(null);
 let timer = null;
 let refreshMessageTimer = null;
-let pullGesture = null;
 
-const moreRouteNames = new Set(["more", "trends", "history"]);
-const mobileTitles = {
-  overview: ["监控总览", "OVERVIEW"],
-  alarms: ["告警中心", "ALARM CENTER"],
-  realtime: ["实时数据", "REALTIME"],
-  more: ["更多", "MORE"],
-  trends: ["历史趋势", "TREND ANALYSIS"],
-  history: ["历史告警查询", "ALARM HISTORY"],
-};
+const moreRouteNames = new Set(
+  mobilePages
+    .filter((page) => !page.tab || page.name === "more")
+    .map((page) => page.name),
+);
+const mobileTitles = Object.fromEntries(
+  mobilePages.map((page) => [page.name, [page.title, page.titleEn]]),
+);
 const showBack = computed(() => ["trends", "history"].includes(String(route.name)));
 const mobileTime = computed(() => formatShanghaiTime(now.value));
 const mobileTitle = computed(
@@ -60,7 +59,7 @@ const pullStyle = computed(() => ({
   "--pull-distance": `${pull.value}px`,
   transform: `translate(-50%, ${Math.max(0, pull.value - 38)}px)`,
   opacity: String(Math.min(1, pull.value / 30)),
-  transition: pullGesture
+  transition: pullGesture.value
     ? "none"
     : "transform .25s ease, opacity .25s ease",
 }));
@@ -114,7 +113,7 @@ function startPull(event) {
   const point = touchPoint(event);
   if (!point) return;
   const target = scrollTarget(event.target, event.currentTarget);
-  pullGesture = {
+  pullGesture.value = {
     target,
     startX: point.x,
     startY: point.y,
@@ -123,17 +122,17 @@ function startPull(event) {
 }
 
 function movePull(event) {
-  if (!pullGesture?.enabled || refreshing.value) return;
+  if (!pullGesture.value?.enabled || refreshing.value) return;
   const point = touchPoint(event);
   if (!point) return;
-  const deltaX = point.x - pullGesture.startX;
-  const deltaY = point.y - pullGesture.startY;
+  const deltaX = point.x - pullGesture.value.startX;
+  const deltaY = point.y - pullGesture.value.startY;
   if (Math.abs(deltaX) > Math.abs(deltaY) + 6) {
     pull.value = 0;
-    pullGesture = null;
+    pullGesture.value = null;
     return;
   }
-  if (deltaY > 0 && pullGesture.target.scrollTop <= 0) {
+  if (deltaY > 0 && pullGesture.value.target.scrollTop <= 0) {
     if (event.cancelable) event.preventDefault();
     pull.value = pullOffset(deltaY);
   } else if (pull.value) {
@@ -143,7 +142,7 @@ function movePull(event) {
 
 async function endPull() {
   const shouldRefresh = shouldTriggerRefresh(pull.value);
-  pullGesture = null;
+  pullGesture.value = null;
   if (!shouldRefresh || !refreshHandler.value) {
     pull.value = 0;
     return;
@@ -351,7 +350,7 @@ onBeforeUnmount(() => {
 
 .mobile-shell__header {
   position: relative;
-  z-index: 20;
+  z-index: var(--z-header-mobile);
   display: flex;
   min-height: 60px;
   flex: none;
@@ -440,7 +439,7 @@ onBeforeUnmount(() => {
 
 .mobile-shell__pull {
   position: absolute;
-  z-index: 36;
+  z-index: var(--z-pull);
   top: 6px;
   left: 50%;
   display: flex;
@@ -479,7 +478,7 @@ onBeforeUnmount(() => {
 
 .mobile-shell__toast {
   position: absolute;
-  z-index: 55;
+  z-index: var(--z-toast);
   right: 16px;
   bottom: calc(76px + env(safe-area-inset-bottom, 0px));
   left: 16px;
@@ -510,7 +509,7 @@ onBeforeUnmount(() => {
 
 .mobile-shell__tabs {
   position: relative;
-  z-index: 20;
+  z-index: var(--z-header-mobile);
   display: flex;
   flex: none;
   border-top: 1px solid var(--color-border);
@@ -553,7 +552,7 @@ onBeforeUnmount(() => {
 
 .mobile-shell__home-indicator {
   position: absolute;
-  z-index: 60;
+  z-index: var(--z-home-indicator);
   right: 0;
   bottom: 0;
   left: 0;
@@ -571,11 +570,5 @@ onBeforeUnmount(() => {
   border-radius: 3px;
   background: var(--color-sidebar);
   opacity: 0.82;
-}
-
-@media (min-width: 640px) {
-  .mobile-shell {
-    border-radius: 46px;
-  }
 }
 </style>

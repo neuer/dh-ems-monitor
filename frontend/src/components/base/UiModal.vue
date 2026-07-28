@@ -1,5 +1,10 @@
+<script>
+// 模块级打开实例栈：Esc 与焦点陷阱只对栈顶（最上层）弹层生效。
+const openModalStack = [];
+</script>
+
 <script setup>
-import { nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
 
 defineOptions({ name: "UiModal" });
 
@@ -9,14 +14,28 @@ const props = defineProps({
   description: { type: String, default: "" },
   closeLabel: { type: String, default: "关闭" },
   dismissible: { type: Boolean, default: true },
+  width: { type: String, default: "560px" },
 });
 
-const emit = defineEmits(["close"]);
+const emit = defineEmits(["close", "update:open"]);
 const panel = ref(null);
+const descriptionId = useId();
+const stackToken = Symbol("ui-modal");
 let previousFocus = null;
 
 function close() {
-  if (props.dismissible) emit("close");
+  if (!props.dismissible) return;
+  emit("close");
+  emit("update:open", false);
+}
+
+function enterStack() {
+  if (!openModalStack.includes(stackToken)) openModalStack.push(stackToken);
+}
+
+function leaveStack() {
+  const index = openModalStack.indexOf(stackToken);
+  if (index !== -1) openModalStack.splice(index, 1);
 }
 
 function focusableElements() {
@@ -29,6 +48,7 @@ function focusableElements() {
 }
 
 function onKeydown(event) {
+  if (openModalStack.at(-1) !== stackToken) return;
   if (event.key === "Escape") {
     close();
     return;
@@ -57,6 +77,7 @@ watch(
   () => props.open,
   async (open) => {
     if (open) {
+      enterStack();
       previousFocus = document.activeElement;
       document.addEventListener("keydown", onKeydown);
       await nextTick();
@@ -64,6 +85,7 @@ watch(
       (firstFocusable || panel.value)?.focus();
       return;
     }
+    leaveStack();
     document.removeEventListener("keydown", onKeydown);
     previousFocus?.focus?.();
     previousFocus = null;
@@ -71,7 +93,10 @@ watch(
   { immediate: true },
 );
 
-onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
+onBeforeUnmount(() => {
+  leaveStack();
+  document.removeEventListener("keydown", onKeydown);
+});
 </script>
 
 <template>
@@ -84,13 +109,14 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
           role="dialog"
           aria-modal="true"
           :aria-label="title"
-          :aria-describedby="description ? 'ui-modal-description' : undefined"
+          :aria-describedby="description ? descriptionId : undefined"
+          :style="{ width: `min(${width}, 100%)` }"
           tabindex="-1"
         >
           <header class="ui-modal__header">
             <div>
               <h2>{{ title }}</h2>
-              <p v-if="description" id="ui-modal-description">{{ description }}</p>
+              <p v-if="description" :id="descriptionId">{{ description }}</p>
             </div>
             <button
               v-if="dismissible"
@@ -117,7 +143,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 <style scoped>
 .ui-modal {
   position: fixed;
-  z-index: 100;
+  z-index: var(--z-modal);
   inset: 0;
   display: flex;
   align-items: center;
@@ -127,9 +153,9 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeydown));
 }
 
 .ui-modal__panel {
-  width: min(560px, 100%);
   max-height: min(88vh, 760px);
   overflow: auto;
+  overscroll-behavior: contain;
   border-radius: var(--radius-modal);
   background: var(--color-surface);
   box-shadow: var(--shadow-modal);

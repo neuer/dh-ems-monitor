@@ -64,7 +64,7 @@ const pointSheetStyle = computed(() => ({
   transform: `translateX(${sheetOffset.value}px)`,
   transition: sheetDragging.value
     ? "none"
-    : "transform .24s cubic-bezier(.4,0,.2,1)",
+    : "transform var(--transition-sheet)",
   boxShadow: sheetOffset.value
     ? "-14px 0 34px rgba(0,0,0,.22)"
     : undefined,

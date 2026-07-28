@@ -293,7 +293,7 @@ async function logout() {
 
 .desktop-shell__header {
   position: relative;
-  z-index: 5;
+  z-index: var(--z-header);
   display: flex;
   height: var(--desktop-header-height);
   flex: none;

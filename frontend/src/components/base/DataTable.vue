@@ -9,6 +9,7 @@ const props = defineProps({
   stickyHeader: Boolean,
   selectedKey: { type: [String, Number], default: null },
   interactiveRows: Boolean,
+  label: { type: String, default: "数据表格，可横向滚动" },
 });
 
 const emit = defineEmits(["row-click", "sort"]);
@@ -19,7 +20,7 @@ function activateRow(row) {
 </script>
 
 <template>
-  <div class="data-table" role="region" tabindex="0">
+  <div class="data-table" role="region" tabindex="0" :aria-label="label">
     <table>
       <thead :class="{ 'data-table__head--sticky': stickyHeader }">
         <tr>

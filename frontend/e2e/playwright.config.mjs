@@ -1,3 +1,5 @@
+// 独立运行 `npm run test:e2e` 前需先起完整栈（数据库、后端、前端）；
+// 推荐入口是仓库根的 `make e2e`，由 tests/e2e/run.sh 编排 compose 后调用本配置。
 import { defineConfig } from "@playwright/test";
 
 const baseURL =

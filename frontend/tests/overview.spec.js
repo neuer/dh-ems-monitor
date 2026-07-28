@@ -18,6 +18,7 @@ import {
 } from "../src/api/overview.js";
 import { apiClient } from "../src/api/client.js";
 import DesktopShell from "../src/components/shell/DesktopShell.vue";
+import { desktopNavigation } from "../src/components/shell/navigation.js";
 import { useAuthStore } from "../src/stores/auth.js";
 import { useInterfaceStore } from "../src/stores/interface.js";
 import { useOverviewStore } from "../src/stores/overview.js";
@@ -229,6 +230,30 @@ describe("overview transport contract", () => {
       ]),
     ).not.toThrow();
   });
+
+  it("drops update events for unknown guids but accepts new alarms", () => {
+    const ghost = {
+      guid: "ghost-1",
+      level: 2,
+      content: "幽灵更新",
+      event_time: "2026-07-24T02:32:00+00:00",
+      acked: true,
+      ack_time: "2026-07-24T02:32:00+00:00",
+    };
+    const dropped = mergeOverviewEvents(snapshot, [
+      { ch: "alarms", type: "update", data: ghost },
+    ]);
+    expect(dropped.recent_alarms).toHaveLength(1);
+    expect(
+      dropped.recent_alarms.some((alarm) => alarm.guid === "ghost-1"),
+    ).toBe(false);
+
+    const fresh = mergeOverviewEvents(snapshot, [
+      { ch: "alarms", type: "alarm", data: ghost },
+    ]);
+    expect(fresh.recent_alarms[0].guid).toBe("ghost-1");
+    expect(fresh.recent_alarms).toHaveLength(2);
+  });
 });
 
 describe("overview state and prototype-preserving view", () => {
@@ -433,6 +458,75 @@ describe("overview state and prototype-preserving view", () => {
     expect(overview.realtime).toBe("live");
   });
 
+  it("clears a lingering snapshot error once a live event merges", () => {
+    vi.useFakeTimers();
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const overview = useOverviewStore();
+    overview.applySnapshot(snapshot);
+    overview.connectionGeneration = 1;
+    overview.stopped = false;
+    overview.realtime = "live";
+    overview.error = "概览数据暂时不可用";
+
+    overview.receiveEvent(
+      {
+        ch: "alarms",
+        type: "update",
+        data: {
+          ...snapshot.recent_alarms[0],
+          acked: true,
+          ack_time: "2026-07-24T02:31:00+00:00",
+        },
+      },
+      1,
+    );
+
+    expect(overview.error).toBe("");
+    expect(overview.snapshot.recent_alarms[0].acked).toBe(true);
+    overview.stop();
+  });
+
+  it("renders the 24h alarm trend without smoothing integer counts", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useOverviewStore().applySnapshot(snapshot);
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/", name: "overview", component: OverviewView },
+        { path: "/alarms", name: "alarms", component: { template: "<div />" } },
+        { path: "/trends", name: "trends", component: { template: "<div />" } },
+      ],
+    });
+    await router.push("/");
+    await router.isReady();
+
+    const overview = useOverviewStore();
+    vi.spyOn(overview, "start").mockResolvedValue();
+    const TrendChartStub = {
+      name: "TrendChart",
+      props: ["option"],
+      template: "<div data-testid=\"trend-chart\" />",
+    };
+    const wrapper = mount(OverviewView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          TrendChart: TrendChartStub,
+        },
+      },
+    });
+    await nextTick();
+
+    const option = wrapper.findComponent(TrendChartStub).props("option");
+    expect(option.series).toHaveLength(5);
+    expect(option.series.every((series) => series.smooth === false)).toBe(
+      true,
+    );
+    wrapper.unmount();
+  });
+
   it("binds the desktop profile and logout to the authenticated session", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
@@ -445,22 +539,21 @@ describe("overview state and prototype-preserving view", () => {
     };
     const overview = useOverviewStore();
     const stop = vi.spyOn(overview, "stop");
-    const logout = vi.spyOn(auth, "logout");
+    const logout = vi.spyOn(auth, "logout").mockResolvedValue();
+    // Register every named route the desktop navigation renders so the
+    // shell keeps resolving RouterLinks when navigation.js grows entries.
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [
-        {
-          path: "/",
-          name: "overview",
+      routes: desktopNavigation
+        .flatMap((group) => group.items)
+        .map((item) => ({
+          path: item.name === "overview" ? "/" : `/${item.name}`,
+          name: item.name,
           component: { template: "<div />" },
-          meta: { title: "运行概览", titleEn: "OVERVIEW" },
-        },
-        {
-          path: "/bigscreen",
-          name: "bigscreen",
-          component: { template: "<div />" },
-        },
-      ],
+          ...(item.name === "overview"
+            ? { meta: { title: "运行概览", titleEn: "OVERVIEW" } }
+            : {}),
+        })),
     });
     await router.push("/");
     await router.isReady();
@@ -485,6 +578,7 @@ describe("overview state and prototype-preserving view", () => {
     await wrapper.find("[aria-label='退出登录']").trigger("click");
     expect(stop).toHaveBeenCalledOnce();
     expect(logout).toHaveBeenCalledOnce();
+    wrapper.unmount();
   });
 
   it("renders the desktop and mobile overview structure without fake point or PUE values", async () => {

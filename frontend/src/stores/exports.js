@@ -23,6 +23,7 @@ export const useExportStore = defineStore("exports", {
     generation: 0,
     requestId: 0,
     pollTimer: null,
+    downloadingId: null,
   }),
   getters: {
     pendingCount(state) {
@@ -112,12 +113,15 @@ export const useExportStore = defineStore("exports", {
     },
     async download(job) {
       this.actionError = "";
+      this.downloadingId = job.id;
       try {
         await downloadExportJob(job);
         return true;
       } catch (error) {
         this.actionError = downloadErrorText(error);
         return false;
+      } finally {
+        this.downloadingId = null;
       }
     },
     clearError() {

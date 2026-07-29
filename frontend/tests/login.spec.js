@@ -2,6 +2,10 @@ import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { nextTick } from "vue";
 import {
+  createMemoryHistory,
+  createRouter,
+} from "vue-router";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -135,6 +139,73 @@ describe("login view and session entry", () => {
     expect(sessionStorage.getItem("dcm.jwt")).toBe("issued.jwt");
     expect(wrapper.find("[data-testid='app-shell']").exists()).toBe(true);
     expect(wrapper.find("form").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("replaces the route with overview after a successful login", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/", name: "overview", component: { template: "<div />" } },
+        {
+          path: "/audit",
+          name: "audit",
+          component: { template: "<div />" },
+          meta: { adminOnly: true },
+        },
+      ],
+    });
+    // 登出后 URL 可能停在 adminOnly 页；登录成功必须回到 overview 重放守卫。
+    await router.push("/audit");
+    await router.isReady();
+    vi.spyOn(apiClient, "post").mockResolvedValue({
+      data: { token: "issued.jwt", user: viewer },
+    });
+    const wrapper = mount(LoginView, {
+      global: { plugins: [pinia, router] },
+    });
+
+    await wrapper.find("input[name='username']").setValue("viewer1");
+    await wrapper.find("input[name='password']").setValue("devpass");
+    await wrapper.find("form").trigger("submit");
+    await flushPromises();
+
+    expect(router.currentRoute.value.name).toBe("overview");
+    expect(router.currentRoute.value.path).toBe("/");
+    wrapper.unmount();
+  });
+
+  it("offers a manual session retry when bootstrap left a pending token", async () => {
+    sessionStorage.setItem("dcm.jwt", "pending.jwt");
+    const wrapper = mountLogin();
+    const auth = useAuthStore();
+    auth.initialized = true;
+    auth.user = null;
+    auth.retryBootstrap = vi.fn().mockResolvedValue();
+    await nextTick();
+
+    const retry = wrapper.get("[data-action='retry-bootstrap']");
+    expect(retry.text()).toContain("重试");
+    await retry.trigger("click");
+    await flushPromises();
+
+    expect(auth.retryBootstrap).toHaveBeenCalledOnce();
+    expect(wrapper.find("form").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("hides the session retry entry when no token is pending", async () => {
+    const wrapper = mountLogin();
+    const auth = useAuthStore();
+    auth.initialized = true;
+    auth.user = null;
+    await nextTick();
+
+    expect(wrapper.find("[data-action='retry-bootstrap']").exists()).toBe(
+      false,
+    );
     wrapper.unmount();
   });
 });

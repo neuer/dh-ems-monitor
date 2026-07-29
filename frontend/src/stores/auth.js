@@ -53,6 +53,14 @@ export const useAuthStore = defineStore("auth", {
       }
       await bootstrapPromise;
     },
+    async retryBootstrap() {
+      // 登录页"有 token 但 user 为空"（bootstrap 遇瞬时 5xx/网络失败）
+      // 时静默重试一次；并发重入由 bootstrap 的单例 Promise 吸收。
+      if (!this.initialized || this.user || !getSessionToken()) {
+        return;
+      }
+      await this.bootstrap();
+    },
     async login(username, password) {
       this.busy = true;
       this.error = "";

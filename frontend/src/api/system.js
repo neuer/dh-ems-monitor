@@ -68,11 +68,54 @@ const PATCH_FIELDS = {
   smtp: new Set(["host", "port", "user", "password", "from"]),
   sms: new Set(["base_url", "app_key", "app_secret"]),
 };
-// openapi.yaml SettingsPatch：密钥/地址类字段放宽，其余字符串保持 256。
+// openapi.yaml SystemSettingsPatch：ems 字符串上限逐字段对齐
+// （username/version 契约 maxLength 128，与 GET 校验一致）。
+const EMS_PATCH_STRING_LIMITS = {
+  base_url: 2_048,
+  username: 128,
+  version: 128,
+  recv_host: 253,
+};
+// 契约中的枚举字段逐一对齐，保证前端放行的 PATCH 值必被服务端接受。
+const PATCH_ENUMS = {
+  "heartbeat.interval_s": [15],
+  "heartbeat.fail_threshold": [2],
+  "backfill.batch_points": [100],
+  "voice.provider": ["none"],
+  "voice.fallback": ["sms"],
+  "wecom.mode": ["group_robot"],
+};
+const PATCH_INTEGER_RANGES = {
+  "storm.global_per_min": [1, 100_000],
+  "storm.device_per_min": [1, 100_000],
+  "freshness.data_stall_alarm_s": [60, 3_600],
+  "backfill.init_data_days": [0, 7],
+  "backfill.init_alarm_days": [1, 30],
+  "smtp.port": [1, 65_535],
+};
+const PATCH_NUMBER_RANGES = {
+  "debounce.window_min": [0.01, 1_440],
+  "storm.summary_interval_min": [0.01, 1_440],
+  "remind.interval_min": [0.01, 1_440],
+  "backfill.batch_gap_s": [2, 60],
+};
+// 契约中的定长枚举数组：长度与元素枚举双重约束。
+const PATCH_ARRAY_ENUMS = {
+  "remind.levels": { length: 2, items: [1, 2] },
+  "recover_notice.levels": { length: 3, items: [1, 2, 3] },
+  "recover_notice.channels": { length: 1, items: ["wecom"] },
+};
+// openapi.yaml SystemSettingsPatch：密钥/地址类字符串的 [min, max]，
+// 未列出的字符串字段保持 [1, 256]。
 const PATCH_STRING_LIMITS = {
-  "wecom.webhook_url": 2_048,
-  "smtp.password": 4_096,
-  "sms.app_secret": 4_096,
+  "wecom.webhook_url": [1, 2_048],
+  "smtp.host": [1, 253],
+  "smtp.user": [1, 256],
+  "smtp.password": [1, 4_096],
+  "smtp.from": [3, 320],
+  "sms.base_url": [1, 2_048],
+  "sms.app_key": [1, 256],
+  "sms.app_secret": [1, 4_096],
 };
 
 
@@ -591,8 +634,8 @@ function settingsPatch(raw) {
     result[key] = structuredClone(value);
   }
   if (result.ems) {
-    for (const key of ["base_url", "username", "version", "recv_host"]) {
-      if (key in result.ems) string(result.ems[key], key, 1, key === "base_url" ? 2_048 : 253);
+    for (const [key, maximum] of Object.entries(EMS_PATCH_STRING_LIMITS)) {
+      if (key in result.ems) string(result.ems[key], key, 1, maximum);
     }
     if ("password" in result.ems) {
       string(result.ems.password, "password", 1, 1_024);
@@ -607,18 +650,71 @@ function settingsPatch(raw) {
   for (const [key, fields] of Object.entries(result)) {
     if (key === "ems") continue;
     for (const [field, value] of Object.entries(fields)) {
-      if (typeof value === "number") {
-        number(value, field, 0, 100_000);
-      } else if (typeof value === "boolean") {
-        bool(value, field);
-      } else if (typeof value === "string") {
-        string(value, field, 1, PATCH_STRING_LIMITS[`${key}.${field}`] ?? 256);
-      } else if (!Array.isArray(value)) {
-        throw new TypeError("invalid system settings");
-      }
+      settingsPatchField(`${key}.${field}`, field, value);
     }
   }
   return result;
+}
+
+
+// 非 ems 段逐字段按 openapi.yaml SystemSettingsPatch 校验：枚举、整数/
+// 数值域、定长枚举数组与字符串长度缺一即拒，杜绝"已保存却提示失败"。
+function settingsPatchField(path, field, value) {
+  const enums = PATCH_ENUMS[path];
+  if (enums) {
+    if (!enums.includes(value)) throw new TypeError(`invalid ${field}`);
+    return;
+  }
+  const integerRange = PATCH_INTEGER_RANGES[path];
+  if (integerRange) {
+    integer(value, field, integerRange[0], integerRange[1]);
+    return;
+  }
+  const numberRange = PATCH_NUMBER_RANGES[path];
+  if (numberRange) {
+    number(value, field, numberRange[0], numberRange[1]);
+    return;
+  }
+  const arrayEnums = PATCH_ARRAY_ENUMS[path];
+  if (arrayEnums) {
+    if (
+      !Array.isArray(value)
+      || value.length !== arrayEnums.length
+      || value.some((item) => !arrayEnums.items.includes(item))
+    ) {
+      throw new TypeError(`invalid ${field}`);
+    }
+    return;
+  }
+  if (path === "webhook.allowed_cidrs") {
+    stringArray(value, field, 1, 64, 64);
+    return;
+  }
+  if (path === "webhook.allowed_ports") {
+    if (
+      !Array.isArray(value)
+      || value.length < 1
+      || value.length > 64
+      || new Set(value).size !== value.length
+    ) {
+      throw new TypeError(`invalid ${field}`);
+    }
+    value.forEach((port) => integer(port, field, 1, 65_535));
+    return;
+  }
+  if (path === "reconcile.daily_at") {
+    string(value, field, 1, 256);
+    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(value)) {
+      throw new TypeError(`invalid ${field}`);
+    }
+    return;
+  }
+  if (path === "recover_notice.enabled") {
+    bool(value, field);
+    return;
+  }
+  const [minimum, maximum] = PATCH_STRING_LIMITS[path] ?? [1, 256];
+  string(value, field, minimum, maximum);
 }
 
 

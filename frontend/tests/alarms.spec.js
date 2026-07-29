@@ -1,6 +1,10 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import {
+  createMemoryHistory,
+  createRouter,
+} from "vue-router";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -220,11 +224,13 @@ describe("active alarm state and prototype-preserving view", () => {
     expect(listRequests).toEqual([
       expect.objectContaining({ page: 1, page_size: 10 }),
     ]);
+    // 无 level/status 筛选时"全部"计数复用列表 total，不再单独请求
+    expect(countRequests).toHaveLength(7);
     expect(
       countRequests.filter(
         ({ acked, levels }) => acked === undefined && levels === undefined,
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
     expect(
       countRequests.filter(({ acked }) => acked === false),
     ).toHaveLength(1);
@@ -335,7 +341,30 @@ describe("active alarm state and prototype-preserving view", () => {
       data: { ...alarm, acked: true },
     });
     await vi.advanceTimersByTimeAsync(300);
-    expect(get.mock.calls.length).toBeGreaterThan(8);
+    // start 与 WS 对账各触发一轮刷新；无 level/status 筛选时"全部"
+    // 计数复用列表 total，每轮恰为 1 列表请求 + 7 计数请求
+    const requests = get.mock.calls.map(([, options]) => options.params);
+    const listRequests = requests.filter(({ page_size }) => page_size !== 1);
+    const countRequests = requests.filter(({ page_size }) => page_size === 1);
+    expect(listRequests).toHaveLength(2);
+    expect(countRequests).toHaveLength(14);
+    expect(
+      countRequests.filter(
+        ({ acked, levels }) => acked === undefined && levels === undefined,
+      ),
+    ).toHaveLength(0);
+    expect(
+      countRequests.filter(({ acked }) => acked === false),
+    ).toHaveLength(2);
+    expect(
+      countRequests.filter(({ acked }) => acked === true),
+    ).toHaveLength(2);
+    expect(
+      countRequests
+        .filter(({ levels }) => levels !== undefined)
+        .map(({ levels }) => levels)
+        .sort(),
+    ).toEqual(["1", "1", "2", "2", "3", "3", "4", "4", "5", "5"]);
     store.stop();
   });
 
@@ -642,5 +671,105 @@ describe("active alarm state and prototype-preserving view", () => {
     expect(sheet.text()).not.toContain("平台确认");
     expect(sheet.text()).not.toContain("人工关闭");
     expect(sheet.text()).not.toContain("快速静默");
+  });
+
+  it("consumes overview deep links: guid selects the alarm, level maps to the filter", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useAlarmStore();
+    store.stopped = false;
+    store.loading = false;
+    store.items = [alarm, silencedAlarm];
+    store.total = 2;
+    vi.spyOn(store, "start").mockResolvedValue();
+    vi.spyOn(store, "stop").mockImplementation(() => {});
+    const selectAlarm = vi.spyOn(store, "selectAlarm").mockResolvedValue();
+    const setLevel = vi.spyOn(store, "setLevel").mockResolvedValue();
+    const auth = useAuthStore();
+    auth.user = {
+      username: "viewer1",
+      display_name: "值班员",
+      role: "viewer",
+    };
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/alarms", name: "alarms", component: AlarmView }],
+    });
+    await router.push("/alarms?guid=alarm-2");
+    await router.isReady();
+
+    const wrapper = mount(AlarmView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    expect(selectAlarm).toHaveBeenCalledWith("alarm-2");
+    expect(setLevel).not.toHaveBeenCalled();
+
+    await router.push("/alarms?level=3");
+    await flushPromises();
+    expect(setLevel).toHaveBeenCalledTimes(1);
+    expect(setLevel).toHaveBeenLastCalledWith(3);
+
+    // 非法 level 忽略，不触发额外筛选请求
+    await router.push("/alarms?level=9");
+    await flushPromises();
+    expect(setLevel).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
+  it("shows acknowledgement failures inside the ack modal", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useAlarmStore();
+    store.stopped = false;
+    store.loading = false;
+    store.items = [alarm];
+    store.total = 1;
+    store.counts = {
+      status: { all: 1, unacked: 1, acked: 0 },
+      level: { 1: 1, 2: 0, 3: 0, 4: 0, 5: 0 },
+    };
+    vi.spyOn(store, "start").mockResolvedValue();
+    vi.spyOn(store, "stop").mockImplementation(() => {});
+    vi.spyOn(store, "acknowledge").mockImplementation(() => {
+      store.actionError = "确认失败，请刷新后重试";
+      return Promise.reject(new Error("ack failed"));
+    });
+    const auth = useAuthStore();
+    auth.user = {
+      username: "tong",
+      display_name: "管理员",
+      role: "admin",
+    };
+
+    const wrapper = mount(AlarmView, {
+      global: {
+        plugins: [pinia],
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    await wrapper.find("[data-testid='alarm-row-actions']").trigger("click");
+    const ackItem = wrapper
+      .findAll(".alarm-actions__menu button")
+      .find((button) => button.text().includes("确认告警"));
+    await ackItem.trigger("click");
+    const confirm = wrapper
+      .findAll("button")
+      .find((button) => button.text() === "确认");
+    await confirm.trigger("click");
+    await flushPromises();
+
+    const alert = wrapper.find(".quick-silence-error[role='alert']");
+    expect(alert.exists()).toBe(true);
+    expect(alert.text()).toContain("确认失败");
+    // 弹窗保持打开，错误展示在弹窗内
+    expect(wrapper.text()).toContain("确认告警");
+    wrapper.unmount();
   });
 });

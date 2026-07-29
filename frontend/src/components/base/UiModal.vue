@@ -1,6 +1,22 @@
 <script>
 // 模块级打开实例栈：Esc 与焦点陷阱只对栈顶（最上层）弹层生效。
 const openModalStack = [];
+
+// 背景滚动锁：栈从空到非空才加锁、清空才解锁，多层/嵌套弹层共用同一把锁，
+// 只记住第一次加锁前的 overflow，恢复时原样写回。
+let savedBodyOverflow = null;
+
+function lockBodyScroll() {
+  if (savedBodyOverflow !== null) return;
+  savedBodyOverflow = document.body.style.overflow;
+  document.body.style.overflow = "hidden";
+}
+
+function unlockBodyScroll() {
+  if (savedBodyOverflow === null) return;
+  document.body.style.overflow = savedBodyOverflow;
+  savedBodyOverflow = null;
+}
 </script>
 
 <script setup>
@@ -30,12 +46,16 @@ function close() {
 }
 
 function enterStack() {
-  if (!openModalStack.includes(stackToken)) openModalStack.push(stackToken);
+  if (openModalStack.includes(stackToken)) return;
+  if (openModalStack.length === 0) lockBodyScroll();
+  openModalStack.push(stackToken);
 }
 
 function leaveStack() {
   const index = openModalStack.indexOf(stackToken);
-  if (index !== -1) openModalStack.splice(index, 1);
+  if (index === -1) return;
+  openModalStack.splice(index, 1);
+  if (openModalStack.length === 0) unlockBodyScroll();
 }
 
 function focusableElements() {
@@ -96,6 +116,8 @@ watch(
 onBeforeUnmount(() => {
   leaveStack();
   document.removeEventListener("keydown", onKeydown);
+  previousFocus?.focus?.();
+  previousFocus = null;
 });
 </script>
 
@@ -166,7 +188,7 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   gap: 18px;
   padding: 20px 24px;
-  border-bottom: 1px solid #eceff3;
+  border-bottom: 1px solid var(--color-border-light);
 }
 
 .ui-modal__header h2 {
@@ -205,7 +227,7 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
   gap: 10px;
   padding: 16px 24px;
-  border-top: 1px solid #eceff3;
+  border-top: 1px solid var(--color-border-light);
 }
 
 .ui-modal-enter-active,

@@ -5,6 +5,13 @@ import {
   fetchDeviceSnapshot,
   fetchPointSeries,
 } from "../api/device.js";
+import { shanghaiInputToIso } from "../utils/time.js";
+
+// 过渡 re-export：视图层尚未全部直引 utils/time.js，保持既有导入路径可用。
+export {
+  shanghaiInputToIso,
+  toShanghaiInput,
+} from "../utils/time.js";
 
 const PRESET_RANGES = {
   "24h": 24 * 60 * 60 * 1_000,
@@ -12,6 +19,7 @@ const PRESET_RANGES = {
   "30d": 30 * 24 * 60 * 60 * 1_000,
 };
 const MAX_CUSTOM_RANGE_MS = 365 * 24 * 60 * 60 * 1_000;
+const SNAPSHOT_POLL_MS = 30_000;
 export const MAX_SELECTED_POINTS = 8;
 
 export const useTrendStore = defineStore("trends", {
@@ -31,6 +39,7 @@ export const useTrendStore = defineStore("trends", {
     stopped: true,
     generation: 0,
     requestId: 0,
+    pollTimer: null,
   }),
   actions: {
     async start({ deviceId = null, pointId = null } = {}) {
@@ -39,6 +48,11 @@ export const useTrendStore = defineStore("trends", {
       this.loading = true;
       this.error = "";
       const generation = this.generation;
+      // 30s 轻量对账：refresh 内部按 generation/stopped 守卫并自报
+      // error， interval 回调吞掉其 rejection 即可。
+      this.pollTimer = window.setInterval(() => {
+        void this.refresh().catch(() => {});
+      }, SNAPSHOT_POLL_MS);
       try {
         const catalog = await fetchDeviceCatalog();
         if (generation !== this.generation || this.stopped) return;
@@ -70,6 +84,8 @@ export const useTrendStore = defineStore("trends", {
       this.stopped = true;
       this.generation += 1;
       this.requestId += 1;
+      window.clearInterval(this.pollTimer);
+      this.pollTimer = null;
       this.loading = false;
     },
     async loadDevice(
@@ -294,45 +310,5 @@ export const useTrendStore = defineStore("trends", {
         end: end.toISOString(),
       };
     },
-    setDefaultCustomRange(now = Date.now()) {
-      this.customEnd = toShanghaiInput(now);
-      this.customStart = toShanghaiInput(
-        now - PRESET_RANGES["24h"],
-      );
-    },
   },
 });
-
-export function shanghaiInputToIso(value) {
-  if (typeof value !== "string") {
-    throw new TypeError("invalid Shanghai datetime");
-  }
-  const match =
-    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value);
-  if (!match) throw new TypeError("invalid Shanghai datetime");
-  const [, year, month, day, hour, minute] = match;
-  const timestamp =
-    Date.UTC(
-      Number(year),
-      Number(month) - 1,
-      Number(day),
-      Number(hour),
-      Number(minute),
-    ) -
-    8 * 60 * 60 * 1_000;
-  if (!Number.isFinite(timestamp) || toShanghaiInput(timestamp) !== value) {
-    throw new TypeError("invalid Shanghai datetime");
-  }
-  return new Date(timestamp).toISOString();
-}
-
-export function toShanghaiInput(value) {
-  const timestamp =
-    value instanceof Date ? value.getTime() : Number(value);
-  if (!Number.isFinite(timestamp)) {
-    throw new TypeError("invalid timestamp");
-  }
-  return new Date(timestamp + 8 * 60 * 60 * 1_000)
-    .toISOString()
-    .slice(0, 16);
-}

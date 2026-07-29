@@ -20,7 +20,11 @@ import {
   normalizePointSeries,
 } from "../src/api/device.js";
 import { apiClient } from "../src/api/client.js";
-import { setSessionToken } from "../src/api/session.js";
+import {
+  getSessionToken,
+  SESSION_EXPIRED_EVENT,
+  setSessionToken,
+} from "../src/api/session.js";
 import { buildPointChartOption } from "../src/charts/pointChart.js";
 import { useDeviceStore } from "../src/stores/device.js";
 import {
@@ -251,6 +255,30 @@ describe("device detail transport and chart contract", () => {
         "dev-1",
       ),
     ).toThrow(/duplicate/i);
+  });
+
+  it("formats numeric values with magnitude-adaptive precision", () => {
+    const [ai] = normalizeDevicePoints(points, "dev-1").points;
+    const display = (value, unit = "%") =>
+      formatPointValue({
+        ...ai,
+        unit,
+        realtime: { value, save_time: "2026-07-26T01:59:50Z" },
+      }).display;
+
+    // |v| < 10 → 2 位；≥ 10 → 1 位；≥ 100 → 取整。
+    expect(display("0")).toBe("0.00");
+    expect(display("1.5")).toBe("1.50");
+    expect(display("5.432")).toBe("5.43");
+    expect(display("-5.432")).toBe("-5.43");
+    expect(display("12.345")).toBe("12.3");
+    expect(display("82.44")).toBe("82.4");
+    expect(display("100")).toBe("100");
+    expect(display("123.456")).toBe("123");
+    expect(display("-123.4")).toBe("-123");
+    // 单位不再硬编码精度：kW 不再被取整，未知单位不再被截断。
+    expect(display("65.4", "kW")).toBe("65.4");
+    expect(display("1.234", "bar")).toBe("1.23");
   });
 
   it("drops invalid snapshot realtime values per point and counts them", () => {
@@ -1008,5 +1036,88 @@ describe("prototype-preserving realtime and trend views", () => {
     expect(unselected.attributes("disabled")).toBeDefined();
     expect(wrapper.text()).toContain("最多同时选择 8 个测点");
     wrapper.unmount();
+  });
+});
+
+
+describe("api client session guard", () => {
+  function rejectWith(status) {
+    return async (config) => {
+      const error = new Error(status === 401 ? "unauthorized" : "failed");
+      error.response = { status };
+      error.config = config;
+      throw error;
+    };
+  }
+
+  function captureResponse() {
+    return async (config) => ({
+      data: {},
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      config,
+    });
+  }
+
+  it("stamps the ambient token only when no explicit Authorization is set", async () => {
+    setSessionToken("current.jwt");
+    const seen = [];
+    const adapter = async (config) => {
+      seen.push(config.headers.Authorization);
+      return captureResponse()(config);
+    };
+
+    await apiClient.get("/devices", { adapter });
+    await apiClient.post("/auth/logout", null, {
+      headers: { Authorization: "Bearer expiring.jwt" },
+      adapter,
+    });
+
+    expect(seen).toEqual(["Bearer current.jwt", "Bearer expiring.jwt"]);
+  });
+
+  it("expires the session when the 401 was sent under the current token", async () => {
+    const expired = vi.fn();
+    window.addEventListener(SESSION_EXPIRED_EVENT, expired);
+    setSessionToken("current.jwt");
+
+    await expect(
+      apiClient.get("/devices", { adapter: rejectWith(401) }),
+    ).rejects.toThrow("unauthorized");
+
+    expect(expired).toHaveBeenCalledOnce();
+    expect(getSessionToken()).toBeNull();
+    window.removeEventListener(SESSION_EXPIRED_EVENT, expired);
+  });
+
+  it("keeps the new session when a stale-token request 401s late", async () => {
+    const expired = vi.fn();
+    window.addEventListener(SESSION_EXPIRED_EVENT, expired);
+    setSessionToken("old.jwt");
+    let sent;
+    let rejectRequest;
+    const adapter = (config) => {
+      sent = config;
+      return new Promise((_, reject) => {
+        rejectRequest = reject;
+      });
+    };
+    const pending = apiClient.get("/devices", { adapter });
+    // The request interceptor stamps the token at send time; hold the
+    // response until after the user has re-logged into a new session.
+    await flushPromises();
+    expect(sent.headers.Authorization).toBe("Bearer old.jwt");
+    setSessionToken("new.jwt");
+    const error = new Error("unauthorized");
+    error.response = { status: 401 };
+    error.config = sent;
+    rejectRequest(error);
+
+    await expect(pending).rejects.toThrow("unauthorized");
+
+    expect(expired).not.toHaveBeenCalled();
+    expect(getSessionToken()).toBe("new.jwt");
+    window.removeEventListener(SESSION_EXPIRED_EVENT, expired);
   });
 });

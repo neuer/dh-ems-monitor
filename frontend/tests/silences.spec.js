@@ -283,5 +283,75 @@ describe("silence rules state and same-language view", () => {
 
     expect(wrapper.text()).toContain("规则已保存，列表刷新失败，请稍后重试");
     expect(wrapper.text()).not.toContain("已更新静默规则 #7");
+    // 部分失败按警示而非成功样式展示
+    expect(wrapper.find(".silence-feedback--warning").exists()).toBe(true);
+  });
+
+  it("surfaces scope search failures inside the editor modal", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useSilenceStore();
+    store.rules = [rule];
+    store.loading = false;
+    store.initialized = true;
+    vi.spyOn(store, "start").mockResolvedValue();
+    vi.spyOn(store, "stop").mockImplementation(() => {});
+    // 对象搜索失败：store 清空选项并写 actionError（页面反馈条被弹窗遮住）
+    vi.spyOn(store, "searchScopes").mockImplementation(async () => {
+      store.scopeOptions = [];
+      store.actionError = "对象搜索暂时不可用";
+    });
+    const auth = useAuthStore();
+    auth.user = {
+      username: "tong",
+      display_name: "管理员",
+      role: "admin",
+    };
+
+    const wrapper = mount(SilenceView, {
+      global: {
+        plugins: [pinia],
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+    await wrapper.find("[data-testid='silence-create']").trigger("click");
+    await flushPromises();
+
+    const editor = wrapper.find("[data-testid='silence-editor']");
+    expect(editor.exists()).toBe(true);
+    expect(editor.text()).toContain("对象搜索暂时不可用");
+  });
+
+  it("prioritizes a fresh actionError over stale success feedback", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useSilenceStore();
+    vi.spyOn(store, "save").mockResolvedValue(rule);
+
+    const wrapper = await mountAdminEditor(pinia, store);
+    const submit = wrapper.findAll("button").find(
+      (button) => button.text().includes("保存规则"),
+    );
+    await submit.trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("已更新静默规则 #7");
+
+    // 随后的删除失败必须盖掉旧的成功文案，而不是被其遮蔽
+    vi.spyOn(store, "remove").mockImplementation(async () => {
+      store.actionError = "删除静默规则失败";
+      throw new Error("删除静默规则失败");
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const remove = wrapper.findAll("button").find(
+      (button) => button.text() === "删除",
+    );
+    await remove.trigger("click");
+    await flushPromises();
+
+    const feedback = wrapper.find(".silence-feedback");
+    expect(feedback.text()).toContain("删除静默规则失败");
+    expect(feedback.text()).not.toContain("已更新静默规则 #7");
+    expect(feedback.classes()).toContain("silence-feedback--error");
   });
 });

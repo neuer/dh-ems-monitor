@@ -5,6 +5,7 @@ import { useRouter } from "vue-router";
 
 import { useInterfaceStore } from "../../stores/interface.js";
 import { useOverviewStore } from "../../stores/overview.js";
+import { LEVEL_META } from "../../utils/alarmMeta.js";
 import { formatShanghaiDate, formatShanghaiTime } from "../../utils/time.js";
 import BrandMark from "./BrandMark.vue";
 
@@ -57,13 +58,7 @@ function connectionTone(connection) {
 }
 
 function levelName(level) {
-  return {
-    1: "紧急",
-    2: "严重",
-    3: "重要",
-    4: "次要",
-    5: "提示",
-  }[level] ?? "未知";
+  return LEVEL_META.find((item) => item.value === Number(level))?.label ?? "未知";
 }
 
 onMounted(() => {

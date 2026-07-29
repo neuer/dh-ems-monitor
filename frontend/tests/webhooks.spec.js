@@ -300,6 +300,82 @@ describe("webhook view", () => {
     await wrapper.find("input[type='text']").setValue("新端点");
     await wrapper.find("input[type='password']").setValue("short");
     await wrapper.find(".webhook-editor").trigger("submit");
-    expect(wrapper.text()).toContain("URL 必须以 http:// 或 https:// 开头");
+    expect(wrapper.text()).toContain("URL 格式无效");
+
+    const urlInput = wrapper.findAll("input[type='text']")[1];
+    await urlInput.setValue("ftp://intranet.example.com/hook");
+    await wrapper.find(".webhook-editor").trigger("submit");
+    expect(wrapper.text()).toContain("URL 仅支持 http:// 或 https:// 协议");
+  });
+
+  it("shows the HTTP result only for sent test deliveries", async () => {
+    const { pinia, store } = prepareStore();
+    const auth = useAuthStore();
+    auth.user = {
+      username: "tong",
+      display_name: "管理员",
+      role: "admin",
+    };
+    vi.spyOn(store, "sendTest").mockResolvedValue(delivery);
+
+    const wrapper = mount(WebhookView, {
+      global: { plugins: [pinia], stubs: { Teleport: true } },
+    });
+    await flushPromises();
+    const testButton = wrapper.findAll("button").find(
+      (button) => button.text() === "发送测试",
+    );
+    await testButton.trigger("click");
+    await flushPromises();
+
+    const feedback = wrapper.find(".webhook-feedback");
+    expect(feedback.text()).toContain("测试事件已投递：HTTP 200 · 38ms");
+    expect(feedback.classes()).toContain("webhook-feedback--success");
+  });
+
+  it("surfaces the delivery error when the test endpoint is unreachable", async () => {
+    const { pinia, store } = prepareStore();
+    const auth = useAuthStore();
+    auth.user = {
+      username: "tong",
+      display_name: "管理员",
+      role: "admin",
+    };
+    const sendTest = vi.spyOn(store, "sendTest").mockResolvedValue({
+      ...delivery,
+      status: "failed",
+      http_code: null,
+      cost_ms: null,
+      error: "连接超时",
+    });
+
+    const wrapper = mount(WebhookView, {
+      global: { plugins: [pinia], stubs: { Teleport: true } },
+    });
+    await flushPromises();
+    const testButton = wrapper.findAll("button").find(
+      (button) => button.text() === "发送测试",
+    );
+    await testButton.trigger("click");
+    await flushPromises();
+
+    const feedback = wrapper.find(".webhook-feedback");
+    expect(feedback.text()).toContain("连接超时");
+    expect(feedback.text()).not.toContain("测试事件已投递");
+    expect(feedback.classes()).toContain("webhook-feedback--error");
+
+    // 无 error 明细时回退到状态说明
+    sendTest.mockResolvedValue({
+      ...delivery,
+      status: "failed",
+      http_code: null,
+      cost_ms: null,
+      error: null,
+    });
+    await testButton.trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".webhook-feedback").text()).toContain(
+      "投递失败（状态：failed）",
+    );
   });
 });

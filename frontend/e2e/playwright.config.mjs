@@ -20,7 +20,8 @@ const optionalEdgeProject = process.env.E2E_EDGE_CHANNEL === "1"
 
 export default defineConfig({
   testDir: ".",
-  testMatch: "a14.spec.mjs",
+  testMatch: "*.spec.mjs",
+  forbidOnly: !!process.env.CI,
   outputDir: "../../tmp/playwright-results",
   snapshotPathTemplate:
     "{testDir}/__screenshots__/{projectName}/{arg}{ext}",

@@ -57,7 +57,7 @@ defineProps({
 }
 
 .ui-card--interactive:hover {
-  border-color: #7ed4c9;
+  border-color: var(--color-primary-border);
   box-shadow: var(--shadow-hover);
 }
 

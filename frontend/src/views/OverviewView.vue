@@ -8,6 +8,7 @@ import UiButton from "../components/base/UiButton.vue";
 import UiCard from "../components/base/UiCard.vue";
 import UiTag from "../components/base/UiTag.vue";
 import { useOverviewStore } from "../stores/overview.js";
+import { healthColor, LEVEL_META } from "../utils/alarmMeta.js";
 import { useMobileRefresh } from "../utils/mobileGestures.js";
 import { formatShanghaiTime } from "../utils/time.js";
 
@@ -15,13 +16,14 @@ defineOptions({ name: "OverviewView" });
 
 const router = useRouter();
 const store = useOverviewStore();
-const levelDefinitions = [
-  { level: "1", name: "紧急", color: "#e5322f", tone: "level-1" },
-  { level: "2", name: "严重", color: "#f5701a", tone: "level-2" },
-  { level: "3", name: "重要", color: "#e69a00", tone: "level-3" },
-  { level: "4", name: "次要", color: "#b79300", tone: "level-4" },
-  { level: "5", name: "提示", color: "#2f8fed", tone: "level-5" },
-];
+// color 供 DOM 内联样式（跟随 tokens 主题），hex 供 ECharts（读不到 CSS 变量）
+const levelDefinitions = LEVEL_META.map((meta) => ({
+  level: String(meta.value),
+  name: meta.label,
+  color: meta.colorVar,
+  hex: meta.color,
+  tone: `level-${meta.value}`,
+}));
 
 const snapshot = computed(() => store.snapshot);
 const activeAlarms = computed(() => store.activeAlarmCount);
@@ -45,8 +47,8 @@ const desktopKpis = computed(() => {
       value: activeAlarms.value,
       unit: "",
       sub: `紧急 ${data.alarm_by_level["1"]} · 严重 ${data.alarm_by_level["2"]}`,
-      color: "#e5322f",
-      dot: "#e5322f",
+      color: "var(--color-danger)",
+      dot: "var(--color-danger)",
       action: () => router.push({ name: "alarms" }),
     },
     {
@@ -54,8 +56,8 @@ const desktopKpis = computed(() => {
       value: data.devices.online,
       unit: `/${data.devices.total}`,
       sub: `${data.devices.offline} 台通信中断`,
-      color: "#16202e",
-      dot: "#2f8fed",
+      color: "var(--color-ink)",
+      dot: "var(--color-info)",
       action: () =>
         router.push({ name: "topology", query: { comm_status: "0" } }),
     },
@@ -64,23 +66,31 @@ const desktopKpis = computed(() => {
       value: data.link.online ? "在线" : "断开",
       unit: "",
       sub: data.link.online ? "北向只读会话正常" : "正在等待自动重连",
-      color: data.link.online ? "#0c837a" : "#e5322f",
-      dot: data.link.online ? "#37c98f" : "#e5322f",
+      color: data.link.online
+        ? "var(--color-primary-hover)"
+        : "var(--color-danger)",
+      dot: data.link.online
+        ? "var(--color-success)"
+        : "var(--color-danger)",
     },
     {
       label: "队列积压",
       value: data.link.queue_backlog,
       unit: "",
       sub: "数据与告警待处理",
-      color: data.link.queue_backlog ? "#e69a00" : "#16202e",
-      dot: data.link.queue_backlog ? "#e69a00" : "#37c98f",
+      color: data.link.queue_backlog
+        ? "var(--color-warning)"
+        : "var(--color-ink)",
+      dot: data.link.queue_backlog
+        ? "var(--color-warning)"
+        : "var(--color-success)",
     },
     {
       label: "设备在线率",
       value: deviceOnlineRate.value,
       unit: "%",
       sub: `正常 ${data.devices.online} · 中断 ${data.devices.offline}`,
-      color: "#16202e",
+      color: "var(--color-ink)",
       dot: healthColor(deviceOnlineRate.value),
     },
   ];
@@ -131,7 +141,7 @@ const trendOption = computed(() => {
       // Integer alarm counts: smoothing would invent fractional curvature.
       smooth: false,
       symbol: "none",
-      lineStyle: { width: item.level === "1" ? 2.2 : 1.5, color: item.color },
+      lineStyle: { width: item.level === "1" ? 2.2 : 1.5, color: item.hex },
       data: rows.map((row) => row[item.level]),
     })),
   };
@@ -143,12 +153,6 @@ const trendLabel = computed(() => {
   );
   return `近 24 小时告警趋势，共 ${total ?? 0} 条`;
 });
-
-function healthColor(value) {
-  if (value >= 95) return "#37c98f";
-  if (value >= 85) return "#e69a00";
-  return "#e5322f";
-}
 
 function subsystemStyle(subsystem) {
   return {
@@ -497,7 +501,7 @@ useMobileRefresh(() => store.manualRefresh());
 }
 
 .overview-subsystem {
-  border: 1px solid #eceff3;
+  border: 1px solid var(--color-border-light);
   border-radius: var(--radius-panel);
   padding: 16px;
   text-align: center;
@@ -511,7 +515,7 @@ useMobileRefresh(() => store.manualRefresh());
   place-items: center;
   margin: 0 auto;
   border-radius: 50%;
-  background: conic-gradient(var(--health-color) var(--health), #eceff3 0);
+  background: conic-gradient(var(--health-color) var(--health), var(--color-border-light) 0);
 }
 
 .overview-subsystem__ring::after {
@@ -756,7 +760,7 @@ useMobileRefresh(() => store.manualRefresh());
   }
 
   .overview-mobile__hero > div:first-child span {
-    color: #8aa6bd;
+    color: var(--color-on-dark-text);
     font-size: 13px;
   }
 
@@ -776,7 +780,7 @@ useMobileRefresh(() => store.manualRefresh());
     border-radius: var(--radius-pill);
     padding: 5px 11px;
     background: rgba(55, 201, 143, 0.16);
-    color: #7defe0;
+    color: var(--color-on-dark-accent);
     font-size: 12px;
   }
 
@@ -789,7 +793,7 @@ useMobileRefresh(() => store.manualRefresh());
   }
 
   .overview-mobile__hero dt {
-    color: #8aa6bd;
+    color: var(--color-on-dark-text);
     font-size: 11px;
   }
 
@@ -801,7 +805,7 @@ useMobileRefresh(() => store.manualRefresh());
   }
 
   .overview-mobile__hero dd small {
-    color: #6f8ba3;
+    color: var(--color-on-dark-faint);
     font-size: 12px;
   }
 
@@ -879,7 +883,7 @@ useMobileRefresh(() => store.manualRefresh());
     height: 6px;
     overflow: hidden;
     border-radius: 3px;
-    background: #eceff3;
+    background: var(--color-border-light);
   }
 
   .overview-mobile__subsystems article > i b {

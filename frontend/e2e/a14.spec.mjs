@@ -27,10 +27,6 @@ const STABLE_SCREENSHOT_CSS = `
   .bigscreen-foundation__kpis article strong {
     visibility: hidden !important;
   }
-  [data-testid="heat-cell"]:not(.bigscreen-view__heat-cell--empty) {
-    background: #278f8b !important;
-    color: transparent !important;
-  }
 `;
 
 async function navigateStable(page, path) {
@@ -252,8 +248,11 @@ test("@bigscreen fixed 1920x1080 canvas only scales and stays read-only", async 
   await expect(
     page.getByText("静默", { exact: true }),
   ).toHaveCount(0);
+  // 热力格数值来自 mock-ems 的时变曲线（相位噪声随采集时刻漂移），
+  // 颜色无法靠固定数据确定性化；用掩码遮住热力区，保留其余版面的配色回归。
   await expect(page).toHaveScreenshot("bigscreen.png", {
     fullPage: false,
+    mask: [page.getByTestId("heat-cell")],
   });
   expect(forbidden).toEqual([]);
 });

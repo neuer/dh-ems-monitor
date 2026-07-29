@@ -35,6 +35,14 @@ const profileInitial = computed(
     "运",
 );
 
+// 与 BigscreenShell 同一判断顺序：healthy === false 恒伴随 stale（见
+// stores/overview.js syncInterface），必须先判 danger，否则断流被黄点吞掉。
+function connectionTone(connection) {
+  if (connection.healthy === false || connection.tone === "danger") return "danger";
+  if (connection.stale || connection.tone === "warning") return "warning";
+  return "success";
+}
+
 async function logout() {
   overviewStore.stop();
   await authStore.logout();
@@ -101,10 +109,7 @@ async function logout() {
         <div class="desktop-shell__header-actions">
           <div class="desktop-shell__connections" aria-label="连接状态">
             <div v-for="connection in connections" :key="connection.key">
-              <StatusDot
-                :tone="connection.stale ? 'warning' : connection.healthy ? 'success' : 'danger'"
-                pulse
-              />
+              <StatusDot :tone="connectionTone(connection)" pulse />
               <span>{{ connection.key }}</span>
               <strong>{{ connection.value }}</strong>
             </div>
@@ -159,7 +164,7 @@ async function logout() {
 
 .desktop-shell__brand-subtitle {
   margin-top: 2px;
-  color: #5f7a92;
+  color: var(--color-on-dark-muted);
   font-family: var(--font-mono);
   font-size: 9px;
   letter-spacing: 1px;
@@ -209,7 +214,7 @@ async function logout() {
 .desktop-shell__nav-item--active:hover {
   border-left-color: #14b8a6;
   background: rgba(20, 184, 166, 0.16);
-  color: #7defe0;
+  color: var(--color-on-dark-accent);
 }
 
 .desktop-shell__badge {
@@ -257,7 +262,7 @@ async function logout() {
 .desktop-shell__profile-meta {
   margin-top: 2px;
   overflow: hidden;
-  color: #5f7a92;
+  color: var(--color-on-dark-muted);
   font-family: var(--font-mono);
   font-size: 10px;
   text-overflow: ellipsis;
@@ -273,7 +278,7 @@ async function logout() {
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: #6f8ba3;
+  color: var(--color-on-dark-faint);
   cursor: pointer;
   font-size: 18px;
 }

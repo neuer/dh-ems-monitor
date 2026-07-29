@@ -19,6 +19,9 @@ const summary = computed(() => [
   { label: "可下载", value: store.successCount, tone: "success" },
   { label: "失败", value: store.failedCount, tone: "danger" },
 ]);
+// 跨代理契约：stores/exports.js 的 downloadingId（下载中为任务 id，否则
+// null）；宽松判空同时兼容该字段尚未落地时的 undefined。
+const anyDownloading = computed(() => store.downloadingId != null);
 
 onMounted(() => {
   void store.start();
@@ -167,10 +170,10 @@ function formatTime(value) {
           <button
             type="button"
             data-testid="export-download"
-            :disabled="!canDownload(job)"
+            :disabled="!canDownload(job) || anyDownloading"
             @click="store.download(job)"
           >
-            下载 XLSX
+            {{ store.downloadingId === job.id ? "下载中…" : "下载 XLSX" }}
           </button>
         </div>
       </div>
@@ -262,7 +265,7 @@ function formatTime(value) {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
   padding: 0 18px;
-  background: #fff;
+  background: var(--color-surface);
   box-shadow: var(--shadow-card);
 }
 
@@ -276,7 +279,7 @@ function formatTime(value) {
   font-size: 25px;
 }
 
-.download-summary--active strong { color: #2f8fed; }
+.download-summary--active strong { color: var(--color-info); }
 .download-summary--success strong { color: var(--color-primary); }
 .download-summary--danger strong { color: var(--color-danger); }
 
@@ -284,7 +287,7 @@ function formatTime(value) {
   overflow: hidden;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
-  background: #fff;
+  background: var(--color-surface);
   box-shadow: var(--shadow-card);
 }
 
@@ -333,7 +336,7 @@ function formatTime(value) {
   min-height: 38px;
   border-bottom: 1px solid var(--color-border);
   padding: 0 18px;
-  background: #f7f9fb;
+  background: var(--color-surface-muted);
   color: var(--color-muted);
   font-size: 11px;
   font-weight: 600;
@@ -397,7 +400,7 @@ function formatTime(value) {
 }
 
 .download-status--expired {
-  background: #f0f2f5;
+  background: var(--color-divider);
   color: #747e8c;
 }
 
@@ -405,7 +408,7 @@ function formatTime(value) {
   min-height: 32px;
   border: 1px solid var(--color-primary);
   border-radius: var(--radius-control);
-  background: #fff;
+  background: var(--color-surface);
   color: var(--color-primary);
   cursor: pointer;
   font-size: 12px;

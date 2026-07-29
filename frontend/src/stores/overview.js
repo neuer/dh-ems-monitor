@@ -81,6 +81,10 @@ export const useOverviewStore = defineStore("overview", {
     },
     async start() {
       const token = getSessionToken();
+      this.stop();
+      this.stopped = false;
+      this.loading = this.snapshot === null;
+      this.reconnectDelayMs = 1_000;
       if (!token) {
         this.loading = false;
         this.error = "登录已失效，请重新登录";
@@ -88,10 +92,6 @@ export const useOverviewStore = defineStore("overview", {
         this.syncInterface();
         return;
       }
-      this.stop();
-      this.stopped = false;
-      this.loading = this.snapshot === null;
-      this.reconnectDelayMs = 1_000;
       this.openSocket(token);
     },
     stop() {
@@ -397,9 +397,14 @@ function connection(
   if (!sessionOnline || !lastAt) {
     return { key, value: "断流", healthy: false, stale: true };
   }
+  const lastAtMs = Date.parse(lastAt);
+  // 时间戳解析失败时按断流展示，绝不渲染 "NaNs前"。
+  if (!Number.isFinite(generatedAt) || !Number.isFinite(lastAtMs)) {
+    return { key, value: "断流", healthy: false, stale: true };
+  }
   const seconds = Math.max(
     0,
-    Math.floor((generatedAt - Date.parse(lastAt)) / 1_000),
+    Math.floor((generatedAt - lastAtMs) / 1_000),
   );
   return {
     key,

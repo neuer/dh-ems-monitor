@@ -4,6 +4,7 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  watch,
 } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
@@ -78,14 +79,17 @@ function queryValue(value) {
 }
 
 async function selectDevice(deviceId) {
+  // 先改 store 再写 URL：route.query watcher 触发时 store 已是新值，
+  // 比较守卫会跳过这次视图内主动变更，避免重复加载
+  await store.switchDevice(deviceId);
   await router.replace({
     name: "realtime",
     query: { device: deviceId },
   });
-  await store.switchDevice(deviceId);
 }
 
 async function selectPoint(pointId) {
+  await store.selectPoint(pointId);
   await router.replace({
     name: "realtime",
     query: {
@@ -93,7 +97,6 @@ async function selectPoint(pointId) {
       ...(pointId ? { point: pointId } : {}),
     },
   });
-  await store.selectPoint(pointId);
 }
 
 function pointValue(point) {
@@ -156,10 +159,8 @@ async function refreshMobile() {
     if (store.error) throw new Error("device refresh failed");
     return;
   }
-  await store.refreshSnapshot(store.generation);
-  if (store.error === "设备快照暂时不可用") {
-    throw new Error("device refresh failed");
-  }
+  const ok = await store.refreshSnapshot(store.generation);
+  if (!ok) throw new Error("device refresh failed");
 }
 
 function sheetTouch(event) {
@@ -222,6 +223,25 @@ function endSheetSwipe() {
 }
 
 useMobileRefresh(refreshMobile);
+
+// 外部导航（返回/前进/深链改动）同步回 store；视图内 selectDevice/
+// selectPoint 总是先落 store 再写 URL，这里用当前值比较守卫跳过，
+// 避免 router.replace 回路造成重复加载。
+// 设备与测点同时变化时测点 hint 无法穿过 switchDevice，仅切换设备。
+watch(
+  () => route.query,
+  (query) => {
+    const deviceId = queryValue(query.device);
+    if (deviceId && deviceId !== store.selectedDeviceId) {
+      void store.switchDevice(deviceId);
+      return;
+    }
+    const pointId = queryValue(query.point);
+    if (pointId !== store.selectedPointId) {
+      void store.selectPoint(pointId);
+    }
+  },
+);
 
 onMounted(() => {
   void store.start({
@@ -571,7 +591,7 @@ onBeforeUnmount(() => store.stop());
 }
 
 .device-row:hover {
-  background: #f4f6f9;
+  background: var(--color-surface-muted);
 }
 
 .device-row--active {
@@ -634,7 +654,7 @@ onBeforeUnmount(() => store.stop());
   border-radius: var(--radius-control);
   padding: 10px 12px;
   background: rgba(229, 50, 47, 0.06);
-  color: #c02f2c;
+  color: var(--color-error-text);
   font-size: 13px;
 }
 
@@ -667,8 +687,8 @@ onBeforeUnmount(() => store.stop());
   flex: none;
   border-radius: var(--radius-tag);
   padding: 3px 10px;
-  background: #eaf1ff;
-  color: #3b6fd6;
+  background: var(--point-type-ai-bg);
+  color: var(--point-type-ai-color);
   font-size: 12px;
   font-weight: 600;
 }
@@ -723,7 +743,7 @@ onBeforeUnmount(() => store.stop());
 .point-table__head {
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface-muted);
-  color: #8a94a3;
+  color: var(--color-recovered);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -746,7 +766,7 @@ onBeforeUnmount(() => store.stop());
 
 .point-row:hover,
 .point-row--active {
-  background: #f2fbfa;
+  background: var(--color-row-hover);
 }
 
 .point-row__identity {
@@ -782,7 +802,7 @@ onBeforeUnmount(() => store.stop());
   justify-self: start;
   border-radius: 5px;
   padding: 2px 8px;
-  background: var(--point-type-bg, #f2f4f7);
+  background: var(--point-type-bg, var(--space-type-unknown-bg));
   color: var(--point-type-color, var(--color-muted));
   font-size: 11px;
   font-weight: 600;
@@ -805,11 +825,11 @@ onBeforeUnmount(() => store.stop());
 }
 
 .point-value--success {
-  color: #0c9a6e;
+  color: var(--color-value-normal);
 }
 
 .point-value--warning {
-  color: var(--color-orange);
+  color: var(--color-value-warning);
 }
 
 .point-value--danger {
@@ -906,7 +926,7 @@ onBeforeUnmount(() => store.stop());
 .point-detail__ranges button.active {
   border-color: var(--color-sidebar);
   background: var(--color-sidebar);
-  color: #7defe0;
+  color: var(--color-on-dark-accent);
 }
 
 .point-detail__chart {
@@ -1115,7 +1135,7 @@ onBeforeUnmount(() => store.stop());
   }
 
   .device-row--active strong {
-    color: #7defe0;
+    color: var(--color-on-dark-accent);
   }
 
   .point-workspace {
@@ -1214,7 +1234,7 @@ onBeforeUnmount(() => store.stop());
 
   .point-detail {
     position: fixed;
-    z-index: 40;
+    z-index: var(--z-sheet);
     inset: 0;
     display: none;
     width: min(100%, var(--mobile-content-width));
@@ -1260,7 +1280,7 @@ onBeforeUnmount(() => store.stop());
   }
 
   .point-detail__mobile-heading small {
-    color: #6f8ba3;
+    color: var(--color-on-dark-faint);
     font-family: var(--font-mono);
     font-size: 11px;
   }

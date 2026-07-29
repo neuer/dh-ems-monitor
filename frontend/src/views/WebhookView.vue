@@ -12,17 +12,12 @@ import UiModal from "../components/base/UiModal.vue";
 import UiTag from "../components/base/UiTag.vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useWebhookStore } from "../stores/webhooks.js";
+import { LEVEL_META } from "../utils/alarmMeta.js";
 import { formatShanghaiDateTime } from "../utils/time.js";
 
 defineOptions({ name: "WebhookView" });
 
-const LEVELS = [
-  { value: 1, name: "紧急" },
-  { value: 2, name: "严重" },
-  { value: 3, name: "重要" },
-  { value: 4, name: "次要" },
-  { value: 5, name: "提示" },
-];
+const LEVELS = LEVEL_META;
 const EVENTS = [
   { value: "occur", name: "发生" },
   { value: "recover", name: "恢复" },
@@ -41,6 +36,8 @@ const editorOpen = ref(false);
 const editingId = ref(null);
 const editorError = ref("");
 const feedback = ref("");
+// 反馈条色调：success 成功 / warning 部分失败 / error 失败
+const feedbackTone = ref("success");
 const draft = reactive(emptyDraft());
 
 const isAdmin = computed(() => auth.user?.role === "admin");
@@ -123,14 +120,33 @@ function toggleEvent(event) {
   draft.event_filter = [...selected];
 }
 
+function urlError(value) {
+  const trimmed = value.trim();
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return "URL 格式无效，请输入完整地址（例如 https://intranet.example.com/hook）";
+  }
+  if (!["http:", "https:"].includes(parsed.protocol)) {
+    return "URL 仅支持 http:// 或 https:// 协议（仅限内网地址）";
+  }
+  if (!parsed.hostname) {
+    return "URL 缺少有效的主机名";
+  }
+  return "";
+}
+
 async function submitEndpoint() {
   editorError.value = "";
+  feedback.value = "";
   if (!draft.name.trim()) {
     editorError.value = "请填写端点名称";
     return;
   }
-  if (!/^https?:\/\//u.test(draft.url.trim())) {
-    editorError.value = "URL 必须以 http:// 或 https:// 开头（仅限内网地址）";
+  const invalidUrl = urlError(draft.url);
+  if (invalidUrl) {
+    editorError.value = invalidUrl;
     return;
   }
   if (editingId.value === null && draft.secret.length < 16) {
@@ -158,24 +174,34 @@ async function submitEndpoint() {
       { ...draft, secret: draft.secret === "" ? null : draft.secret },
       editingId.value,
     );
-    feedback.value = store.actionError || (
-      editingId.value === null
+    if (store.actionError) {
+      // 已保存但列表刷新失败：按警示而非成功展示
+      feedbackTone.value = "warning";
+    } else {
+      feedbackTone.value = "success";
+      feedback.value = editingId.value === null
         ? `已创建 Webhook 端点 #${result.id}`
-        : `已更新 Webhook 端点 #${result.id}`
-    );
+        : `已更新 Webhook 端点 #${result.id}`;
+    }
     editorOpen.value = false;
   } catch {
+    feedbackTone.value = "error";
     editorError.value = store.actionError;
   }
 }
 
 async function toggleEndpoint(endpoint) {
+  feedback.value = "";
   try {
     await store.toggle(endpoint);
-    feedback.value = store.actionError ||
-      (endpoint.enabled ? "端点已停用" : "端点已启用");
+    if (store.actionError) {
+      feedbackTone.value = "warning";
+    } else {
+      feedbackTone.value = "success";
+      feedback.value = endpoint.enabled ? "端点已停用" : "端点已启用";
+    }
   } catch {
-    feedback.value = store.actionError;
+    feedbackTone.value = "error";
   }
 }
 
@@ -183,28 +209,41 @@ async function removeEndpoint(endpoint) {
   if (!window.confirm(`删除 Webhook 端点“${endpoint.name}”？投递流水会保留。`)) {
     return;
   }
+  feedback.value = "";
   try {
     await store.remove(endpoint.id);
-    feedback.value = store.actionError || "Webhook 端点已删除";
+    if (store.actionError) {
+      feedbackTone.value = "warning";
+    } else {
+      feedbackTone.value = "success";
+      feedback.value = "Webhook 端点已删除";
+    }
   } catch {
-    feedback.value = store.actionError;
+    feedbackTone.value = "error";
   }
 }
 
 async function sendTest(endpoint) {
+  feedback.value = "";
   try {
     const delivery = await store.sendTest(endpoint.id);
-    feedback.value = store.actionError ||
-      `测试事件已投递：HTTP ${delivery.http_code ?? "—"} · ${delivery.cost_ms ?? "—"}ms`;
+    if (delivery.status === "sent") {
+      feedbackTone.value = "success";
+      feedback.value =
+        `测试事件已投递：HTTP ${delivery.http_code ?? "—"} · ${delivery.cost_ms ?? "—"}ms`;
+    } else {
+      feedbackTone.value = "error";
+      feedback.value = delivery.error || `投递失败（状态：${delivery.status}）`;
+    }
   } catch {
-    feedback.value = store.actionError;
+    feedbackTone.value = "error";
   }
 }
 
 function levelNames(levels) {
   if (levels.length === 5) return "全部级别";
   return levels
-    .map((level) => LEVELS.find((item) => item.value === level)?.name)
+    .map((level) => LEVELS.find((item) => item.value === level)?.label)
     .join("、");
 }
 
@@ -259,8 +298,13 @@ function timeLabel(value) {
       </UiButton>
     </header>
 
-    <p v-if="feedback || store.actionError" class="webhook-feedback" role="status">
-      {{ feedback || store.actionError }}
+    <p
+      v-if="store.actionError || feedback"
+      class="webhook-feedback"
+      :class="`webhook-feedback--${feedbackTone}`"
+      role="status"
+    >
+      {{ store.actionError || feedback }}
     </p>
 
     <section class="webhook-table" data-testid="webhook-table">
@@ -391,7 +435,7 @@ function timeLabel(value) {
               :class="{ active: draft.level_filter.includes(level.value) }"
               @click="toggleLevel(level.value)"
             >
-              {{ level.name }}
+              {{ level.label }}
             </button>
           </div>
         </fieldset>
@@ -585,6 +629,20 @@ function timeLabel(value) {
   background: var(--color-surface);
   color: var(--color-muted);
   font-size: 12px;
+}
+
+.webhook-feedback--success {
+  color: var(--color-primary-hover);
+}
+
+.webhook-feedback--warning {
+  border-color: var(--color-warning);
+  color: var(--color-warning);
+}
+
+.webhook-feedback--error {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
 }
 
 .webhook-table {

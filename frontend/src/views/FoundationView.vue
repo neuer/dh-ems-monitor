@@ -126,7 +126,7 @@ onBeforeUnmount(() => window.clearTimeout(desktopToastTimer));
   align-items: center;
   gap: 12px;
   padding: 12px 16px;
-  border-bottom: 1px solid #f4f6f9;
+  border-bottom: 1px solid var(--color-surface-muted);
   color: var(--color-ink);
 }
 
@@ -202,7 +202,7 @@ onBeforeUnmount(() => window.clearTimeout(desktopToastTimer));
 
 .more-view__profile small {
   margin-top: 2px;
-  color: #6f8ba3;
+  color: var(--color-on-dark-faint);
   font-family: var(--font-mono);
   font-size: 11px;
 }

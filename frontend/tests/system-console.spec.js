@@ -294,6 +294,141 @@ describe("system console transport", () => {
       updateSystemSettings({ reconcile: { daily_at: "0".repeat(300) } }),
     ).toThrow(/daily_at/i);
   });
+
+  it("enforces the 128-character contract limit on EMS username/version", async () => {
+    const put = vi
+      .spyOn(apiClient, "put")
+      .mockResolvedValue({ data: settingsPayload });
+
+    await updateSystemSettings({
+      ems: { username: "u".repeat(128), version: "v".repeat(128) },
+    });
+
+    expect(put).toHaveBeenCalledOnce();
+    expect(() =>
+      updateSystemSettings({ ems: { username: "u".repeat(129) } }),
+    ).toThrow(/username/i);
+    expect(() =>
+      updateSystemSettings({ ems: { version: "v".repeat(129) } }),
+    ).toThrow(/version/i);
+    expect(put).toHaveBeenCalledOnce();
+  });
+
+  it("rejects out-of-enum and out-of-range patch values the server would refuse", async () => {
+    const put = vi
+      .spyOn(apiClient, "put")
+      .mockResolvedValue({ data: settingsPayload });
+
+    // 契约固定枚举：heartbeat 15/2、batch_points 100、voice none/sms、
+    // wecom group_robot 全部原样放行。
+    await updateSystemSettings({
+      heartbeat: { interval_s: 15, fail_threshold: 2 },
+      backfill: { batch_points: 100 },
+      voice: { provider: "none", fallback: "sms" },
+      wecom: { mode: "group_robot" },
+    });
+    expect(put).toHaveBeenCalledOnce();
+
+    expect(() =>
+      updateSystemSettings({ heartbeat: { interval_s: 10 } }),
+    ).toThrow(/interval_s/i);
+    expect(() =>
+      updateSystemSettings({ heartbeat: { fail_threshold: 3 } }),
+    ).toThrow(/fail_threshold/i);
+    expect(() =>
+      updateSystemSettings({ backfill: { batch_points: 50 } }),
+    ).toThrow(/batch_points/i);
+    expect(() =>
+      updateSystemSettings({ voice: { provider: "sip" } }),
+    ).toThrow(/provider/i);
+    expect(() =>
+      updateSystemSettings({ voice: { fallback: "voice" } }),
+    ).toThrow(/fallback/i);
+    expect(() =>
+      updateSystemSettings({ wecom: { mode: "app" } }),
+    ).toThrow(/mode/i);
+
+    // 整数域与数值域：storm/freshness/backfill 边界与整数性。
+    expect(() =>
+      updateSystemSettings({ storm: { global_per_min: 0 } }),
+    ).toThrow(/global_per_min/i);
+    expect(() =>
+      updateSystemSettings({ storm: { device_per_min: 1.5 } }),
+    ).toThrow(/device_per_min/i);
+    expect(() =>
+      updateSystemSettings({ freshness: { data_stall_alarm_s: 59 } }),
+    ).toThrow(/data_stall_alarm_s/i);
+    expect(() =>
+      updateSystemSettings({ freshness: { data_stall_alarm_s: 3_601 } }),
+    ).toThrow(/data_stall_alarm_s/i);
+    expect(() =>
+      updateSystemSettings({ backfill: { batch_gap_s: 1.5 } }),
+    ).toThrow(/batch_gap_s/i);
+    expect(() =>
+      updateSystemSettings({ backfill: { init_data_days: 8 } }),
+    ).toThrow(/init_data_days/i);
+    expect(() =>
+      updateSystemSettings({ backfill: { init_alarm_days: 0 } }),
+    ).toThrow(/init_alarm_days/i);
+    expect(() =>
+      updateSystemSettings({ debounce: { window_min: 0 } }),
+    ).toThrow(/window_min/i);
+    expect(put).toHaveBeenCalledOnce();
+  });
+
+  it("validates patch array lengths and element enums per the contract", async () => {
+    const put = vi
+      .spyOn(apiClient, "put")
+      .mockResolvedValue({ data: settingsPayload });
+
+    await updateSystemSettings({
+      remind: { levels: [1, 2] },
+      recover_notice: { levels: [1, 2, 3], channels: ["wecom"] },
+      webhook: { allowed_cidrs: ["10.0.0.0/8"], allowed_ports: [443] },
+    });
+    expect(put).toHaveBeenCalledOnce();
+
+    expect(() =>
+      updateSystemSettings({ remind: { levels: [1] } }),
+    ).toThrow(/levels/i);
+    expect(() =>
+      updateSystemSettings({ remind: { levels: [1, 3] } }),
+    ).toThrow(/levels/i);
+    expect(() =>
+      updateSystemSettings({ recover_notice: { levels: [1, 2] } }),
+    ).toThrow(/levels/i);
+    expect(() =>
+      updateSystemSettings({ recover_notice: { levels: [1, 2, 4] } }),
+    ).toThrow(/levels/i);
+    expect(() =>
+      updateSystemSettings({ recover_notice: { channels: [] } }),
+    ).toThrow(/channels/i);
+    expect(() =>
+      updateSystemSettings({ recover_notice: { channels: ["sms"] } }),
+    ).toThrow(/channels/i);
+    expect(() =>
+      updateSystemSettings({ webhook: { allowed_cidrs: [] } }),
+    ).toThrow(/allowed_cidrs/i);
+    expect(() =>
+      updateSystemSettings({ webhook: { allowed_ports: [] } }),
+    ).toThrow(/allowed_ports/i);
+    expect(() =>
+      updateSystemSettings({ webhook: { allowed_ports: [80, 80] } }),
+    ).toThrow(/allowed_ports/i);
+    expect(() =>
+      updateSystemSettings({ webhook: { allowed_ports: [0] } }),
+    ).toThrow(/allowed_ports/i);
+    expect(() =>
+      updateSystemSettings({ webhook: { allowed_ports: [65_536] } }),
+    ).toThrow(/allowed_ports/i);
+    expect(() =>
+      updateSystemSettings({ reconcile: { daily_at: "24:00" } }),
+    ).toThrow(/daily_at/i);
+    expect(() =>
+      updateSystemSettings({ smtp: { from: "ab" } }),
+    ).toThrow(/from/i);
+    expect(put).toHaveBeenCalledOnce();
+  });
 });
 
 
@@ -392,11 +527,10 @@ describe("system status, settings, and audit views", () => {
     expect(wrapper.text()).not.toContain("password_enc");
     await wrapper.get("[data-action='save-settings']").trigger("click");
     await flushPromises();
-    expect(save).toHaveBeenCalledOnce();
-    expect(save.mock.calls[0][0].ems).not.toHaveProperty("password");
-    expect(save.mock.calls[0][0].smtp).not.toHaveProperty("password");
-    expect(save.mock.calls[0][0].sms).not.toHaveProperty("app_secret");
-    expect(save.mock.calls[0][0]).not.toHaveProperty("wecom");
+    // 视图逐字段 diff 后部分提交（契约 minProperties 1）：所有输入与当前
+    // 设置一致时不发请求，空白密钥输入也不会凭空产生变更。
+    expect(save).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("设置没有变更");
   });
 
   it("renders server-filtered audit rows without revealing secrets", async () => {
@@ -434,11 +568,15 @@ describe("system status, settings, and audit views", () => {
     });
     await flushPromises();
 
+    // 挂载即按默认 30 天窗口查询一次，避免沿用上次筛选的陈旧结果。
+    expect(load).toHaveBeenCalledTimes(1);
+
     await wrapper.get("input[type='datetime-local']").setValue("");
     await wrapper.get(".audit-filters button:last-child").trigger("click");
     await flushPromises();
 
-    expect(load).not.toHaveBeenCalled();
+    // 无效范围被拦在页面错误边界内，不再发起新的查询。
+    expect(load).toHaveBeenCalledTimes(1);
     expect(wrapper.get("[role='alert']").text()).toContain("有效");
   });
 
@@ -577,10 +715,11 @@ describe("system status, settings, and audit views", () => {
     await flushPromises();
 
     expect(save).toHaveBeenCalledOnce();
-    const patch = save.mock.calls[0][0];
-    expect(patch.ems).not.toHaveProperty("password");
-    expect(patch.smtp).not.toHaveProperty("password");
-    expect(patch.webhook.allowed_ports).toEqual([80, 443, 8080]);
+    // 空白密钥裁剪后不提交；逐字段 diff 的部分提交让未变更的 ems/smtp
+    // 段整体缺席，只剩去重后的 webhook 端口变更。
+    expect(save.mock.calls[0][0]).toEqual({
+      webhook: { allowed_ports: [80, 443, 8080] },
+    });
   });
 
   it("rejects invalid webhook ports with a concrete message before saving", async () => {

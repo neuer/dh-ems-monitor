@@ -103,7 +103,7 @@ td {
 th {
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface-muted);
-  color: #8a94a3;
+  color: var(--color-recovered);
   font-size: 12px;
   font-weight: 600;
 }
@@ -126,7 +126,7 @@ td {
 
 .data-table__row--interactive:hover,
 .data-table__row--selected {
-  background: #f2fbfa;
+  background: var(--color-row-hover);
 }
 
 .data-table__row--interactive:focus-visible {

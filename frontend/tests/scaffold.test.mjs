@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-const frontendRoot = new URL("..", import.meta.url).pathname;
+const frontendRoot = fileURLToPath(new URL("..", import.meta.url));
 const sourceRoot = join(frontendRoot, "src");
 
 function source(path) {

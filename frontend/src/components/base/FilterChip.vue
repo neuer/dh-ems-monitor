@@ -48,11 +48,11 @@ defineEmits(["click"]);
 }
 
 .filter-chip:hover {
-  border-color: #c7cfda;
+  border-color: var(--color-input-border-hover);
 }
 
 .filter-chip--active {
-  border-color: #7ed4c9;
+  border-color: var(--color-primary-border);
   background: #eef7f6;
   color: var(--color-primary-hover);
 }

@@ -2,10 +2,7 @@ import { defineStore } from "pinia";
 
 import { fetchAlarmStatistics } from "../api/statistics.js";
 import { REALTIME_EVENT } from "../api/realtime.js";
-import {
-  shanghaiInputToIso,
-  toShanghaiInput,
-} from "./trends.js";
+import { shanghaiInputToIso } from "../utils/time.js";
 
 
 const RANGE_MS = {
@@ -125,10 +122,6 @@ export const useStatisticsStore = defineStore("statistics", {
       if (!Object.hasOwn(RANGE_MS, range)) return;
       this.range = range;
       await this.load();
-    },
-    setDefaultCustomRange(now = Date.now()) {
-      this.customEnd = toShanghaiInput(now);
-      this.customStart = toShanghaiInput(now - RANGE_MS["30d"]);
     },
     async applyCustomRange({ start, end }) {
       let begin;

@@ -11,26 +11,27 @@ import UiButton from "../components/base/UiButton.vue";
 import { useExportStore } from "../stores/exports.js";
 import { useHistoryStore } from "../stores/history.js";
 import { toShanghaiInput } from "../stores/trends.js";
+import {
+  EVENT_TYPES as EVENT_TYPE_NAMES,
+  LEVEL_META,
+  levelMeta,
+} from "../utils/alarmMeta.js";
+import {
+  formatShanghaiDateTime,
+  formatShanghaiTick,
+} from "../utils/time.js";
 
 defineOptions({ name: "HistoryView" });
 
-const LEVELS = [
-  { value: 1, name: "紧急", color: "var(--level-1)", soft: "var(--level-1-soft)" },
-  { value: 2, name: "严重", color: "var(--level-2)", soft: "var(--level-2-soft)" },
-  { value: 3, name: "重要", color: "var(--level-3)", soft: "var(--level-3-soft)" },
-  { value: 4, name: "次要", color: "var(--level-4)", soft: "var(--level-4-soft)" },
-  { value: 5, name: "提示", color: "var(--level-5)", soft: "var(--level-5-soft)" },
-];
-const EVENT_TYPES = [
-  { value: 0, name: "通信中断" },
-  { value: 2, name: "过高报警" },
-  { value: 4, name: "过低报警" },
-  { value: 21, name: "故障" },
-  { value: 7, name: "事件" },
-  { value: 3, name: "不正常值" },
-  { value: 5, name: "错误数据" },
-  { value: 30, name: "停止采集" },
-];
+const LEVELS = LEVEL_META;
+// 类型筛选的展示顺序沿用原型分组，名称统一取自 alarmMeta
+const EVENT_TYPE_ORDER = [0, 2, 4, 21, 7, 3, 5, 30];
+const EVENT_TYPES = EVENT_TYPE_ORDER.map((value) => ({
+  value,
+  name: EVENT_TYPE_NAMES[value],
+}));
+// 移动端列表的紧凑时间复用图表长跨距刻度格式（MM-DD HH:mm）
+const COMPACT_SPAN_MS = 24 * 60 * 60 * 1_000;
 const RANGE_OPTIONS = [
   { value: "24h", name: "近 24 小时" },
   { value: "7d", name: "近 7 天" },
@@ -89,15 +90,11 @@ onBeforeUnmount(() => {
   store.stop();
 });
 
-function levelMeta(level) {
-  return LEVELS.find((item) => item.value === level) || LEVELS[4];
-}
-
 function levelStyle(level) {
   const meta = levelMeta(level);
   return {
-    "--level-color": meta.color,
-    "--level-soft": meta.soft,
+    "--level-color": meta.colorVar,
+    "--level-soft": meta.softVar,
   };
 }
 
@@ -126,31 +123,6 @@ function recoveryName(alarm) {
 
 function ackName(alarm) {
   return alarm.acked ? "已确认" : "未确认";
-}
-
-function formatTime(value, compact = false) {
-  if (!value) return "—";
-  const options = compact
-    ? {
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      }
-    : {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: false,
-      };
-  return new Intl.DateTimeFormat("zh-CN", {
-    ...options,
-    timeZone: "Asia/Shanghai",
-  }).format(new Date(value));
 }
 
 function sortMark(key) {
@@ -294,7 +266,7 @@ async function queueExport() {
             :aria-pressed="store.levels.includes(level.value)"
             @click="store.toggleLevel(level.value)"
           >
-            {{ level.name }}
+            {{ level.label }}
           </button>
         </div>
       </div>
@@ -427,14 +399,14 @@ async function queueExport() {
           role="row"
         >
           <span class="history-level-tag">
-            {{ levelMeta(alarm.level).name }}
+            {{ levelMeta(alarm.level).label }}
           </span>
           <time :datetime="alarm.event_time">
             <span class="history-time--desktop">
-              {{ formatTime(alarm.event_time) }}
+              {{ formatShanghaiDateTime(alarm.event_time) }}
             </span>
             <span class="history-time--mobile">
-              {{ formatTime(alarm.event_time, true) }}
+              {{ formatShanghaiTick(alarm.event_time, COMPACT_SPAN_MS) }}
             </span>
           </time>
           <div class="history-copy">
@@ -577,18 +549,18 @@ async function queueExport() {
 .history-state-segments button.active {
   border-color: var(--color-sidebar);
   background: var(--color-sidebar);
-  color: #7defe0;
+  color: var(--color-on-dark-accent);
 }
 
 .history-chips button.active {
-  border-color: var(--level-color, #7ed4c9);
-  background: var(--level-soft, #eef7f6);
+  border-color: var(--level-color, var(--color-primary-border));
+  background: var(--level-soft, var(--color-primary-soft));
   color: var(--level-color, var(--color-primary-hover));
 }
 
 .history-chips--type button.active {
-  border-color: #7ed4c9;
-  background: #eef7f6;
+  border-color: var(--color-primary-border);
+  background: var(--color-primary-soft);
   color: var(--color-primary-hover);
 }
 
@@ -601,7 +573,7 @@ async function queueExport() {
 .history-query input {
   width: 210px;
   min-width: 0;
-  border: 1px solid #cdd6df;
+  border: 1px solid var(--color-input-border);
   border-right: 0;
   border-radius: var(--radius-control) 0 0 var(--radius-control);
   padding: 0 11px;
@@ -651,7 +623,7 @@ async function queueExport() {
 
 .history-custom input {
   min-height: 34px;
-  border: 1px solid #cdd6df;
+  border: 1px solid var(--color-input-border);
   border-radius: var(--radius-control);
   padding: 0 10px;
   color: var(--color-ink-secondary);
@@ -726,7 +698,7 @@ async function queueExport() {
   padding: 8px 24px;
   border-bottom: 1px solid #f0b7b5;
   background: rgba(229, 50, 47, 0.06);
-  color: #c02f2c;
+  color: var(--color-error-text);
   font-size: 12px;
 }
 
@@ -754,7 +726,7 @@ async function queueExport() {
   border-bottom: 1px solid var(--color-border);
   padding: 11px 24px;
   background: var(--color-surface-muted);
-  color: #8a94a3;
+  color: var(--color-recovered);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -860,11 +832,11 @@ async function queueExport() {
 }
 
 .history-recovery {
-  color: var(--color-orange);
+  color: var(--color-value-warning);
 }
 
 .history-recovery.recovered {
-  color: #8a94a3;
+  color: var(--color-recovered);
 }
 
 .history-ack {

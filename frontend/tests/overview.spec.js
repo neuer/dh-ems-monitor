@@ -347,6 +347,33 @@ describe("overview state and prototype-preserving view", () => {
     });
   });
 
+  it("shows a stalled link instead of NaN when a push timestamp fails to parse", () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const overview = useOverviewStore();
+    const ui = useInterfaceStore();
+    overview.applySnapshot(snapshot);
+    overview.realtime = "live";
+    overview.snapshot = {
+      ...overview.snapshot,
+      link: {
+        ...overview.snapshot.link,
+        last_data_push_at: "not-a-time",
+      },
+    };
+
+    overview.syncInterface();
+
+    expect(ui.connections[1]).toMatchObject({
+      value: "断流",
+      healthy: false,
+      stale: true,
+    });
+    expect(ui.connections[1].value).not.toContain("NaN");
+    // The parseable alarm push timestamp still renders its age.
+    expect(ui.connections[2].value).toBe("18s前");
+  });
+
   it("does not let a stale socket snapshot mark a newer connection live", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);

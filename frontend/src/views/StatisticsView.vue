@@ -10,28 +10,22 @@ import { useRouter } from "vue-router";
 import TrendChart from "../components/base/TrendChart.vue";
 import { useStatisticsStore } from "../stores/statistics.js";
 import { toShanghaiInput } from "../stores/trends.js";
+import {
+  EVENT_TYPES,
+  LEVEL_HEX,
+  LEVEL_META,
+} from "../utils/alarmMeta.js";
 
 
 defineOptions({ name: "StatisticsView" });
 
-const LEVELS = [
-  { value: "1", name: "紧急", color: "#e5322f" },
-  { value: "2", name: "严重", color: "#f5701a" },
-  { value: "3", name: "重要", color: "#e69a00" },
-  { value: "4", name: "次要", color: "#b79300" },
-  { value: "5", name: "提示", color: "#2f8fed" },
-];
-const EVENT_TYPES = {
-  0: "通信中断",
-  2: "过高报警",
-  3: "不正常值",
-  4: "过低报警",
-  5: "错误数据",
-  7: "事件",
-  21: "故障",
-  30: "停止采集",
-  unknown: "类型未知",
-};
+const LEVELS = LEVEL_META.map((meta) => ({
+  value: String(meta.value),
+  name: meta.label,
+  color: meta.colorVar,
+}));
+// 后端聚合空类型时 by_type 会带 unknown 兜底键，保留在本地，不并入公共映射
+const EVENT_TYPE_NAMES = { ...EVENT_TYPES, unknown: "类型未知" };
 const RANGE_OPTIONS = [
   { value: "7d", name: "近 7 天" },
   { value: "30d", name: "近 30 天" },
@@ -53,7 +47,7 @@ const byTypes = computed(() =>
   Object.entries(store.stats?.by_type || {})
     .map(([eventType, count]) => ({
       eventType,
-      name: EVENT_TYPES[eventType] || `类型 ${eventType}`,
+      name: EVENT_TYPE_NAMES[eventType] || `类型 ${eventType}`,
       count,
       percentage: store.stats?.total
         ? Math.round((count * 10_000) / store.stats.total) / 100
@@ -67,7 +61,7 @@ const byTypes = computed(() =>
 );
 const chartOption = computed(() => ({
   animationDuration: 260,
-  color: LEVELS.map((level) => level.color),
+  color: LEVEL_HEX,
   grid: { left: 42, right: 18, top: 34, bottom: 34 },
   legend: {
     top: 0,
@@ -487,8 +481,8 @@ function levelPercentage(level) {
 }
 
 .statistics-segments button.active {
-  background: #e7f7f4;
-  color: #087a70;
+  background: var(--color-primary-soft);
+  color: var(--color-primary-hover);
 }
 
 .statistics-switch {
@@ -543,7 +537,7 @@ function levelPercentage(level) {
 }
 
 .statistics-switch input:focus-visible + span {
-  outline: 2px solid #2f8fed;
+  outline: 2px solid var(--color-info);
   outline-offset: 2px;
 }
 
@@ -574,7 +568,7 @@ function levelPercentage(level) {
   padding: 0 10px;
   border: 1px solid #dfe4eb;
   border-radius: 7px;
-  color: #263247;
+  color: var(--color-ink);
   font: 11px var(--font-mono);
 }
 
@@ -738,7 +732,7 @@ function levelPercentage(level) {
   height: 5px;
   overflow: hidden;
   border-radius: 3px;
-  background: #edf0f4;
+  background: var(--color-divider);
 }
 
 .level-distribution i,
@@ -800,7 +794,7 @@ function levelPercentage(level) {
   min-height: 45px;
   padding: 5px 7px;
   border: 0;
-  border-bottom: 1px solid #eff2f5;
+  border-bottom: 1px solid var(--color-divider);
   background: transparent;
   color: inherit;
   cursor: pointer;
@@ -810,7 +804,7 @@ function levelPercentage(level) {
 .ranking-list button:hover,
 .ranking-list button:focus-visible {
   border-radius: 7px;
-  background: #f3faf8;
+  background: var(--color-row-hover);
   outline: none;
 }
 
@@ -857,7 +851,7 @@ function levelPercentage(level) {
   min-height: 100px;
   place-items: center;
   margin: 0;
-  color: #9aa4b3;
+  color: var(--color-faint);
   font-size: 11px;
 }
 

@@ -12,10 +12,11 @@ import UiModal from "../components/base/UiModal.vue";
 import { silenceRuleDraft } from "../api/silences.js";
 import { useAuthStore } from "../stores/auth.js";
 import { useSilenceStore } from "../stores/silences.js";
+import { LEVEL_META } from "../utils/alarmMeta.js";
 import {
   shanghaiInputToIso,
   toShanghaiInput,
-} from "../stores/trends.js";
+} from "../utils/time.js";
 
 defineOptions({ name: "SilenceView" });
 
@@ -34,13 +35,7 @@ const WINDOW_TYPES = [
   { value: "daily", name: "每日" },
   { value: "weekly", name: "每周" },
 ];
-const LEVELS = [
-  { value: 1, name: "紧急" },
-  { value: 2, name: "严重" },
-  { value: 3, name: "重要" },
-  { value: 4, name: "次要" },
-  { value: 5, name: "提示" },
-];
+const LEVELS = LEVEL_META;
 const WEEKDAYS = [
   { value: 1, name: "一" },
   { value: 2, name: "二" },
@@ -56,7 +51,10 @@ const auth = useAuthStore();
 const editorOpen = ref(false);
 const editingId = ref(null);
 const scopeQuery = ref("");
+const scopeError = ref("");
 const feedback = ref("");
+// 反馈条色调：success 成功 / warning 部分失败 / error 失败
+const feedbackTone = ref("success");
 const editorError = ref("");
 const draft = reactive(emptyDraft());
 let scopeTimer = null;
@@ -99,16 +97,18 @@ function replaceDraft(next) {
 function openCreate() {
   editingId.value = null;
   scopeQuery.value = "";
+  scopeError.value = "";
   editorError.value = "";
   replaceDraft(emptyDraft());
   editorOpen.value = true;
-  void store.searchScopes(draft.scope_type);
+  void runScopeSearch();
 }
 
 function openEdit(rule) {
   const stored = silenceRuleDraft(rule);
   editingId.value = rule.id;
   scopeQuery.value = rule.scope_name;
+  scopeError.value = "";
   editorError.value = "";
   const now = Date.now();
   // stored 里是 ISO 字符串，toShanghaiInput 只接受时间戳/Date；
@@ -134,22 +134,33 @@ function openEdit(rule) {
 function selectScope(option) {
   draft.scope_id = option.id;
   scopeQuery.value = option.name;
+  scopeError.value = "";
 }
 
 function changeScopeType() {
   if (draft.scope_type === "point") draft.include_children = false;
   draft.scope_id = "";
   scopeQuery.value = "";
+  scopeError.value = "";
   store.scopeOptions = [];
-  void store.searchScopes(draft.scope_type);
+  void runScopeSearch();
 }
 
 function searchScopes() {
   draft.scope_id = "";
+  scopeError.value = "";
   window.clearTimeout(scopeTimer);
   scopeTimer = window.setTimeout(() => {
-    void store.searchScopes(draft.scope_type, scopeQuery.value);
+    void runScopeSearch();
   }, 300);
+}
+
+// searchScopes 失败时 store 会清空选项并写 actionError（页面反馈条被弹窗
+// 遮住），这里把错误同步进弹窗内的选项区。
+async function runScopeSearch() {
+  await store.searchScopes(draft.scope_type, scopeQuery.value);
+  scopeError.value =
+    !store.scopeOptions.length && store.actionError ? store.actionError : "";
 }
 
 function toggleLevel(level) {
@@ -197,6 +208,7 @@ function buildPayload() {
 
 async function submitRule() {
   editorError.value = "";
+  feedback.value = "";
   if (!draft.scope_id) {
     editorError.value = "请从搜索结果中选择静默对象";
     return;
@@ -224,34 +236,53 @@ async function submitRule() {
   }
   try {
     const result = await store.save(buildPayload(), editingId.value);
-    feedback.value = store.actionError || (
-      editingId.value === null
+    if (store.actionError) {
+      // 已保存但列表刷新失败：按警示而非成功展示
+      feedbackTone.value = "warning";
+    } else {
+      feedbackTone.value = "success";
+      feedback.value = editingId.value === null
         ? `已创建静默规则 #${result.id}`
-        : `已更新静默规则 #${result.id}`
-    );
+        : `已更新静默规则 #${result.id}`;
+    }
     editorOpen.value = false;
   } catch {
-    editorError.value = store.actionError;
+    feedbackTone.value = "error";
+    // buildPayload 在实参位置抛 TypeError 时 store 未执行，actionError
+    // 可能为空，需要兜底文案让用户知道保存未生效。
+    editorError.value =
+      store.actionError || "提交内容无效，请检查时间与对象选择";
   }
 }
 
 async function toggleRule(rule) {
+  feedback.value = "";
   try {
     await store.toggle(rule);
-    feedback.value = store.actionError ||
-      (rule.enabled ? "规则已停用" : "规则已启用");
+    if (store.actionError) {
+      feedbackTone.value = "warning";
+    } else {
+      feedbackTone.value = "success";
+      feedback.value = rule.enabled ? "规则已停用" : "规则已启用";
+    }
   } catch {
-    feedback.value = store.actionError;
+    feedbackTone.value = "error";
   }
 }
 
 async function removeRule(rule) {
   if (!window.confirm(`删除“${rule.scope_name}”的静默规则？`)) return;
+  feedback.value = "";
   try {
     await store.remove(rule.id);
-    feedback.value = store.actionError || "静默规则已删除";
+    if (store.actionError) {
+      feedbackTone.value = "warning";
+    } else {
+      feedbackTone.value = "success";
+      feedback.value = "静默规则已删除";
+    }
   } catch {
-    feedback.value = store.actionError;
+    feedbackTone.value = "error";
   }
 }
 
@@ -262,7 +293,7 @@ function scopeTypeName(value) {
 function levelNames(levels) {
   if (!levels.length) return "全部级别";
   return levels
-    .map((level) => LEVELS.find((item) => item.value === level)?.name)
+    .map((level) => LEVELS.find((item) => item.value === level)?.label)
     .join("、");
 }
 
@@ -323,8 +354,13 @@ function formatTime(value) {
       </UiButton>
     </header>
 
-    <p v-if="feedback || store.actionError" class="silence-feedback" role="status">
-      {{ feedback || store.actionError }}
+    <p
+      v-if="store.actionError || feedback"
+      class="silence-feedback"
+      :class="`silence-feedback--${feedbackTone}`"
+      role="status"
+    >
+      {{ store.actionError || feedback }}
     </p>
 
     <section class="silence-table" data-testid="silence-table">
@@ -441,6 +477,9 @@ function formatTime(value) {
               <small>{{ option.id }}</small>
             </button>
           </div>
+          <p v-if="scopeError" class="editor-error" role="alert">
+            {{ scopeError }}
+          </p>
           <label v-if="draft.scope_type !== 'point'" class="editor-check">
             <input v-model="draft.include_children" type="checkbox">
             包含全部下级对象
@@ -514,7 +553,7 @@ function formatTime(value) {
               :class="{ active: draft.levels.includes(level.value) }"
               @click="toggleLevel(level.value)"
             >
-              {{ level.name }}
+              {{ level.label }}
             </button>
           </div>
           <p class="editor-help">不选择表示静默全部告警级别。</p>
@@ -618,6 +657,14 @@ function formatTime(value) {
   font-size: 12px;
 }
 
+.silence-feedback--warning {
+  color: var(--color-warning);
+}
+
+.silence-feedback--error {
+  color: var(--color-danger);
+}
+
 .silence-table {
   min-height: 0;
   flex: 1;
@@ -652,7 +699,7 @@ function formatTime(value) {
   padding: 0 18px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface-muted);
-  color: #8a94a3;
+  color: var(--color-recovered);
   font-size: 12px;
   font-weight: 600;
 }
@@ -666,7 +713,7 @@ function formatTime(value) {
 }
 
 .silence-row:hover {
-  background: #f8fcfb;
+  background: var(--color-row-hover);
 }
 
 .silence-object,
@@ -822,7 +869,7 @@ function formatTime(value) {
 .editor-segments input:checked + span,
 .level-options button.active,
 .weekday-options button.active {
-  border-color: #79cfc5;
+  border-color: var(--color-primary-border);
   background: var(--color-primary-soft);
   color: var(--color-primary-hover);
   font-weight: 700;
@@ -850,7 +897,7 @@ function formatTime(value) {
 .editor-field input,
 .editor-field textarea {
   width: 100%;
-  border: 1px solid #cdd6df;
+  border: 1px solid var(--color-input-border);
   border-radius: var(--radius-control);
   padding: 9px 11px;
   outline: none;

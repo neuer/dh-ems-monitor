@@ -6,6 +6,10 @@ RUN npm ci --no-audit --fund=false
 COPY frontend/ ./
 RUN npm run build
 
+# 安全：hidden sourcemap 仍会在 dist 落盘 .map，进最终镜像前一律删除
+# （nginx.conf 对 *.map 请求再兜一层 404）。
+RUN find dist -name '*.map' -delete
+
 RUN mkdir -p /font-licenses \
     && cp node_modules/@fontsource/barlow/LICENSE /font-licenses/Barlow-OFL.txt \
     && cp node_modules/@fontsource/barlow-semi-condensed/LICENSE /font-licenses/Barlow-Semi-Condensed-OFL.txt \

@@ -1,21 +1,46 @@
 <script setup>
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import { useRouter } from "vue-router";
 
+import { getSessionToken } from "../api/session.js";
 import BrandMark from "../components/shell/BrandMark.vue";
 import { useAuthStore } from "../stores/auth.js";
 
 defineOptions({ name: "LoginView" });
 
 const auth = useAuthStore();
+// App 经 main.js 全局安装 router；独立挂载（单测）时 useRouter 为 undefined，
+// 此时跳过跳转即可。
+const router = useRouter();
 const username = ref("");
 const password = ref("");
+const retrying = ref(false);
+
+// bootstrap 遇瞬时失败（网络/5xx）时 token 仍在但 user 为空：
+// 登录页给出轻量手动重试入口，不自动循环重试。
+const showSessionRetry = computed(() =>
+  auth.initialized && !auth.user && Boolean(getSessionToken()));
 
 async function submit() {
   try {
     await auth.login(username.value.trim(), password.value);
-    password.value = "";
+    // 登出后 URL 可能停在原页（含 adminOnly 页）；登录成功统一回到
+    // overview，让路由守卫按新会话的角色重新评估目标页面。
+    await router?.replace({ name: "overview" });
   } catch {
+    // 登录失败：auth.error 已携带提示。
+  } finally {
     password.value = "";
+  }
+}
+
+async function retrySession() {
+  if (retrying.value) return;
+  retrying.value = true;
+  try {
+    await auth.retryBootstrap();
+  } finally {
+    retrying.value = false;
   }
 }
 </script>
@@ -65,6 +90,17 @@ async function submit() {
           {{ auth.busy ? "正在验证…" : "登录平台" }}
         </button>
       </form>
+      <div v-if="showSessionRetry" class="login-view__retry" role="status">
+        <span>上次会话尚未恢复，可能是网络波动。</span>
+        <button
+          type="button"
+          data-action="retry-bootstrap"
+          :disabled="retrying"
+          @click="retrySession"
+        >
+          {{ retrying ? "正在重试…" : "点此重试" }}
+        </button>
+      </div>
       <footer>
         <i />
         一期纯只读 · 不向 EMS 写入规则或控制量
@@ -113,7 +149,7 @@ async function submit() {
 
 .login-view header span {
   margin-top: 2px;
-  color: #5f7a92;
+  color: var(--color-on-dark-muted);
   font-family: var(--font-mono);
   font-size: 9px;
   letter-spacing: 1px;
@@ -138,7 +174,7 @@ async function submit() {
 
 .login-view__copy p {
   margin: 0;
-  color: #8aa6bd;
+  color: var(--color-on-dark-text);
   font-size: 13px;
   line-height: 1.7;
 }
@@ -152,7 +188,7 @@ async function submit() {
 .login-view label span {
   display: block;
   margin-bottom: 7px;
-  color: #9db0c6;
+  color: var(--color-sidebar-text);
   font-size: 12px;
 }
 
@@ -193,12 +229,37 @@ async function submit() {
   font-size: 12px;
 }
 
+.login-view__retry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 16px;
+  border: 1px solid rgba(125, 239, 224, 0.28);
+  border-radius: var(--radius-control);
+  padding: 9px 12px;
+  color: var(--color-on-dark-text);
+  font-size: 12px;
+}
+
+/* 需完整覆盖 .login-view button 的提交按钮样式（同特异性，靠后定义）。 */
+.login-view__retry button {
+  min-height: 0;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--color-on-dark-accent);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+}
+
 .login-view footer {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: 24px;
-  color: #6f8ba3;
+  color: var(--color-on-dark-faint);
   font-size: 11px;
 }
 

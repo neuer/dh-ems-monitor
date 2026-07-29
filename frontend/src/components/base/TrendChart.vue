@@ -22,6 +22,15 @@ echarts.use([
   CanvasRenderer,
 ]);
 
+// ECharts option 读不到 CSS 变量，loading 配色保持字面值。
+// keep in sync with tokens.css --color-primary / --color-muted
+const LOADING_OPTION = {
+  text: "加载中",
+  color: "#0f9d8f",
+  textColor: "#64708a",
+  maskColor: "transparent",
+};
+
 const props = defineProps({
   option: { type: Object, required: true },
   height: { type: [Number, String], default: 180 },
@@ -48,13 +57,8 @@ onMounted(() => {
     renderer: "canvas",
   });
   applyOption();
-  chart.showLoading({
-    text: "加载中",
-    color: "#0f9d8f",
-    textColor: "#64708a",
-    maskColor: "transparent",
-  });
-  if (!props.loading) chart.hideLoading();
+  // 仅挂载时已处于 loading 才显示蒙层，避免每次挂载闪一帧。
+  if (props.loading) chart.showLoading(LOADING_OPTION);
 
   observer = new ResizeObserver((entries) => {
     if (entries.some((entry) => entry.contentRect.width > 0 && entry.contentRect.height > 0)) {
@@ -74,7 +78,7 @@ watch(
   () => props.loading,
   (loading) => {
     if (!chart) return;
-    if (loading) chart.showLoading({ text: "加载中", color: "#0f9d8f", maskColor: "transparent" });
+    if (loading) chart.showLoading(LOADING_OPTION);
     else chart.hideLoading();
   },
 );
@@ -94,7 +98,7 @@ onBeforeUnmount(() => {
     :style="{ height: typeof height === 'number' ? `${height}px` : height }"
   >
     <div ref="root" class="trend-chart__canvas" aria-hidden="true" />
-    <div v-if="empty" class="trend-chart__empty" aria-hidden="true">{{ emptyText }}</div>
+    <div v-if="empty && !loading" class="trend-chart__empty" aria-hidden="true">{{ emptyText }}</div>
   </div>
 </template>
 
@@ -115,7 +119,7 @@ onBeforeUnmount(() => {
   inset: 0;
   display: grid;
   place-items: center;
-  background: inherit;
+  background: var(--color-surface);
   color: var(--color-disabled);
   font-size: 13px;
 }

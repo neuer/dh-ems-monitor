@@ -2,7 +2,7 @@
   color-scheme: light;
 
   --font-sans: "Barlow", "Noto Sans SC", system-ui, sans-serif;
-  --font-display: "Barlow Semi Condensed", "Noto Sans SC";
+  --font-display: "Barlow Semi Condensed", "Noto Sans SC", sans-serif;
   --font-mono: "JetBrains Mono", monospace;
 
   --color-canvas: #eef1f5;
@@ -16,6 +16,11 @@
   --color-disabled: #b4bcc7;
   --color-border: #e4e8ee;
   --color-divider: #f0f2f5;
+  --color-border-light: #eceff3;
+  --color-row-hover: #f2fbfa;
+  --color-input-border: #cdd6df;
+  --color-input-border-hover: #c7cfda;
+  --color-input-border-strong: #d4dae2;
 
   --color-sidebar: #0d1526;
   --color-sidebar-raised: #16233d;
@@ -31,6 +36,16 @@
   --color-warning: #e69a00;
   --color-orange: #f5701a;
   --color-success: #37c98f;
+  --color-primary-border: #7ed4c9;
+  --color-on-dark-accent: #7defe0;
+  --color-on-dark-text: #8aa6bd;
+  --color-on-dark-muted: #5f7a92;
+  --color-on-dark-faint: #6f8ba3;
+  --color-recovered: #8a94a3;
+  --color-error-text: #c02f2c;
+  --color-value-normal: #0c9a6e;
+  --color-value-warning: #e5701a;
+  --color-connect: #12b3a3;
 
   --level-1: #e5322f;
   --level-1-soft: rgba(229, 50, 47, 0.12);
@@ -43,6 +58,30 @@
   --level-5: #2f8fed;
   --level-5-soft: rgba(47, 143, 237, 0.12);
 
+  --space-type-unknown-bg: #f2f4f7;
+  --space-type-unknown-color: #64708a;
+  --space-type-1-bg: #eef7ff;
+  --space-type-1-color: #2f8fed;
+  --space-type-2-bg: #eaf1ff;
+  --space-type-2-color: #3b6fd6;
+  --space-type-3-bg: #e9f7f3;
+  --space-type-3-color: #0f9d8f;
+  --space-type-4-bg: #f2f0fb;
+  --space-type-4-color: #6b5bd0;
+  --space-type-5-bg: #fff2e8;
+  --space-type-5-color: #e5701a;
+  --space-type-6-bg: #f9f0ff;
+  --space-type-6-color: #8e44ad;
+  --space-type-7-bg: #fff8e6;
+  --space-type-7-color: #b78300;
+
+  --point-type-ai-bg: #eaf1ff;
+  --point-type-ai-color: #3b6fd6;
+  --point-type-di-bg: #f2f0fb;
+  --point-type-di-color: #6b5bd0;
+  --point-type-ao-bg: #e9f7f3;
+  --point-type-ao-color: #0f9d8f;
+
   --radius-tag: 6px;
   --radius-control: 8px;
   --radius-button: 9px;
@@ -53,7 +92,7 @@
 
   --shadow-card: 0 1px 3px rgba(20, 32, 50, 0.04);
   --shadow-hover: 0 4px 14px rgba(15, 157, 143, 0.12);
-  --shadow-sheet: 0 10px 30px rgba(0, 0, 0, 0.35);
+  --shadow-sheet: -14px 0 34px rgba(0, 0, 0, 0.22);
   --shadow-modal: 0 30px 80px rgba(0, 0, 0, 0.4);
 
   --z-header: 5;

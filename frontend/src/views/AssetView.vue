@@ -404,7 +404,7 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-tag);
   padding: 3px 10px;
   background: #fff2e8;
-  color: #e5701a;
+  color: var(--color-value-warning);
   font-size: 12px;
   font-weight: 600;
 }
@@ -536,7 +536,7 @@ onBeforeUnmount(() => {
 
 .asset-device:hover,
 .asset-device:focus-visible {
-  border-color: #7ed4c9;
+  border-color: var(--color-primary-border);
   box-shadow: 0 4px 14px rgba(15, 157, 143, 0.12);
   transform: translateY(-1px);
 }
@@ -570,7 +570,7 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-pill);
   padding: 1px 7px;
   background: var(--color-danger);
-  color: #fff;
+  color: var(--color-surface);
   font-family: var(--font-mono);
   font-size: 10px;
 }

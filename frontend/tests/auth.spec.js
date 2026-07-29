@@ -30,8 +30,11 @@ function rejectWith(status, url) {
   };
 }
 
+const expiredListeners = [];
+
 function watchExpired() {
   const expired = vi.fn();
+  expiredListeners.push(expired);
   window.addEventListener(SESSION_EXPIRED_EVENT, expired);
   return expired;
 }
@@ -43,7 +46,9 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  window.removeEventListener(SESSION_EXPIRED_EVENT, watchExpired);
+  for (const listener of expiredListeners.splice(0)) {
+    window.removeEventListener(SESSION_EXPIRED_EVENT, listener);
+  }
 });
 
 describe("401 interceptor boundaries", () => {
@@ -71,7 +76,6 @@ describe("401 interceptor boundaries", () => {
       "/auth/login",
       "/auth/logout",
     ]);
-    window.removeEventListener(SESSION_EXPIRED_EVENT, expired);
   });
 
   it("expires once on a plain 401 and ignores repeats after logout consumed the token", async () => {
@@ -93,7 +97,6 @@ describe("401 interceptor boundaries", () => {
     ).rejects.toThrow("unauthorized");
 
     expect(expired).toHaveBeenCalledTimes(1);
-    window.removeEventListener(SESSION_EXPIRED_EVENT, expired);
   });
 
   it("keeps the first expiring token when another expiry lands before logout", () => {

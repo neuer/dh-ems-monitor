@@ -218,6 +218,41 @@ describe("mobile shell and point sheet integration", () => {
     wrapper.unmount();
   });
 
+  it("resets the pull gesture on touchcancel without triggering a refresh", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const router = await routerFor();
+    const refresh = vi.fn().mockResolvedValue();
+    const RefreshProbe = defineComponent({
+      name: "RefreshProbe",
+      setup() {
+        useMobileRefresh(refresh);
+      },
+      template: "<div>刷新探针</div>",
+    });
+    const wrapper = mount(MobileShell, {
+      global: { plugins: [pinia, router] },
+      slots: { default: RefreshProbe },
+    });
+    await nextTick();
+    const content = wrapper.find(".mobile-shell__content");
+
+    await content.trigger("touchstart", {
+      touches: [{ clientX: 120, clientY: 100 }],
+    });
+    await content.trigger("touchmove", {
+      touches: [{ clientX: 122, clientY: 276 }],
+    });
+    expect(wrapper.text()).toContain("释放刷新");
+
+    await content.trigger("touchcancel");
+    await flushPromises();
+
+    expect(refresh).not.toHaveBeenCalled();
+    expect(wrapper.find(".mobile-shell__pull").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("closes the full-screen point sheet after a horizontal edge swipe", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);

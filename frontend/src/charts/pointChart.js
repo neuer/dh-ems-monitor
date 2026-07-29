@@ -2,6 +2,7 @@ import {
   formatShanghaiDateTime,
   formatShanghaiTick,
 } from "../utils/time.js";
+import { LEVEL_HEX } from "../utils/alarmMeta.js";
 
 const SOURCE_LABELS = {
   realtime: "实时",
@@ -10,17 +11,8 @@ const SOURCE_LABELS = {
   aggregate: "聚合",
 };
 
-// Alarm level palette. ECharts options cannot read CSS custom properties at
-// runtime, so these literals intentionally duplicate the --level-1..5 tokens
-// in styles/tokens.css; keep both sides in sync when recoloring.
-const LEVEL_COLORS = {
-  1: "#e5322f",
-  2: "#f5701a",
-  3: "#e69a00",
-  4: "#b79300",
-  5: "#2f8fed",
-};
-
+// 阈值线用告警级别色。ECharts option 读不到 CSS 变量，统一取
+// alarmMeta 的 LEVEL_HEX（字面值，与 tokens.css 的 --level-* 一致）。
 export function buildPointChartOption(point, series) {
   if (!point || series?.point_id !== point.resource_id) {
     throw new TypeError("point chart resource mismatch");
@@ -215,7 +207,7 @@ function thresholdLines(rules) {
   const seen = new Set();
   for (const rule of rules) {
     if (rule.disabled === "true") continue;
-    const color = LEVEL_COLORS[Number(rule.level)] || "#e5701a";
+    const color = LEVEL_HEX[Number(rule.level) - 1] || "#e5701a";
     addThreshold(
       lines,
       seen,

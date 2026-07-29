@@ -10,7 +10,11 @@ export const apiClient = axios.create({
 
 apiClient.interceptors.request.use((config) => {
   const token = getSessionToken();
-  if (token) config.headers.Authorization = `Bearer ${token}`;
+  // An explicit Authorization header (logout revoking the expiring token)
+  // always wins over the ambient session token.
+  if (token && !config.headers.Authorization) {
+    config.headers.Authorization = `Bearer ${token}`;
+  }
   return config;
 });
 
@@ -22,7 +26,19 @@ apiClient.interceptors.response.use(
       // Login/logout 401s are credential feedback, not session expiry;
       // expiring here would loop (logout -> 401 -> expire -> logout).
       if (!url.includes("/auth/login") && !url.includes("/auth/logout")) {
-        expireSession();
+        // A 401 condemns the token the request carried, not whatever token
+        // is in session storage now: a slow request sent under the previous
+        // token must not expire the session the user has since logged into.
+        // Headerless errors (custom adapters in tests) still count as the
+        // live session.
+        const header = error.config?.headers?.Authorization;
+        const token = getSessionToken();
+        if (
+          typeof header !== "string"
+          || (token !== null && header === `Bearer ${token}`)
+        ) {
+          expireSession();
+        }
       }
     }
     return Promise.reject(error);

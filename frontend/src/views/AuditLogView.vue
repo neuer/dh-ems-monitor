@@ -9,6 +9,11 @@ import {
 import UiButton from "../components/base/UiButton.vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useSystemStore } from "../stores/system.js";
+import {
+  formatShanghaiDateTime,
+  shanghaiInputToIso,
+  toShanghaiInput,
+} from "../utils/time.js";
 
 
 defineOptions({ name: "AuditLogView" });
@@ -39,20 +44,21 @@ const filters = reactive({
   action: "",
   begin: daysAgoInput(30),
   end: daysAgoInput(0, true),
-  page: 1,
   pageSize: 20,
 });
 const totalPages = computed(() =>
   Math.max(1, Math.ceil(store.audit.total / store.audit.page_size)));
 
+// 视图 filters 每次挂载都会重置为默认值，因此每次挂载都按默认条件重新
+// 查询，避免沿用 store 里上次筛选留下的陈旧结果。
 onMounted(() => {
-  if (isAdmin.value && !store.auditLoaded) void query();
+  if (isAdmin.value) void query();
 });
 
 async function query(page = 1) {
   try {
-    const begin = localToIso(filters.begin);
-    const end = localToIso(filters.end);
+    const begin = shanghaiInputToIso(filters.begin);
+    const end = shanghaiInputToIso(filters.end);
     if (Date.parse(end) <= Date.parse(begin)) {
       throw new TypeError("invalid audit window");
     }
@@ -85,34 +91,11 @@ function toggle(id) {
 }
 
 function actionName(action) {
-  return {
-    login: "登录",
-    ack: "确认告警",
-    close: "关闭告警",
-    silence_create: "新增静默",
-    silence_update: "修改静默",
-    silence_delete: "删除静默",
-    config_change: "配置变更",
-    sync: "手动同步",
-    backfill: "手动补数",
-    initialize: "首次初始化",
-    notify_test: "渠道测试",
-    webhook_test: "Webhook 测试",
-    export: "导出",
-  }[action] || action;
+  return ACTIONS.find(([value]) => value === action)?.[1] || action;
 }
 
 function formatTime(value) {
-  return new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).format(new Date(value));
+  return formatShanghaiDateTime(value);
 }
 
 function preview(row) {
@@ -130,18 +113,10 @@ function pretty(value) {
   return value === null ? "—" : JSON.stringify(value, null, 2);
 }
 
+// 默认窗口按 Asia/Shanghai 墙钟取整天：开始 00:00、结束 23:59。
 function daysAgoInput(days, endOfDay = false) {
-  const date = new Date();
-  date.setDate(date.getDate() - days);
-  date.setHours(endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0, 0);
-  const pad = (number) => String(number).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function localToIso(value) {
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) throw new TypeError("invalid audit date");
-  return date.toISOString();
+  const date = toShanghaiInput(Date.now() - days * 86_400_000).slice(0, 10);
+  return `${date}T${endOfDay ? "23:59" : "00:00"}`;
 }
 </script>
 
@@ -167,7 +142,7 @@ function localToIso(value) {
     <section class="audit-filters">
       <label>
         <span>操作人</span>
-        <input v-model="filters.username" placeholder="username">
+        <input v-model="filters.username" maxlength="256" placeholder="username">
       </label>
       <label>
         <span>操作类型</span>
@@ -178,11 +153,11 @@ function localToIso(value) {
         </select>
       </label>
       <label>
-        <span>开始时间 · 本地</span>
+        <span>开始时间 · 上海时间</span>
         <input v-model="filters.begin" type="datetime-local">
       </label>
       <label>
-        <span>结束时间 · 本地</span>
+        <span>结束时间 · 上海时间</span>
         <input v-model="filters.end" type="datetime-local">
       </label>
       <div>
@@ -247,7 +222,16 @@ function localToIso(value) {
           </section>
         </div>
       </article>
-      <div v-if="store.audit.items.length === 0" class="audit-table__empty">
+      <div
+        v-if="store.auditLoading && store.audit.items.length === 0"
+        class="audit-table__empty"
+      >
+        正在加载审计记录…
+      </div>
+      <div
+        v-else-if="store.audit.items.length === 0"
+        class="audit-table__empty"
+      >
         当前条件下暂无审计记录
       </div>
     </section>
@@ -279,7 +263,7 @@ function localToIso(value) {
 .audit-log {
   min-width: 920px;
   padding: 24px 26px 48px;
-  color: #16202e;
+  color: var(--color-ink);
 }
 
 .audit-access {
@@ -287,12 +271,12 @@ function localToIso(value) {
   place-content: center;
   height: 100%;
   gap: 8px;
-  color: #64708a;
+  color: var(--color-muted);
   text-align: center;
 }
 
 .audit-access strong {
-  color: #16202e;
+  color: var(--color-ink);
   font-size: 18px;
 }
 
@@ -304,11 +288,11 @@ function localToIso(value) {
   padding: 20px 22px;
   border: 1px solid #dfe5ec;
   border-radius: 16px;
-  background: linear-gradient(115deg, #fff, #f6f8fb);
+  background: linear-gradient(115deg, var(--color-surface), #f6f8fb);
 }
 
 .audit-log__hero > div:first-child > span {
-  color: #0f9d8f;
+  color: var(--color-primary);
   font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: 1.2px;
@@ -321,7 +305,7 @@ function localToIso(value) {
 
 .audit-log__hero p {
   margin: 0;
-  color: #64708a;
+  color: var(--color-muted);
   font-size: 13px;
 }
 
@@ -336,7 +320,7 @@ function localToIso(value) {
 }
 
 .audit-log__hero small {
-  color: #9aa4b2;
+  color: var(--color-faint);
   font-size: 10px;
 }
 
@@ -347,9 +331,9 @@ function localToIso(value) {
   gap: 10px;
   margin-bottom: 16px;
   padding: 14px 16px;
-  border: 1px solid #e4e8ee;
+  border: 1px solid var(--color-border);
   border-radius: 12px;
-  background: #fff;
+  background: var(--color-surface);
 }
 
 .audit-filters label {
@@ -358,7 +342,7 @@ function localToIso(value) {
 }
 
 .audit-filters label > span {
-  color: #64708a;
+  color: var(--color-muted);
   font-size: 11px;
 }
 
@@ -368,9 +352,9 @@ function localToIso(value) {
   border: 1px solid #d7dde5;
   border-radius: 8px;
   outline: none;
-  background: #fff;
+  background: var(--color-surface);
   padding: 0 10px;
-  color: #16202e;
+  color: var(--color-ink);
   font: inherit;
   font-size: 12px;
 }
@@ -392,9 +376,9 @@ function localToIso(value) {
 
 .audit-table {
   overflow: hidden;
-  border: 1px solid #e4e8ee;
+  border: 1px solid var(--color-border);
   border-radius: 12px;
-  background: #fff;
+  background: var(--color-surface);
 }
 
 .audit-table__head,
@@ -415,7 +399,7 @@ function localToIso(value) {
 }
 
 .audit-table__item {
-  border-top: 1px solid #f0f2f5;
+  border-top: 1px solid var(--color-divider);
 }
 
 .audit-table__row {
@@ -425,7 +409,7 @@ function localToIso(value) {
 }
 
 .audit-table__row time {
-  color: #64708a;
+  color: var(--color-muted);
   font-family: var(--font-mono);
   font-size: 11px;
 }
@@ -438,7 +422,7 @@ function localToIso(value) {
 
 .audit-table__row small {
   overflow: hidden;
-  color: #9aa4b2;
+  color: var(--color-faint);
   font-family: var(--font-mono);
   font-size: 10px;
   text-overflow: ellipsis;
@@ -450,13 +434,13 @@ function localToIso(value) {
   padding: 3px 8px;
   border-radius: 20px;
   background: rgba(15, 157, 143, 0.11);
-  color: #0c837a;
+  color: var(--color-primary-hover);
   font-size: 11px;
 }
 
 .audit-table__row code {
   overflow: hidden;
-  color: #64708a;
+  color: var(--color-muted);
   font-family: var(--font-mono);
   font-size: 10px;
   text-overflow: ellipsis;
@@ -467,7 +451,7 @@ function localToIso(value) {
   min-height: 32px;
   border: 0;
   background: transparent;
-  color: #0f9d8f;
+  color: var(--color-primary);
   cursor: pointer;
   font: inherit;
   font-size: 11px;
@@ -488,7 +472,7 @@ function localToIso(value) {
 }
 
 .audit-diff span {
-  color: #0f9d8f;
+  color: var(--color-primary);
   font-family: var(--font-mono);
   font-size: 9px;
   letter-spacing: 1px;
@@ -498,7 +482,7 @@ function localToIso(value) {
   max-height: 220px;
   margin: 7px 0 0;
   overflow: auto;
-  color: #485263;
+  color: var(--color-ink-secondary);
   font-family: var(--font-mono);
   font-size: 10px;
   line-height: 1.55;
@@ -508,7 +492,7 @@ function localToIso(value) {
 
 .audit-table__empty {
   padding: 36px;
-  color: #9aa4b2;
+  color: var(--color-faint);
   text-align: center;
 }
 
@@ -517,7 +501,7 @@ function localToIso(value) {
   align-items: center;
   justify-content: space-between;
   margin-top: 12px;
-  color: #64708a;
+  color: var(--color-muted);
   font-size: 12px;
 }
 

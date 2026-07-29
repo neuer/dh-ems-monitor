@@ -69,7 +69,7 @@ describe("router access guard", () => {
     auth.initialized = true;
     auth.user = { ...viewer };
 
-    for (const path of ["/settings", "/audit", "/notification-config"]) {
+    for (const path of ["/settings", "/audit", "/notification-config", "/webhooks"]) {
       await router.push(path);
       expect(router.currentRoute.value.name).toBe("overview");
       expect(router.currentRoute.value.path).toBe("/");
@@ -81,7 +81,7 @@ describe("router access guard", () => {
     auth.initialized = true;
     auth.user = { username: "tong", display_name: "管理员", role: "admin" };
 
-    for (const path of ["/settings", "/audit", "/notification-config"]) {
+    for (const path of ["/settings", "/audit", "/notification-config", "/webhooks"]) {
       await router.push(path);
       expect(router.currentRoute.value.path).toBe(path);
     }

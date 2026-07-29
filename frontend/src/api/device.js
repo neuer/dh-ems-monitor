@@ -2,18 +2,45 @@ import { fetchDevices, normalizeDevicePage } from "./assets.js";
 import { apiClient } from "./client.js";
 
 const MAX_CATALOG_PAGES = 50;
+// total 在分页期间变化时整体重拉的次数上限：1 次首试 + 2 次重试。
+const MAX_CATALOG_ATTEMPTS = 3;
 const MAX_POINTS_PER_DEVICE = 10_000;
 const MAX_RULES_PER_POINT = 100;
 const MAX_SERIES_POINTS = 10_000;
 const SERIES_GRANULARITIES = new Set(["raw", "5m", "1h"]);
 const SERIES_SOURCES = new Set(["realtime", "backfill", "init"]);
+// 取值引用 tokens.css 的 --point-type-* 变量；消费方只把 spotTypeStyle
+// 放进 inline style（RealtimeView.vue :style 绑定），var() 引用安全。
 const SPOT_TYPES = {
-  1: { name: "模拟量 AI", background: "#eaf1ff", color: "#3b6fd6" },
-  2: { name: "状态量 DI", background: "#f2f0fb", color: "#6b5bd0" },
-  3: { name: "控制量 AO", background: "#e9f7f3", color: "#0f9d8f" },
+  1: {
+    name: "模拟量 AI",
+    background: "var(--point-type-ai-bg)",
+    color: "var(--point-type-ai-color)",
+  },
+  2: {
+    name: "状态量 DI",
+    background: "var(--point-type-di-bg)",
+    color: "var(--point-type-di-color)",
+  },
+  3: {
+    name: "控制量 AO",
+    background: "var(--point-type-ao-bg)",
+    color: "var(--point-type-ao-color)",
+  },
 };
 
 export async function fetchDeviceCatalog() {
+  // 分页期间 total 变化说明目录被并发修改：本次结果不可信，从第 1 页
+  // 重新拉取；重试 2 次后仍不稳定才抛错。
+  for (let attempt = 1; attempt <= MAX_CATALOG_ATTEMPTS; attempt += 1) {
+    const catalog = await fetchCatalogPages();
+    if (catalog !== null) return catalog;
+  }
+  throw new TypeError("device catalog changed during pagination");
+}
+
+// 返回 null 表示分页期间 total 发生变化，调用方需要整体重试。
+async function fetchCatalogPages() {
   const catalog = [];
   const ids = new Set();
   let expectedTotal = null;
@@ -27,9 +54,7 @@ export async function fetchDeviceCatalog() {
       commStatus: null,
     });
     if (expectedTotal === null) expectedTotal = payload.total;
-    if (payload.total !== expectedTotal) {
-      throw new TypeError("device catalog changed during pagination");
-    }
+    if (payload.total !== expectedTotal) return null;
     for (const device of payload.items) {
       if (ids.has(device.resource_id)) {
         throw new TypeError("duplicate device catalog resource_id");
@@ -251,7 +276,7 @@ export function formatPointValue(point) {
   }
   const numeric = Number(point.realtime.value);
   return {
-    display: formatNumericValue(numeric, point.unit),
+    display: formatNumericValue(numeric),
     unit: point.unit || "",
     tone: pointMatchesRule(point, numeric) ? "warning" : "default",
   };
@@ -367,9 +392,9 @@ export function seriesStatistics(series, point) {
   const average =
     values.reduce((sum, value) => sum + value, 0) / values.length;
   return {
-    min: formatNumericValue(minimum, point.unit),
-    max: formatNumericValue(maximum, point.unit),
-    average: formatNumericValue(average, point.unit),
+    min: formatNumericValue(minimum),
+    max: formatNumericValue(maximum),
+    average: formatNumericValue(average),
   };
 }
 
@@ -512,10 +537,11 @@ function compare(value, operator, operand) {
   return false;
 }
 
-function formatNumericValue(value, unit) {
-  let precision = 1;
-  if (unit === "MPa" || unit === "Hz") precision = 2;
-  if (unit === "%RH" || unit === "kW") precision = 0;
+// 精度按值量级自适应：|v| ≥ 100 取整，≥ 10 保留 1 位，< 10 保留 2 位。
+// 不再按单位硬编码，未覆盖的单位不再被强制截断。
+function formatNumericValue(value) {
+  const magnitude = Math.abs(value);
+  const precision = magnitude >= 100 ? 0 : magnitude >= 10 ? 1 : 2;
   return value.toFixed(precision);
 }
 

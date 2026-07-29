@@ -3,6 +3,12 @@ import { computed, onBeforeUnmount, onMounted } from "vue";
 
 import { useBigscreenStore } from "../stores/bigscreen.js";
 import { useOverviewStore } from "../stores/overview.js";
+import {
+  EVENT_TYPES,
+  HEAT_STOPS,
+  LEVEL_META,
+  healthColor as subsystemHealthColor,
+} from "../utils/alarmMeta.js";
 import { formatShanghaiTime } from "../utils/time.js";
 
 
@@ -17,24 +23,12 @@ const subsystemFallbacks = [
   { name: "消防", en: "FIRE", abbr: "FIRE" },
   { name: "安防", en: "SECURITY", abbr: "SEC" },
 ];
-const levels = {
-  1: { name: "紧急", color: "#e5322f" },
-  2: { name: "严重", color: "#f5701a" },
-  3: { name: "重要", color: "#e69a00" },
-  4: { name: "次要", color: "#b79300" },
-  5: { name: "提示", color: "#2f8fed" },
-};
-const eventTypes = {
-  0: "通信中断",
-  2: "过高报警",
-  3: "不正常值",
-  4: "过低报警",
-  5: "错误数据",
-  7: "事件",
-  21: "故障",
-  30: "停止采集",
-  701: "平台自监控",
-};
+// 事件类型以 alarmMeta 为单一事实源；701 平台自监控是大屏本地扩展码。
+const eventTypes = { ...EVENT_TYPES, 701: "平台自监控" };
+// 热力图例渐变与 heatColor 共用同一份 HEAT_STOPS，避免两处手写漂移。
+const heatScaleGradient = `linear-gradient(90deg, ${
+  HEAT_STOPS.map(([, rgb]) => `rgb(${rgb.join(",")})`).join(", ")
+})`;
 
 const overview = computed(() => overviewStore.snapshot);
 const snapshot = computed(() => bigscreenStore.snapshot);
@@ -147,10 +141,8 @@ const warning = computed(() => {
 });
 
 function healthColor(value) {
-  if (value === null) return "#4f6a82";
-  if (value >= 95) return "#37c98f";
-  if (value >= 85) return "#e69a00";
-  return "#e5322f";
+  // 无数据档位为大屏本地色；有值时与 alarmMeta / OverviewView 的阈值一致。
+  return value === null ? "#4f6a82" : subsystemHealthColor(value);
 }
 
 function kpi(key, name, unit, metric, sub) {
@@ -178,13 +170,7 @@ function formatMetric(key, value) {
 }
 
 function heatColor(temperature) {
-  const stops = [
-    [20, [24, 86, 104]],
-    [23, [32, 150, 142]],
-    [26, [214, 182, 74]],
-    [29, [224, 124, 58]],
-    [32, [226, 58, 74]],
-  ];
+  const stops = HEAT_STOPS;
   if (temperature <= stops[0][0]) {
     return `rgb(${stops[0][1].join(",")})`;
   }
@@ -210,10 +196,14 @@ function heatColor(temperature) {
 }
 
 function alarmLevel(alarm) {
-  return levels[alarm.level] ?? {
-    name: alarm.level === null ? "未知" : `级别 ${alarm.level}`,
-    color: "#7d97ae",
-  };
+  // DOM 内联样式使用 colorVar（var(--level-N)），与 AlarmView 的 var() 用法一致。
+  const meta = LEVEL_META.find((item) => item.value === Number(alarm.level));
+  return meta
+    ? { name: meta.label, color: meta.colorVar }
+    : {
+      name: alarm.level === null ? "未知" : `级别 ${alarm.level}`,
+      color: "#7d97ae",
+    };
 }
 
 function eventType(alarm) {
@@ -319,7 +309,7 @@ onBeforeUnmount(() => {
             机房热力总览 · 冷通道温度分布
             <small>{{ snapshot?.room?.name ?? "暂无可用房间" }}</small>
           </strong>
-          <span>20℃ <i /> 32℃</span>
+          <span>20℃ <i :style="{ background: heatScaleGradient }" /> 32℃</span>
         </header>
         <div>
           <span
@@ -593,7 +583,6 @@ onBeforeUnmount(() => {
   width: 150px;
   height: 8px;
   border-radius: 4px;
-  background: linear-gradient(90deg, rgb(24, 86, 104), rgb(32, 150, 142), rgb(214, 182, 74), rgb(224, 124, 58), rgb(226, 58, 74));
 }
 
 .bigscreen-foundation__heat > div {

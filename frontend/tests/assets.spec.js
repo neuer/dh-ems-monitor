@@ -15,10 +15,12 @@ import {
 } from "vitest";
 
 import {
+  fetchDevices,
   normalizeDevicePage,
   normalizeSpaceTree,
 } from "../src/api/assets.js";
 import { apiClient } from "../src/api/client.js";
+import { fetchDeviceCatalog } from "../src/api/device.js";
 import { publishRealtimeEvent } from "../src/api/realtime.js";
 import SpaceTree from "../src/components/base/SpaceTree.vue";
 import { useAssetsStore } from "../src/stores/assets.js";
@@ -180,6 +182,141 @@ describe("asset transport contract", () => {
         ],
       }),
     ).toThrow(/comm_since/);
+  });
+
+  it("validates device filter arguments before hitting the wire", async () => {
+    const get = vi
+      .spyOn(apiClient, "get")
+      .mockResolvedValue({ data: devicePage });
+    const base = {
+      page: 1,
+      pageSize: 24,
+      spaceId: null,
+      q: "",
+      deviceType: "",
+      commStatus: null,
+    };
+
+    await fetchDevices(base);
+    expect(get).toHaveBeenCalledOnce();
+
+    await expect(
+      fetchDevices({ ...base, page: 0 }),
+    ).rejects.toThrow(/page/);
+    await expect(
+      fetchDevices({ ...base, page: 1.5 }),
+    ).rejects.toThrow(/page/);
+    await expect(
+      fetchDevices({ ...base, pageSize: 0 }),
+    ).rejects.toThrow(/page size/);
+    await expect(
+      fetchDevices({ ...base, pageSize: 201 }),
+    ).rejects.toThrow(/page size/);
+    await expect(
+      fetchDevices({ ...base, commStatus: 2 }),
+    ).rejects.toThrow(/comm status/);
+    await expect(
+      fetchDevices({ ...base, commStatus: "1" }),
+    ).rejects.toThrow(/comm status/);
+    // 校验失败的调用一律不发请求。
+    expect(get).toHaveBeenCalledOnce();
+  });
+
+  function catalogDevice(index) {
+    return {
+      resource_id: `dev-${index}`,
+      name: `设备${index}`,
+      device_type: "UPS",
+      parent_id: "room-301",
+      location: null,
+      comm_status: 1,
+      data_stale: false,
+      comm_since: null,
+      last_seen: null,
+      active_alarms: 0,
+      point_count: 1,
+      is_deleted: false,
+    };
+  }
+
+  function catalogPage({ total, page, items }) {
+    return {
+      total,
+      page,
+      page_size: 200,
+      summary: {
+        devices: total,
+        online: total,
+        offline: 0,
+        point_count: items.length,
+        active_alarms: 0,
+      },
+      items,
+    };
+  }
+
+  it("restarts catalog pagination from page 1 when the total shifts", async () => {
+    const firstPage = catalogPage({
+      total: 201,
+      page: 1,
+      items: Array.from({ length: 200 }, (_, index) =>
+        catalogDevice(index)),
+    });
+    // total 在翻页期间 201 → 202：本次尝试作废，从第 1 页重拉。
+    const shiftedPage = catalogPage({
+      total: 202,
+      page: 2,
+      items: [catalogDevice(200)],
+    });
+    const stableFirstPage = catalogPage({
+      total: 202,
+      page: 1,
+      items: Array.from({ length: 200 }, (_, index) =>
+        catalogDevice(index)),
+    });
+    const stableLastPage = catalogPage({
+      total: 202,
+      page: 2,
+      items: [catalogDevice(200), catalogDevice(201)],
+    });
+    const get = vi
+      .spyOn(apiClient, "get")
+      .mockResolvedValueOnce({ data: firstPage })
+      .mockResolvedValueOnce({ data: shiftedPage })
+      .mockResolvedValueOnce({ data: stableFirstPage })
+      .mockResolvedValueOnce({ data: stableLastPage });
+
+    const catalog = await fetchDeviceCatalog();
+
+    expect(catalog).toHaveLength(202);
+    expect(get).toHaveBeenCalledTimes(4);
+    expect(get.mock.calls[2][1].params).toMatchObject({ page: 1 });
+    expect(get.mock.calls[3][1].params).toMatchObject({ page: 2 });
+  });
+
+  it("gives up after two retries when the catalog keeps shifting", async () => {
+    let call = 0;
+    const get = vi.spyOn(apiClient, "get").mockImplementation(() => {
+      call += 1;
+      const attempt = Math.ceil(call / 2);
+      const isFirstPage = call % 2 === 1;
+      return Promise.resolve({
+        data: catalogPage({
+          total: 200 + attempt + (isFirstPage ? 0 : 1),
+          page: isFirstPage ? 1 : 2,
+          items: isFirstPage
+            ? Array.from({ length: 200 }, (_, index) =>
+                catalogDevice(index))
+            : [catalogDevice(200)],
+        }),
+      });
+    });
+
+    await expect(fetchDeviceCatalog()).rejects.toThrow(
+      /changed during pagination/,
+    );
+    // 1 次首试 + 2 次重试，每次 2 页。
+    expect(get).toHaveBeenCalledTimes(6);
   });
 });
 

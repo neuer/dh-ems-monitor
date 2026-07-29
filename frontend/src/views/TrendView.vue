@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import {
@@ -59,11 +59,13 @@ function queryValue(value) {
 
 async function selectDevice(event) {
   const deviceId = event.target.value;
+  // 先改 store 再写 URL：route.query watcher 触发时 store 已是新值，
+  // 比较守卫会跳过这次视图内主动变更，避免重复加载
+  await store.selectDevice(deviceId);
   await router.replace({
     name: "trends",
     query: { device: deviceId },
   });
-  await store.selectDevice(deviceId);
 }
 
 async function togglePoint(pointId) {
@@ -131,9 +133,9 @@ function chartOption(point) {
 }
 
 function pointColor(point) {
-  if (point.spot_type === 2) return "#6b5bd0";
-  if (point.spot_type === 3) return "#2f8fed";
-  return "#0f9d8f";
+  if (point.spot_type === 2) return "var(--point-type-di-color)";
+  if (point.spot_type === 3) return "var(--color-info)";
+  return "var(--color-primary)";
 }
 
 async function queueExport() {
@@ -154,6 +156,35 @@ async function queueExport() {
 }
 
 useMobileRefresh(() => store.refresh());
+
+// 外部导航（返回/前进/深链改动）同步回 store；视图内 selectDevice/
+// togglePoint 总是先落 store 再写 URL，这里用当前值比较守卫跳过，
+// 避免 router.replace 回路造成重复加载。
+watch(
+  () => route.query,
+  (query) => {
+    const deviceId = queryValue(query.device);
+    if (deviceId && deviceId !== store.selectedDeviceId) {
+      void store.selectDevice(deviceId);
+      return;
+    }
+    const pointId = queryValue(query.point);
+    if (pointId && !store.selectedPointIds.includes(pointId)) {
+      void selectRoutePoint(pointId);
+    }
+  },
+);
+
+// URL 只能表达单测点选择；外部导航携带 point 时收敛为该测点单选
+async function selectRoutePoint(pointId) {
+  if (!store.points.some((point) => point.resource_id === pointId)) {
+    return;
+  }
+  for (const selected of [...store.selectedPointIds]) {
+    await store.togglePoint(selected);
+  }
+  await store.togglePoint(pointId);
+}
 
 onMounted(() => {
   if (store.range === "custom") {
@@ -438,7 +469,7 @@ onBeforeUnmount(() => {
 .trend-segments button.active {
   border-color: var(--color-sidebar);
   background: var(--color-sidebar);
-  color: #7defe0;
+  color: var(--color-on-dark-accent);
 }
 
 .trend-toolbar__hint {
@@ -564,7 +595,7 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-control);
   padding: 10px 12px;
   background: rgba(229, 50, 47, 0.06);
-  color: #c02f2c;
+  color: var(--color-error-text);
   font-size: 13px;
 }
 

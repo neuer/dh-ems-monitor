@@ -5,7 +5,7 @@ import { REALTIME_EVENT } from "../api/realtime.js";
 import {
   shanghaiInputToIso,
   toShanghaiInput,
-} from "./trends.js";
+} from "../utils/time.js";
 
 const RANGE_MS = {
   "24h": 24 * 60 * 60 * 1_000,
@@ -155,12 +155,6 @@ export const useHistoryStore = defineStore("history", {
       this.routedEnd = null;
       this.page = 1;
       await this.load();
-    },
-    setDefaultCustomRange(now = Date.now()) {
-      this.routedBegin = null;
-      this.routedEnd = null;
-      this.customEnd = toShanghaiInput(now);
-      this.customStart = toShanghaiInput(now - RANGE_MS["30d"]);
     },
     async applyCustomRange({ start, end }) {
       let begin;

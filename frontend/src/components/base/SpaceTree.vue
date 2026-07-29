@@ -22,6 +22,12 @@ function expanded(id) {
     : props.expandedIds.includes(id);
 }
 
+// 节点 id 在 API 侧是字符串、部分调用方持有数字，统一按字符串比较选中态，
+// 与 data-node-id / findNode 的口径一致。
+function selected(id) {
+  return props.selectedId != null && String(id) === String(props.selectedId);
+}
+
 function activate(node) {
   if (node.children?.length) emit("toggle", node);
   if (!node.children?.length || props.selectBranches) {
@@ -136,17 +142,17 @@ onUpdated(syncTabStop);
         role="treeitem"
         :data-node-id="String(node.id)"
         class="space-tree__row"
-        :class="{ 'space-tree__row--selected': node.id === selectedId }"
+        :class="{ 'space-tree__row--selected': selected(node.id) }"
         :style="{
           paddingLeft: `${10 + level * 15}px`,
           ...(node.typeStyle || {}),
         }"
         :aria-expanded="node.children?.length ? expanded(node.id) : undefined"
-        :aria-selected="node.id === selectedId"
+        :aria-selected="selected(node.id)"
         :aria-level="level + 1"
         :aria-posinset="index + 1"
         :aria-setsize="nodes.length"
-        :tabindex="node.id === selectedId || (root && index === 0 && selectedId == null) ? 0 : -1"
+        :tabindex="selected(node.id) || (root && index === 0 && selectedId == null) ? 0 : -1"
         @click="activate(node)"
       >
         <span class="space-tree__chevron" aria-hidden="true">
@@ -213,8 +219,8 @@ onUpdated(syncTabStop);
   flex: none;
   border-radius: 4px;
   padding: 1px 5px;
-  background: var(--space-type-bg, #fff2e8);
-  color: var(--space-type-color, #e5701a);
+  background: var(--space-type-bg, var(--space-type-unknown-bg));
+  color: var(--space-type-color, var(--space-type-unknown-color));
   font-size: 10px;
   font-weight: 600;
 }

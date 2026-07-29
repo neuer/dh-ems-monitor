@@ -168,6 +168,13 @@ async function endPull() {
   }
 }
 
+function cancelPull() {
+  // touchcancel 来自系统打断（来电、手势被接管等），不视为"释放"：
+  // 只复位手势与下拉距离，绝不触发刷新。
+  pullGesture.value = null;
+  pull.value = 0;
+}
+
 onMounted(() => {
   timer = window.setInterval(() => {
     now.value = new Date();
@@ -221,7 +228,7 @@ onBeforeUnmount(() => {
       @touchstart="startPull"
       @touchmove="movePull"
       @touchend="endPull"
-      @touchcancel="endPull"
+      @touchcancel="cancelPull"
     >
       <div
         v-if="pull > 0 || refreshing"

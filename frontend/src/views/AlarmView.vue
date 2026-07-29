@@ -6,6 +6,7 @@ import {
   ref,
   watch,
 } from "vue";
+import { useRoute } from "vue-router";
 
 import FilterChip from "../components/base/FilterChip.vue";
 import UiButton from "../components/base/UiButton.vue";
@@ -13,34 +14,29 @@ import UiModal from "../components/base/UiModal.vue";
 import { useAlarmStore } from "../stores/alarms.js";
 import { useAuthStore } from "../stores/auth.js";
 import {
+  EVENT_TYPES,
+  LEVEL_META,
+  levelMeta,
+} from "../utils/alarmMeta.js";
+import {
   edgeSwipeOffset,
   shouldCloseEdgeSwipe,
 } from "../utils/mobileGestures.js";
+import {
+  formatShanghaiDateTime,
+  formatShanghaiTick,
+} from "../utils/time.js";
 
 defineOptions({ name: "AlarmView" });
 
-const LEVELS = [
-  { value: 1, name: "紧急", color: "var(--level-1)" },
-  { value: 2, name: "严重", color: "var(--level-2)" },
-  { value: 3, name: "重要", color: "var(--level-3)" },
-  { value: 4, name: "次要", color: "var(--level-4)" },
-  { value: 5, name: "提示", color: "var(--level-5)" },
-];
+const LEVELS = LEVEL_META;
+// 移动端列表的紧凑时间复用图表长跨距刻度格式（MM-DD HH:mm）
+const COMPACT_SPAN_MS = 24 * 60 * 60 * 1_000;
 const STATUS_FILTERS = [
   { value: null, key: "all", name: "全部" },
   { value: false, key: "unacked", name: "未确认" },
   { value: true, key: "acked", name: "已确认" },
 ];
-const EVENT_TYPES = {
-  0: "通信中断",
-  2: "过高报警",
-  3: "不正常值",
-  4: "过低报警",
-  5: "错误数据",
-  7: "事件",
-  21: "故障",
-  30: "停止采集",
-};
 const TIMELINE_NAMES = {
   occur: "告警产生",
   dedup: "重复告警",
@@ -56,11 +52,13 @@ const TIMELINE_NAMES = {
 
 const store = useAlarmStore();
 const auth = useAuthStore();
+const route = useRoute();
 const selectedGuids = ref([]);
 const actionGuid = ref(null);
 const ackModalOpen = ref(false);
 const pendingGuids = ref([]);
 const ackNote = ref("");
+const ackError = ref("");
 const feedback = ref("");
 const silenceModalOpen = ref(false);
 const silenceAlarm = ref(null);
@@ -105,6 +103,7 @@ const pageButtons = computed(() => {
 
 onMounted(() => {
   void store.start();
+  applyRouteQuery(route?.query);
   document.addEventListener("click", closeActionMenu);
 });
 onBeforeUnmount(() => {
@@ -112,6 +111,30 @@ onBeforeUnmount(() => {
   store.stop();
   document.removeEventListener("click", closeActionMenu);
 });
+
+// 总览深链：?level=1..5 映射级别筛选，?guid= 直接定位告警详情；
+// 非法参数忽略，未出现的参数保持现状（不做清空式同步）
+watch(
+  () => route?.query,
+  (query) => applyRouteQuery(query),
+);
+
+function applyRouteQuery(query) {
+  const level = Number(query?.level);
+  if (
+    Number.isInteger(level) &&
+    level >= 1 &&
+    level <= 5 &&
+    (store.levels.length !== 1 || store.levels[0] !== level)
+  ) {
+    selectedGuids.value = [];
+    void store.setLevel(level);
+  }
+  const guid = query?.guid;
+  if (typeof guid === "string" && guid) {
+    void store.selectAlarm(guid);
+  }
+}
 
 watch(
   () => store.items.map((alarm) => alarm.guid),
@@ -132,10 +155,6 @@ watch(
   },
   { flush: "sync" },
 );
-
-function levelMeta(level) {
-  return LEVELS.find((item) => item.value === level) || LEVELS[4];
-}
 
 function levelActive(level) {
   return level === null
@@ -208,6 +227,7 @@ function closeActionMenu() {
 function openAckModal(guids) {
   pendingGuids.value = [...guids];
   ackNote.value = "";
+  ackError.value = "";
   feedback.value = "";
   actionGuid.value = null;
   ackModalOpen.value = true;
@@ -227,7 +247,7 @@ async function submitAck() {
     selectedGuids.value = [];
     ackModalOpen.value = false;
   } catch {
-    feedback.value = store.actionError;
+    ackError.value = store.actionError;
   }
 }
 
@@ -359,31 +379,6 @@ function statusName(alarm) {
   if (alarm.silenced) return "已静默";
   return alarm.acked ? "已确认" : "未确认";
 }
-
-function formatTime(value, compact = false) {
-  if (!value) return "—";
-  const options = compact
-    ? {
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      }
-    : {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: false,
-      };
-  return new Intl.DateTimeFormat("zh-CN", {
-    ...options,
-    timeZone: "Asia/Shanghai",
-  }).format(new Date(value));
-}
 </script>
 
 <template>
@@ -442,11 +437,11 @@ function formatTime(value, compact = false) {
           type="button"
           class="level-filter"
           :class="{ 'level-filter--active': levelActive(level.value) }"
-          :style="{ '--level-color': level.color }"
+          :style="{ '--level-color': level.colorVar }"
           @click="selectLevel(level.value)"
         >
           <i aria-hidden="true" />
-          {{ level.name }}
+          {{ level.label }}
           <span>{{ store.countsError ? "–" : store.counts.level[level.value] }}</span>
         </button>
       </section>
@@ -544,9 +539,9 @@ function formatTime(value, compact = false) {
               'alarm-row--selected': alarm.guid === store.selectedGuid,
               'alarm-row--silenced': alarm.silenced,
             }"
-            :style="{ '--level-color': levelMeta(alarm.level).color }"
+            :style="{ '--level-color': levelMeta(alarm.level).colorVar }"
             :data-alarm-guid="alarm.guid"
-            :role="isAdmin ? 'group' : 'button'"
+            role="button"
             tabindex="0"
             @click="openAlarm(alarm)"
             @keydown.enter="openAlarm(alarm)"
@@ -563,17 +558,17 @@ function formatTime(value, compact = false) {
             <span
               class="alarm-level-tag"
               :style="{
-                color: levelMeta(alarm.level).color,
-                background: `var(--level-${alarm.level}-soft)`,
+                color: levelMeta(alarm.level).colorVar,
+                background: levelMeta(alarm.level).softVar,
               }"
             >
-              {{ levelMeta(alarm.level).name }}
+              {{ levelMeta(alarm.level).label }}
             </span>
             <span class="alarm-mobile-type">
               {{ eventTypeName(alarm.event_type) }}
             </span>
             <time :datetime="alarm.last_occur_at || alarm.event_time">
-              {{ formatTime(alarm.last_occur_at || alarm.event_time, true) }}
+              {{ formatShanghaiTick(alarm.last_occur_at || alarm.event_time, COMPACT_SPAN_MS) }}
             </time>
             <span class="alarm-copy">
               <strong>{{ alarmContent(alarm) }}</strong>
@@ -717,11 +712,11 @@ function formatTime(value, compact = false) {
           <span
             class="alarm-level-tag"
             :style="{
-              color: levelMeta(detailAlarm.level).color,
-              background: `var(--level-${detailAlarm.level}-soft)`,
+              color: levelMeta(detailAlarm.level).colorVar,
+              background: levelMeta(detailAlarm.level).softVar,
             }"
           >
-            {{ levelMeta(detailAlarm.level).name }}告警
+            {{ levelMeta(detailAlarm.level).label }}告警
           </span>
           <span>{{ eventTypeName(detailAlarm.event_type) }}</span>
           <button
@@ -744,7 +739,7 @@ function formatTime(value, compact = false) {
           </div>
           <div>
             <dt>产生时间</dt>
-            <dd>{{ formatTime(detailAlarm.event_time) }}</dd>
+            <dd>{{ formatShanghaiDateTime(detailAlarm.event_time) }}</dd>
           </div>
           <div>
             <dt>告警路径</dt>
@@ -769,7 +764,7 @@ function formatTime(value, compact = false) {
             <span>
               <strong>{{ TIMELINE_NAMES[entry.kind] }}</strong>
               <small>{{ entry.detail }}</small>
-              <time :datetime="entry.ts">{{ formatTime(entry.ts) }}</time>
+              <time :datetime="entry.ts">{{ formatShanghaiDateTime(entry.ts) }}</time>
             </span>
           </li>
           <li v-if="store.detail && !store.detail.timeline.length">
@@ -778,7 +773,7 @@ function formatTime(value, compact = false) {
               <strong>告警产生</strong>
               <small>生命周期明细暂未记录</small>
               <time :datetime="store.detail.event_time">
-                {{ formatTime(store.detail.event_time) }}
+                {{ formatShanghaiDateTime(store.detail.event_time) }}
               </time>
             </span>
           </li>
@@ -848,11 +843,11 @@ function formatTime(value, compact = false) {
         </span>
         <b
           :style="{
-            color: levelMeta(detailAlarm.level).color,
-            background: `var(--level-${detailAlarm.level}-soft)`,
+            color: levelMeta(detailAlarm.level).colorVar,
+            background: levelMeta(detailAlarm.level).softVar,
           }"
         >
-          {{ levelMeta(detailAlarm.level).name }}
+          {{ levelMeta(detailAlarm.level).label }}
         </b>
       </header>
 
@@ -875,7 +870,7 @@ function formatTime(value, compact = false) {
           </div>
           <div>
             <dt>产生时间</dt>
-            <dd>{{ formatTime(detailAlarm.event_time) }}</dd>
+            <dd>{{ formatShanghaiDateTime(detailAlarm.event_time) }}</dd>
           </div>
           <div>
             <dt>告警路径</dt>
@@ -900,7 +895,7 @@ function formatTime(value, compact = false) {
             <span>
               <strong>{{ TIMELINE_NAMES[entry.kind] }}</strong>
               <small>{{ entry.detail }}</small>
-              <time :datetime="entry.ts">{{ formatTime(entry.ts) }}</time>
+              <time :datetime="entry.ts">{{ formatShanghaiDateTime(entry.ts) }}</time>
             </span>
           </li>
           <li v-if="store.detail && !store.detail.timeline.length">
@@ -909,7 +904,7 @@ function formatTime(value, compact = false) {
               <strong>告警产生</strong>
               <small>生命周期明细暂未记录</small>
               <time :datetime="store.detail.event_time">
-                {{ formatTime(store.detail.event_time) }}
+                {{ formatShanghaiDateTime(store.detail.event_time) }}
               </time>
             </span>
           </li>
@@ -960,6 +955,9 @@ function formatTime(value, compact = false) {
         />
         <small>{{ ackNote.length }} / 4096</small>
       </label>
+      <p v-if="ackError" class="quick-silence-error" role="alert">
+        {{ ackError }}
+      </p>
       <template #footer>
         <UiButton
           :disabled="store.mutating"
@@ -1135,11 +1133,11 @@ function formatTime(value, compact = false) {
 }
 
 .level-filter:hover {
-  border-color: #c7cfda;
+  border-color: var(--color-input-border-hover);
 }
 
 .level-filter--active {
-  border-color: #7ed4c9;
+  border-color: var(--color-primary-border);
   background: var(--color-primary-soft);
   color: var(--color-primary-hover);
 }
@@ -1202,7 +1200,7 @@ function formatTime(value, compact = false) {
   padding: 12px 18px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface-muted);
-  color: #8a94a3;
+  color: var(--color-recovered);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -1262,18 +1260,18 @@ function formatTime(value, compact = false) {
 
 .alarm-row:hover,
 .alarm-row--selected {
-  background: #f2fbfa;
+  background: var(--color-row-hover);
 }
 
 .alarm-row--silenced {
-  background: #f3f5f8;
-  color: #8a94a3;
+  background: var(--color-surface-subtle);
+  color: var(--color-recovered);
   filter: saturate(0.42);
 }
 
 .alarm-row--silenced:hover,
 .alarm-row--silenced.alarm-row--selected {
-  background: #eceff3;
+  background: var(--color-border-light);
 }
 
 .alarm-level-tag,
@@ -1286,7 +1284,7 @@ function formatTime(value, compact = false) {
 }
 
 .alarm-row time {
-  color: #8a94a3;
+  color: var(--color-recovered);
   font-family: var(--font-mono);
   font-size: 12px;
 }
@@ -1446,10 +1444,10 @@ function formatTime(value, compact = false) {
   color: var(--color-disabled);
 }
 
-.alarm-pagination__page--active {
-  border-color: var(--color-primary) !important;
-  background: var(--color-primary) !important;
-  color: #fff !important;
+.alarm-pagination button.alarm-pagination__page--active {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: #fff;
 }
 
 .alarm-detail {
@@ -1594,7 +1592,7 @@ function formatTime(value, compact = false) {
   flex: none;
   align-items: center;
   justify-content: center;
-  border: 2px solid #7ed4c9;
+  border: 2px solid var(--color-primary-border);
   border-radius: 50%;
   background: var(--color-primary-soft);
   color: var(--color-primary);
@@ -1640,7 +1638,7 @@ function formatTime(value, compact = false) {
 }
 
 .alarm-detail__silence:disabled {
-  border-color: #d4dae2;
+  border-color: var(--color-input-border-strong);
   background: transparent;
   color: var(--color-faint);
   cursor: not-allowed;
@@ -1658,7 +1656,7 @@ function formatTime(value, compact = false) {
 .ack-note textarea {
   width: 100%;
   resize: vertical;
-  border: 1px solid #cdd6df;
+  border: 1px solid var(--color-input-border);
   border-radius: var(--radius-control);
   padding: 10px 12px;
   outline: none;
@@ -1726,7 +1724,7 @@ function formatTime(value, compact = false) {
 }
 
 .quick-silence-options input:checked + span {
-  border-color: #7ed4c9;
+  border-color: var(--color-primary-border);
   background: var(--color-primary-soft);
   color: var(--color-primary-hover);
   font-weight: 700;
@@ -1782,7 +1780,7 @@ function formatTime(value, compact = false) {
   }
 
   .alarm-mobile-search:focus-within {
-    border-color: #7ed4c9;
+    border-color: var(--color-primary-border);
     background: var(--color-surface);
     box-shadow: 0 0 0 3px rgba(15, 157, 143, 0.1);
   }
@@ -1993,7 +1991,7 @@ function formatTime(value, compact = false) {
 
   .alarm-mobile-sheet {
     position: fixed;
-    z-index: 40;
+    z-index: var(--z-sheet);
     display: flex;
     overflow: hidden;
     flex-direction: column;
@@ -2039,7 +2037,7 @@ function formatTime(value, compact = false) {
   }
 
   .alarm-mobile-sheet__header small {
-    color: #7defe0;
+    color: var(--color-on-dark-accent);
     font-family: var(--font-mono);
     font-size: 9px;
     font-weight: 600;
@@ -2058,7 +2056,7 @@ function formatTime(value, compact = false) {
     flex: 1;
     overflow-y: auto;
     padding: 20px 18px 14px;
-    background: #eef1f5;
+    background: var(--color-canvas);
   }
 
   .alarm-mobile-sheet__type {

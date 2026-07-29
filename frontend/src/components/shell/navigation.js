@@ -104,6 +104,7 @@ export const moreNavigation = [
     label: "通知配置",
     titleEn: "NOTIFICATION",
     desktop: true,
+    adminOnly: true,
   },
   {
     name: "notification-logs",

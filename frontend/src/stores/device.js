@@ -132,7 +132,7 @@ export const useDeviceStore = defineStore("device-detail", {
           token,
           deviceId: this.selectedDeviceId,
           onReady: () => {
-            void this.snapshotAfterReady(generation, pointHint);
+            void this.snapshotAfterReady(generation, pointHint, token);
           },
           onEvent: (event) => this.receiveEvent(event, generation),
           onClose: (event) =>
@@ -142,7 +142,7 @@ export const useDeviceStore = defineStore("device-detail", {
         this.scheduleReconnect(token, generation);
       }
     },
-    async snapshotAfterReady(generation, pointHint) {
+    async snapshotAfterReady(generation, pointHint, token) {
       if (
         generation !== this.generation ||
         this.stopped ||
@@ -187,7 +187,16 @@ export const useDeviceStore = defineStore("device-detail", {
         if (generation === this.generation && !this.stopped) {
           this.loading = false;
           this.error = "设备实时数据暂时不可用";
-          this.realtime = "stale";
+          // 初始快照失败与断线走同一条退避重连路径，否则轮询不会启动、
+          // WS 事件无处落，页面永久卡死。
+          this.snapshotSync = false;
+          const socket = this.socket;
+          this.socket = null;
+          if (socket) {
+            socket.onclose = null;
+            socket.close();
+          }
+          this.scheduleReconnect(token, generation);
         }
       } finally {
         if (generation === this.generation) {
@@ -376,7 +385,7 @@ export const useDeviceStore = defineStore("device-detail", {
         this.snapshotSync ||
         !this.selectedDeviceId
       ) {
-        return;
+        return false;
       }
       this.snapshotSync = true;
       const buffered = [];
@@ -385,17 +394,30 @@ export const useDeviceStore = defineStore("device-detail", {
         const snapshot = await fetchDeviceSnapshot(
           this.selectedDeviceId,
         );
-        if (generation !== this.generation || this.stopped) return;
+        if (generation !== this.generation || this.stopped) return false;
         this.device = snapshot.device;
         this.points = snapshot.points;
         this.droppedInvalidPoints += snapshot.droppedInvalidPoints;
+        // 与初次同步路径一致：选中测点从快照消失时清掉选中与曲线。
+        if (
+          this.selectedPointId &&
+          !snapshot.points.some(
+            (point) => point.resource_id === this.selectedPointId,
+          )
+        ) {
+          this.selectedPointId = null;
+          this.series = null;
+          this.seriesRequestId += 1;
+        }
         for (const event of buffered) this.applyEvent(event);
         this.bufferedEvents = [];
         this.error = "";
+        return true;
       } catch {
         if (generation === this.generation && !this.stopped) {
           this.error = "设备快照暂时不可用";
         }
+        return false;
       } finally {
         if (generation === this.generation) {
           this.snapshotSync = false;

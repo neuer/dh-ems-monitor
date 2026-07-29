@@ -12,17 +12,18 @@ import UiButton from "../components/base/UiButton.vue";
 import UiModal from "../components/base/UiModal.vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useNotificationStore } from "../stores/notifications.js";
+import { LEVEL_META } from "../utils/alarmMeta.js";
 
 
 defineOptions({ name: "NotificationConfigView" });
 
-const LEVELS = [
-  { value: 1, name: "紧急", color: "#e5322f" },
-  { value: 2, name: "严重", color: "#f5701a" },
-  { value: 3, name: "重要", color: "#e69a00" },
-  { value: 4, name: "次要", color: "#b79300" },
-  { value: 5, name: "提示", color: "#2f8fed" },
-];
+const LEVELS = LEVEL_META;
+// 与 api/notifications.js memberDraft 的联系方式校验保持一致（模块未导出，
+// 这里前置同样的校验以便按成员与字段给出具体提示）。
+const MEMBER_PHONE = /^\+?[0-9]{6,32}$/u;
+const MEMBER_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
+const MEMBER_WECOM = /^[A-Za-z0-9_.@-]{1,64}$/u;
+const MEMBER_LIMIT = 100;
 const CHANNELS = [
   { value: "voice", name: "语音", short: "VOICE" },
   { value: "sms", name: "短信", short: "SMS" },
@@ -160,7 +161,7 @@ function openGroup(group = null) {
 }
 
 function addMember() {
-  if (groupDraft.members.length < 100) {
+  if (groupDraft.members.length < MEMBER_LIMIT) {
     groupDraft.members.push(emptyMember());
   }
 }
@@ -169,23 +170,40 @@ function removeMember(index) {
   groupDraft.members.splice(index, 1);
 }
 
+// 逐成员逐字段校验，返回空串表示通过；错误指明第 N 位成员与具体字段。
+function memberError(member, index) {
+  const phone = member.phone.trim();
+  const email = member.email.trim();
+  const wecom = member.wecom.trim();
+  const ordinal = `第 ${index + 1} 位成员`;
+  if (!member.name.trim()) return `${ordinal}必须填写姓名`;
+  if (phone && !MEMBER_PHONE.test(phone)) {
+    return `${ordinal}的手机号格式不正确`;
+  }
+  if (email && !MEMBER_EMAIL.test(email)) {
+    return `${ordinal}的邮箱格式不正确`;
+  }
+  if (wecom && !MEMBER_WECOM.test(wecom)) {
+    return `${ordinal}的企微账号格式不正确`;
+  }
+  if (!phone && !email && !wecom) {
+    return `${ordinal}至少填写一种联系方式`;
+  }
+  return "";
+}
+
 async function submitGroup() {
   groupError.value = "";
   if (!groupDraft.name.trim()) {
     groupError.value = "请输入通知组名称";
     return;
   }
-  if (
-    groupDraft.members.some(
-      (member) =>
-        !member.name.trim()
-        || ![member.phone, member.email, member.wecom].some((value) =>
-          value.trim(),
-        ),
-    )
-  ) {
-    groupError.value = "每位成员必须填写姓名和至少一种联系方式";
-    return;
+  for (const [index, member] of groupDraft.members.entries()) {
+    const error = memberError(member, index);
+    if (error) {
+      groupError.value = error;
+      return;
+    }
   }
   try {
     const result = await store.saveGroup(
@@ -307,7 +325,7 @@ function statusName(status) {
         </div>
         <UiButton
           size="small"
-          :disabled="store.mutating || matrixDraft.length !== 5"
+          :disabled="store.mutating || matrixDraft.length !== 5 || !matrixDirty"
           @click="saveMatrix"
         >
           保存矩阵
@@ -344,7 +362,7 @@ function statusName(status) {
           <div class="matrix-table__level">
             <i :style="{ background: LEVELS[row.level - 1].color }" />
             <strong>{{ row.level }}</strong>
-            <span>{{ LEVELS[row.level - 1].name }}</span>
+            <span>{{ LEVELS[row.level - 1].label }}</span>
           </div>
           <button
             v-for="channel in CHANNELS"
@@ -353,7 +371,7 @@ function statusName(status) {
             class="matrix-toggle"
             :class="{ 'matrix-toggle--on': row[channel.value] }"
             :aria-pressed="row[channel.value]"
-            :aria-label="`${LEVELS[row.level - 1].name}${channel.name}`"
+            :aria-label="`${LEVELS[row.level - 1].label}${channel.name}`"
             @click="toggleChannel(row, channel.value)"
           >
             <span />
@@ -450,7 +468,7 @@ function statusName(status) {
             :class="{ active: store.previewLevel === level.value }"
             @click="selectPreviewLevel(level.value)"
           >
-            {{ level.value }} {{ level.name }}
+            {{ level.value }} {{ level.label }}
           </button>
         </div>
         <div class="template-kinds" aria-label="模板类型">
@@ -532,6 +550,7 @@ function statusName(status) {
     v-model:open="groupOpen"
     :title="groupTitle"
     width="760px"
+    :dismissible="!store.mutating"
   >
     <div class="group-editor" data-testid="notify-group-editor">
       <label>
@@ -547,8 +566,21 @@ function statusName(status) {
         <div>
           <strong>成员联系方式</strong>
           <span>至少填写手机号、邮箱、企微账号中的一项</span>
+          <span
+            v-if="groupDraft.members.length >= MEMBER_LIMIT"
+            class="group-editor__limit"
+          >
+            已达 {{ MEMBER_LIMIT }} 位成员上限
+          </span>
         </div>
-        <button type="button" @click="addMember">＋ 添加成员</button>
+        <button
+          type="button"
+          :disabled="groupDraft.members.length >= MEMBER_LIMIT"
+          :title="groupDraft.members.length >= MEMBER_LIMIT ? `每组最多 ${MEMBER_LIMIT} 位成员` : ''"
+          @click="addMember"
+        >
+          ＋ 添加成员
+        </button>
       </div>
       <div class="group-editor__members">
         <div
@@ -599,10 +631,18 @@ function statusName(status) {
       </p>
     </div>
     <template #footer>
-      <UiButton variant="secondary" @click="groupOpen = false">
+      <UiButton
+        variant="secondary"
+        :disabled="store.mutating"
+        @click="groupOpen = false"
+      >
         取消
       </UiButton>
-      <UiButton :disabled="store.mutating" @click="submitGroup">
+      <UiButton
+        variant="primary"
+        :loading="store.mutating"
+        @click="submitGroup"
+      >
         保存通知组
       </UiButton>
     </template>
@@ -626,7 +666,7 @@ function statusName(status) {
   margin: 24px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
-  background: #fff;
+  background: var(--color-surface);
   box-shadow: var(--shadow-card);
 }
 
@@ -706,7 +746,7 @@ function statusName(status) {
   margin-bottom: 18px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
-  background: #fff;
+  background: var(--color-surface);
   box-shadow: var(--shadow-card);
 }
 
@@ -754,8 +794,8 @@ function statusName(status) {
 .matrix-table__head {
   min-height: 42px;
   padding: 0 20px;
-  background: #f7f9fb;
-  color: #8a94a3;
+  background: var(--color-surface-muted);
+  color: var(--color-recovered);
   font-size: 11px;
   font-weight: 700;
   text-align: center;
@@ -769,7 +809,7 @@ function statusName(status) {
 .matrix-table__head small {
   display: block;
   margin-top: 2px;
-  color: #b4bcc7;
+  color: var(--color-disabled);
   font-family: var(--font-mono);
   font-size: 8px;
   letter-spacing: 0.5px;
@@ -778,7 +818,7 @@ function statusName(status) {
 .matrix-table__row {
   min-height: 58px;
   padding: 0 20px;
-  border-top: 1px solid #f0f2f5;
+  border-top: 1px solid var(--color-divider);
 }
 
 .matrix-table__row select,
@@ -840,7 +880,7 @@ function statusName(status) {
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--color-surface);
   box-shadow: 0 1px 3px rgba(20, 32, 50, 0.18);
   transition: transform 0.15s ease;
 }
@@ -953,7 +993,7 @@ function statusName(status) {
 }
 
 .group-card__status--off {
-  background: #b4bcc7;
+  background: var(--color-disabled);
 }
 
 .group-card__empty {
@@ -981,7 +1021,7 @@ function statusName(status) {
   padding: 0 10px;
   border: 1px solid var(--color-border);
   border-radius: 8px;
-  background: #fff;
+  background: var(--color-surface);
   color: var(--color-muted);
   cursor: pointer;
   font: inherit;
@@ -1078,6 +1118,16 @@ function statusName(status) {
   font-size: 10px;
 }
 
+.group-editor__members-head .group-editor__limit {
+  color: var(--color-warning);
+  font-weight: 700;
+}
+
+.group-editor__members-head button:disabled {
+  color: var(--color-faint);
+  cursor: default;
+}
+
 .group-editor__member {
   display: grid;
   grid-template-columns: 110px 130px minmax(160px, 1fr) 120px 62px 28px;
@@ -1096,7 +1146,7 @@ function statusName(status) {
 .group-editor__member input:not([type="checkbox"]) {
   min-width: 0;
   padding: 0 8px;
-  background: #fff;
+  background: var(--color-surface);
 }
 
 .group-editor__enabled {

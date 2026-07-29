@@ -1,14 +1,56 @@
 import { apiClient } from "./client.js";
 
+// 取值引用 tokens.css 的 --space-type-* 变量；消费方只把 typeStyle 放进
+// inline style（SpaceTree.vue :style 展开自定义属性），var() 引用安全。
 const SPACE_TYPES = {
-  [-1]: { name: "未知", short: "·", background: "#f2f4f7", color: "#64708a" },
-  1: { name: "区域", short: "区", background: "#eef7ff", color: "#2f8fed" },
-  2: { name: "园区", short: "园", background: "#eaf1ff", color: "#3b6fd6" },
-  3: { name: "楼宇", short: "栋", background: "#e9f7f3", color: "#0f9d8f" },
-  4: { name: "楼层", short: "层", background: "#f2f0fb", color: "#6b5bd0" },
-  5: { name: "房间", short: "房", background: "#fff2e8", color: "#e5701a" },
-  6: { name: "机柜列", short: "列", background: "#f9f0ff", color: "#8e44ad" },
-  7: { name: "机柜位", short: "位", background: "#fff8e6", color: "#b78300" },
+  [-1]: {
+    name: "未知",
+    short: "·",
+    background: "var(--space-type-unknown-bg)",
+    color: "var(--space-type-unknown-color)",
+  },
+  1: {
+    name: "区域",
+    short: "区",
+    background: "var(--space-type-1-bg)",
+    color: "var(--space-type-1-color)",
+  },
+  2: {
+    name: "园区",
+    short: "园",
+    background: "var(--space-type-2-bg)",
+    color: "var(--space-type-2-color)",
+  },
+  3: {
+    name: "楼宇",
+    short: "栋",
+    background: "var(--space-type-3-bg)",
+    color: "var(--space-type-3-color)",
+  },
+  4: {
+    name: "楼层",
+    short: "层",
+    background: "var(--space-type-4-bg)",
+    color: "var(--space-type-4-color)",
+  },
+  5: {
+    name: "房间",
+    short: "房",
+    background: "var(--space-type-5-bg)",
+    color: "var(--space-type-5-color)",
+  },
+  6: {
+    name: "机柜列",
+    short: "列",
+    background: "var(--space-type-6-bg)",
+    color: "var(--space-type-6-color)",
+  },
+  7: {
+    name: "机柜位",
+    short: "位",
+    background: "var(--space-type-7-bg)",
+    color: "var(--space-type-7-color)",
+  },
 };
 
 export async function fetchSpaceTree() {
@@ -17,6 +59,12 @@ export async function fetchSpaceTree() {
 }
 
 export async function fetchDevices(filters) {
+  requireObject(filters, "device filters");
+  requireBoundedInteger(filters.page, "page", 1, 1_000_000);
+  requireBoundedInteger(filters.pageSize, "page size", 1, 200);
+  if (![null, 0, 1].includes(filters.commStatus)) {
+    throw new TypeError("invalid comm status");
+  }
   const params = {
     page: filters.page,
     page_size: filters.pageSize,
@@ -49,8 +97,8 @@ export function normalizeSpaceTree(payload) {
     const type = SPACE_TYPES[spaceType] || {
       name: "空间",
       short: "·",
-      background: "#f2f4f7",
-      color: "#64708a",
+      background: "var(--space-type-unknown-bg)",
+      color: "var(--space-type-unknown-color)",
     };
     const deviceCount = requireCount(
       node.device_count,
@@ -194,6 +242,17 @@ function requireCount(value, field) {
 
 function requireInteger(value, field) {
   if (!Number.isInteger(value)) {
+    throw new TypeError(`invalid ${field}`);
+  }
+  return value;
+}
+
+function requireBoundedInteger(value, field, minimum, maximum) {
+  if (
+    !Number.isInteger(value) ||
+    value < minimum ||
+    value > maximum
+  ) {
     throw new TypeError(`invalid ${field}`);
   }
   return value;

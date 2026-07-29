@@ -55,6 +55,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 
@@ -165,7 +166,8 @@ describe("export transport contract", () => {
     expect(store.actionError).toBe("");
   });
 
-  it("revokes the object URL only after the download starts", async () => {
+  it("revokes the object URL only after a one-second grace period", async () => {
+    vi.useFakeTimers();
     vi.spyOn(apiClient, "get").mockResolvedValueOnce({
       data: new Blob(["xlsx"]),
       headers: {
@@ -182,9 +184,9 @@ describe("export transport contract", () => {
     try {
       await downloadExportJob(job);
       expect(URL.revokeObjectURL).not.toHaveBeenCalled();
-      await new Promise((resolve) => {
-        setTimeout(resolve, 10);
-      });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
       expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:mock");
     } finally {
       URL.createObjectURL = originalCreate;

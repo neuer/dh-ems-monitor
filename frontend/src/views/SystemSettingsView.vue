@@ -107,17 +107,8 @@ onMounted(() => {
 
 async function save() {
   feedback.value = "";
-  const ems = {
-    base_url: draft.ems.base_url.trim(),
-    username: draft.ems.username.trim(),
-    version: draft.ems.version.trim(),
-    recv_host: draft.ems.recv_host.trim(),
-    recv_port: Number(draft.ems.recv_port),
-    allowed_sources: lines(draft.ems.allowed_sources),
-    trusted_proxies: lines(draft.ems.trusted_proxies),
-  };
-  const emsPassword = draft.ems.password.trim();
-  if (emsPassword) ems.password = emsPassword;
+  const settings = store.settings;
+  if (!settings) return;
   const webhookPorts = [
     ...new Set(
       draft.webhook_ports
@@ -136,8 +127,33 @@ async function save() {
       "Webhook 允许端口须为 1–65535 的整数、去重后至少 1 个（可用逗号或空格分隔）";
     return;
   }
-  const patch = {
-    ems,
+  // 契约（openapi.yaml SystemSettingsPatch）：顶层与嵌套对象均为部分提交且
+  // minProperties 1。与 store.settings 逐字段 diff，仅提交变更字段——
+  // EMS 未配置时 base_url 等为 ""，整包提交会被 minLength 1 拒绝。
+  const patch = {};
+  const ems = {
+    base_url: draft.ems.base_url.trim(),
+    username: draft.ems.username.trim(),
+    version: draft.ems.version.trim(),
+    recv_host: draft.ems.recv_host.trim(),
+    recv_port: Number(draft.ems.recv_port),
+    allowed_sources: lines(draft.ems.allowed_sources),
+    trusted_proxies: lines(draft.ems.trusted_proxies),
+  };
+  const emsPatch = {};
+  for (const [key, value] of Object.entries(ems)) {
+    const current = settings.ems[key];
+    const changed = Array.isArray(value)
+      ? !sameList(value, current)
+      : value !== current;
+    if (changed) emsPatch[key] = value;
+  }
+  // 密钥字段仅写不读：非空才提交。
+  const emsPassword = draft.ems.password.trim();
+  if (emsPassword) emsPatch.password = emsPassword;
+  if (Object.keys(emsPatch).length > 0) patch.ems = emsPatch;
+
+  const scalarBlocks = {
     debounce: { window_min: Number(draft.debounce_window_min) },
     storm: {
       global_per_min: Number(draft.storm_global),
@@ -155,11 +171,26 @@ async function save() {
       init_alarm_days: Number(draft.init_alarm_days),
     },
     reconcile: { daily_at: draft.reconcile_at },
-    webhook: {
-      allowed_cidrs: lines(draft.webhook_cidrs),
-      allowed_ports: webhookPorts,
-    },
   };
+  for (const [key, values] of Object.entries(scalarBlocks)) {
+    const changed = Object.fromEntries(
+      Object.entries(values).filter(
+        ([field, value]) => value !== settings[key][field],
+      ),
+    );
+    if (Object.keys(changed).length > 0) patch[key] = changed;
+  }
+
+  const webhookPatch = {};
+  const webhookCidrs = lines(draft.webhook_cidrs);
+  if (!sameList(webhookCidrs, settings.webhook.allowed_cidrs)) {
+    webhookPatch.allowed_cidrs = webhookCidrs;
+  }
+  if (!sameList(webhookPorts, settings.webhook.allowed_ports)) {
+    webhookPatch.allowed_ports = webhookPorts;
+  }
+  if (Object.keys(webhookPatch).length > 0) patch.webhook = webhookPatch;
+
   const wecomWebhook = draft.wecom_webhook_url.trim();
   if (wecomWebhook) {
     patch.wecom = {
@@ -167,30 +198,37 @@ async function save() {
       webhook_url: wecomWebhook,
     };
   }
-  const smtp = {
+  // smtp/sms 的文本字段契约 minLength 1 且无 null 约定：清空字段无法停用
+  // 渠道，空值一律视为“保留现状”（与密钥字段同语义），UI 已注明停用需
+  // 联系后端支持。
+  const smtpPatch = {};
+  const smtpPort = Number(draft.smtp.port);
+  if (smtpPort !== settings.smtp.port) smtpPatch.port = smtpPort;
+  for (const [key, value] of Object.entries({
     host: draft.smtp.host.trim(),
-    port: Number(draft.smtp.port),
     user: draft.smtp.user.trim(),
     from: draft.smtp.from.trim(),
-  };
-  const smtpPassword = draft.smtp.password.trim();
-  if (smtpPassword) smtp.password = smtpPassword;
-  if (
-    smtp.host
-    || smtp.user
-    || smtp.from
-    || smtpPassword
-  ) {
-    patch.smtp = smtp;
+  })) {
+    if (value && value !== settings.smtp[key]) smtpPatch[key] = value;
   }
-  const sms = {
+  const smtpPassword = draft.smtp.password.trim();
+  if (smtpPassword) smtpPatch.password = smtpPassword;
+  if (Object.keys(smtpPatch).length > 0) patch.smtp = smtpPatch;
+
+  const smsPatch = {};
+  for (const [key, value] of Object.entries({
     base_url: draft.sms.base_url.trim(),
     app_key: draft.sms.app_key.trim(),
-  };
+  })) {
+    if (value && value !== settings.sms[key]) smsPatch[key] = value;
+  }
   const smsSecret = draft.sms.app_secret.trim();
-  if (smsSecret) sms.app_secret = smsSecret;
-  if (sms.base_url || sms.app_key || smsSecret) {
-    patch.sms = sms;
+  if (smsSecret) smsPatch.app_secret = smsSecret;
+  if (Object.keys(smsPatch).length > 0) patch.sms = smsPatch;
+
+  if (Object.keys(patch).length === 0) {
+    feedback.value = "设置没有变更，无需保存";
+    return;
   }
   try {
     await store.saveSettings(patch);
@@ -200,8 +238,18 @@ async function save() {
     draft.sms.app_secret = "";
     feedback.value = "系统设置已保存；EMS 连接参数在 collector 下一次安全重连时生效，通知渠道由 worker 定时自动重载，采集与补数参数在 collector 重启后生效";
   } catch {
-    feedback.value = store.settingsError;
+    // store.saveSettings 已把服务端 detail 拼进 settingsError；
+    // actionError 与固定文案依次为兜底。
+    feedback.value = store.settingsError
+      || store.actionError
+      || "保存失败，请核对设置值";
   }
+}
+
+function sameList(left, right) {
+  return Array.isArray(right)
+    && left.length === right.length
+    && left.every((item, index) => item === right[index]);
 }
 
 function lines(value) {
@@ -509,6 +557,7 @@ function lines(value) {
           </div>
           <p class="settings-note">
             生产首次启用前须按 M0 核对真实企微方式、短信契约与 SMTP 信任链；保存不会发送测试消息。
+            保存按变更字段提交；已配置的渠道不支持通过清空字段来停用（接口契约不接受空值），需停用请联系后端支持。
           </p>
         </section>
       </div>
@@ -532,7 +581,7 @@ function lines(value) {
 .system-settings {
   min-width: 920px;
   padding: 24px 26px 110px;
-  color: #16202e;
+  color: var(--color-ink);
 }
 
 .system-settings__hero {
@@ -548,7 +597,7 @@ function lines(value) {
 
 .system-settings__hero > div:first-child > span,
 .settings-card header span {
-  color: #0f9d8f;
+  color: var(--color-primary);
   font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: 1.2px;
@@ -561,7 +610,7 @@ function lines(value) {
 
 .system-settings__hero p {
   margin: 0;
-  color: #64708a;
+  color: var(--color-muted);
   font-size: 13px;
 }
 
@@ -572,7 +621,7 @@ function lines(value) {
 }
 
 .system-settings__hero small {
-  color: #9aa4b2;
+  color: var(--color-faint);
   font-family: var(--font-mono);
   font-size: 10px;
 }
@@ -582,12 +631,12 @@ function lines(value) {
   place-content: center;
   height: 100%;
   gap: 8px;
-  color: #64708a;
+  color: var(--color-muted);
   text-align: center;
 }
 
 .settings-access strong {
-  color: #16202e;
+  color: var(--color-ink);
   font-size: 18px;
 }
 
@@ -610,7 +659,7 @@ function lines(value) {
 
 .settings-card {
   padding: 20px 22px;
-  border: 1px solid #e4e8ee;
+  border: 1px solid var(--color-border);
   border-radius: 14px;
   background: #fff;
   box-shadow: 0 1px 3px rgba(20, 32, 50, 0.04);
@@ -636,7 +685,7 @@ function lines(value) {
   padding: 4px 9px;
   border-radius: 20px;
   background: rgba(15, 157, 143, 0.1);
-  color: #0c837a;
+  color: var(--color-primary-hover);
   font-size: 11px;
 }
 
@@ -666,12 +715,12 @@ function lines(value) {
 .settings-field > span {
   display: flex;
   justify-content: space-between;
-  color: #64708a;
+  color: var(--color-muted);
   font-size: 12px;
 }
 
 .settings-field i {
-  color: #0f9d8f;
+  color: var(--color-primary);
   font-size: 10px;
   font-style: normal;
 }
@@ -680,12 +729,12 @@ function lines(value) {
 .settings-field textarea {
   width: 100%;
   min-height: 42px;
-  border: 1px solid #cdd6df;
+  border: 1px solid var(--color-input-border);
   border-radius: 9px;
   outline: none;
   background: #fff;
   padding: 9px 11px;
-  color: #16202e;
+  color: var(--color-ink);
   font: inherit;
   font-size: 13px;
 }
@@ -721,14 +770,14 @@ function lines(value) {
 }
 
 .settings-provider__head span {
-  color: #0c837a;
+  color: var(--color-primary-hover);
   font-family: var(--font-mono);
   font-size: 10px;
 }
 
 .settings-field input:focus,
 .settings-field textarea:focus {
-  border-color: #0f9d8f;
+  border-color: var(--color-primary);
   box-shadow: 0 0 0 3px rgba(15, 157, 143, 0.12);
 }
 
@@ -738,12 +787,12 @@ function lines(value) {
   align-items: center;
   gap: 10px;
   padding: 8px 11px;
-  border: 1px solid #e4e8ee;
+  border: 1px solid var(--color-border);
   border-radius: 9px;
 }
 
 .settings-toggle input {
-  accent-color: #0f9d8f;
+  accent-color: var(--color-primary);
 }
 
 .settings-toggle span {
@@ -756,13 +805,13 @@ function lines(value) {
 }
 
 .settings-toggle small {
-  color: #9aa4b2;
+  color: var(--color-faint);
   font-size: 10px;
 }
 
 .settings-note {
   margin: 13px 0 0;
-  color: #9aa4b2;
+  color: var(--color-faint);
   font-size: 11px;
 }
 
@@ -779,11 +828,11 @@ function lines(value) {
 }
 
 .settings-lock strong {
-  color: #0c837a;
+  color: var(--color-primary-hover);
 }
 
 .settings-lock span {
-  color: #64708a;
+  color: var(--color-muted);
   font-family: var(--font-mono);
   font-size: 11px;
 }
@@ -809,7 +858,7 @@ function lines(value) {
 }
 
 .settings-actions span {
-  color: #0c837a;
+  color: var(--color-primary-hover);
   font-size: 12px;
 }
 </style>

@@ -9,10 +9,7 @@ import {
 import UiButton from "../components/base/UiButton.vue";
 import UiTag from "../components/base/UiTag.vue";
 import { useNotificationStore } from "../stores/notifications.js";
-import {
-  formatShanghaiDate,
-  formatShanghaiTime,
-} from "../utils/time.js";
+import { formatShanghaiTime } from "../utils/time.js";
 
 
 defineOptions({ name: "NotificationLogView" });
@@ -46,6 +43,13 @@ const store = useNotificationStore();
 const query = ref(store.logFilters.q);
 let queryTimer = null;
 
+const dayFormatter = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
 const pageCount = computed(() =>
   Math.max(1, Math.ceil(store.logTotal / store.logPageSize)),
 );
@@ -60,6 +64,10 @@ const pageNumbers = computed(() => {
     (_, index) => start + index,
   );
 });
+// 每行的时间展示在 script 侧一次算好，模板不再对展示字符串做反向解析。
+const logRows = computed(() =>
+  store.logs.map((row) => ({ row, time: timeLabel(row.created_at) })),
+);
 
 onMounted(() => {
   void store.startLogs();
@@ -120,11 +128,18 @@ function statusTone(value) {
 }
 
 function timeLabel(value) {
-  const date = new Date(value);
-  return `${formatShanghaiDate(date).replace(/ 周.$/u, "")} ${formatShanghaiTime(
-    date,
-    true,
-  )}`;
+  const time = new Date(value).getTime();
+  if (Number.isNaN(time)) return { date: "—", time: "—" };
+  const parts = Object.fromEntries(
+    dayFormatter
+      .formatToParts(time)
+      .filter(({ type }) => type !== "literal")
+      .map(({ type, value: partValue }) => [type, partValue]),
+  );
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    time: formatShanghaiTime(time, true),
+  };
 }
 
 function detailLabel(row) {
@@ -247,35 +262,35 @@ function detailLabel(row) {
         正在加载通知流水…
       </div>
       <div
-        v-for="row in store.logs"
-        :key="row.id"
+        v-for="entry in logRows"
+        :key="entry.row.id"
         class="notification-table__row"
       >
         <div class="notification-table__time">
-          <strong>{{ timeLabel(row.created_at).split(" ")[1] }}</strong>
-          <span>{{ timeLabel(row.created_at).split(" ")[0] }}</span>
+          <strong>{{ entry.time.time }}</strong>
+          <span>{{ entry.time.date }}</span>
         </div>
         <div>
-          <strong>{{ kindName(row.kind) }}</strong>
-          <span>{{ channelName(row.channel) }}</span>
+          <strong>{{ kindName(entry.row.kind) }}</strong>
+          <span>{{ channelName(entry.row.channel) }}</span>
         </div>
         <div class="notification-table__alarm">
-          <strong>{{ row.alarm_content || (row.kind === "test" ? "渠道测试" : "平台事件") }}</strong>
-          <span>{{ row.alarm_guid || "无告警 GUID" }}</span>
+          <strong>{{ entry.row.alarm_content || (entry.row.kind === "test" ? "渠道测试" : "平台事件") }}</strong>
+          <span>{{ entry.row.alarm_guid || "无告警 GUID" }}</span>
         </div>
-        <div class="notification-table__receiver">{{ row.receiver }}</div>
+        <div class="notification-table__receiver">{{ entry.row.receiver }}</div>
         <div>
-          <UiTag :tone="statusTone(row.status)" pill>
-            {{ statusName(row.status) }}
+          <UiTag :tone="statusTone(entry.row.status)" pill>
+            {{ statusName(entry.row.status) }}
           </UiTag>
         </div>
         <div class="notification-table__attempt">
           <!-- /4 为最大尝试次数：首发 1 次 + 后端 notification_pipeline._RETRY_DELAYS 的 3 次重试 -->
-          {{ row.attempt }}<span>/4</span>
+          {{ entry.row.attempt }}<span>/4</span>
         </div>
         <div class="notification-table__result">
-          <strong>{{ row.cost_ms === null ? "—" : `${row.cost_ms}ms` }}</strong>
-          <span>{{ detailLabel(row) }}</span>
+          <strong>{{ entry.row.cost_ms === null ? "—" : `${entry.row.cost_ms}ms` }}</strong>
+          <span>{{ detailLabel(entry.row) }}</span>
         </div>
       </div>
       <div
@@ -363,7 +378,7 @@ function detailLabel(row) {
   padding: 8px 16px;
   border: 1px solid var(--color-border);
   border-radius: 10px;
-  background: #fff;
+  background: var(--color-surface);
 }
 
 .notification-log__summary strong {
@@ -383,7 +398,7 @@ function detailLabel(row) {
   margin-bottom: 16px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
-  background: #fff;
+  background: var(--color-surface);
   box-shadow: var(--shadow-card);
 }
 
@@ -397,7 +412,7 @@ function detailLabel(row) {
 }
 
 .notification-log__search > span {
-  color: #9aa4b2;
+  color: var(--color-faint);
   font-size: 20px;
 }
 
@@ -416,7 +431,7 @@ function detailLabel(row) {
   height: 28px;
   border: 0;
   border-radius: 50%;
-  background: #eef1f5;
+  background: var(--color-canvas);
   color: var(--color-muted);
   cursor: pointer;
 }
@@ -427,7 +442,7 @@ function detailLabel(row) {
   align-items: center;
   gap: 7px;
   padding: 0 16px;
-  border-bottom: 1px solid #f0f2f5;
+  border-bottom: 1px solid var(--color-divider);
 }
 
 .filter-line--last {
@@ -437,7 +452,7 @@ function detailLabel(row) {
 .filter-line > strong {
   width: 42px;
   flex: none;
-  color: #8a94a3;
+  color: var(--color-recovered);
   font-size: 11px;
 }
 
@@ -456,14 +471,14 @@ function detailLabel(row) {
 .filter-line button.active {
   border-color: #17263f;
   background: var(--color-sidebar);
-  color: #fff;
+  color: var(--color-surface);
 }
 
 .filter-line .filter-line__reset {
   margin-left: auto;
   border-color: var(--color-border);
   border-radius: 8px;
-  background: #fff;
+  background: var(--color-surface);
 }
 
 .notification-log__error {
@@ -496,8 +511,8 @@ function detailLabel(row) {
 .notification-table__head {
   min-height: 42px;
   padding: 0 18px;
-  background: #f7f9fb;
-  color: #8a94a3;
+  background: var(--color-surface-muted);
+  color: var(--color-recovered);
   font-size: 11px;
   font-weight: 700;
 }
@@ -505,7 +520,7 @@ function detailLabel(row) {
 .notification-table__row {
   min-height: 60px;
   padding: 0 18px;
-  border-top: 1px solid #f0f2f5;
+  border-top: 1px solid var(--color-divider);
   font-size: 12px;
 }
 
@@ -521,7 +536,7 @@ function detailLabel(row) {
 .notification-table__row span {
   overflow: hidden;
   margin-top: 3px;
-  color: #9aa4b2;
+  color: var(--color-faint);
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -547,7 +562,7 @@ function detailLabel(row) {
 
 .notification-table__receiver {
   overflow: hidden;
-  color: #485263;
+  color: var(--color-ink-secondary);
   font-size: 11px;
   text-overflow: ellipsis;
 }
@@ -601,7 +616,7 @@ function detailLabel(row) {
   min-height: 34px;
   border: 1px solid var(--color-border);
   border-radius: 8px;
-  background: #fff;
+  background: var(--color-surface);
   color: var(--color-muted);
   cursor: pointer;
   font: inherit;
@@ -611,7 +626,7 @@ function detailLabel(row) {
 .notification-log__pagination button.active {
   border-color: var(--color-primary);
   background: var(--color-primary);
-  color: #fff;
+  color: var(--color-surface);
 }
 
 .notification-log__pagination button:disabled {

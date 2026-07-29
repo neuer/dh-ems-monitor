@@ -87,19 +87,28 @@ export const useAlarmStore = defineStore("alarms", {
       const requestId = this.pageRequestId + 1;
       this.pageRequestId = requestId;
       this.loading = true;
+      // 当前筛选不含 level/status 条件时，"全部"计数可复用列表响应的
+      // total，省掉一个重复的 count 请求。
+      const reuseListTotal = this.levels.length === 0 && this.acked === null;
+      const pagePromise = fetchActiveAlarms({
+        levels: this.levels,
+        acked: this.acked,
+        q: this.q,
+        page: this.page,
+        pageSize: this.pageSize,
+        sort: this.sort,
+        order: this.order,
+      });
       try {
         // counts 独立容错：任一计数请求失败只降级计数展示，不阻断列表
         const [page, counts] = await Promise.all([
-          fetchActiveAlarms({
-            levels: this.levels,
-            acked: this.acked,
-            q: this.q,
-            page: this.page,
-            pageSize: this.pageSize,
-            sort: this.sort,
-            order: this.order,
-          }),
-          fetchAlarmCounts(this.q).catch(() => null),
+          pagePromise,
+          fetchAlarmCounts(
+            this.q,
+            reuseListTotal
+              ? pagePromise.then((page) => page.total)
+              : null,
+          ).catch(() => null),
         ]);
         if (
           generation !== this.requestGeneration ||
@@ -359,9 +368,11 @@ export const useAlarmStore = defineStore("alarms", {
   },
 });
 
-async function fetchAlarmCounts(q = "") {
+// allTotal 为 Promise 时复用列表响应的 total 作为"全部"计数，
+// 为 null 时单独发起 count 请求。
+async function fetchAlarmCounts(q = "", allTotal = null) {
   const requests = [
-    fetchCount({ q }),
+    allTotal ?? fetchCount({ q }),
     fetchCount({ q, acked: false }),
     fetchCount({ q, acked: true }),
     ...[1, 2, 3, 4, 5].map(

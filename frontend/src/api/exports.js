@@ -64,8 +64,10 @@ export async function downloadExportJob(job) {
     anchor.click();
     anchor.remove();
   } finally {
-    // Revoking synchronously can cancel the download before it starts.
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    // Revoking synchronously can cancel the download before it starts;
+    // Firefox may also abort it when the grace period is just a macrotask,
+    // so keep the object URL alive for a full second.
+    setTimeout(() => URL.revokeObjectURL(url), 1_000);
   }
 }
 

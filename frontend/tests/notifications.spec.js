@@ -387,6 +387,167 @@ describe("notification configuration and logs views", () => {
     expect(urgentVoice.attributes("aria-pressed")).toBe("false");
   });
 
+  it("keeps the matrix save button disabled until the draft is dirty", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useNotificationStore();
+    store.matrix = matrix;
+    store.groups = groups;
+    store.preview = preview;
+    store.configInitialized = true;
+    vi.spyOn(store, "startConfig").mockResolvedValue();
+    vi.spyOn(store, "stopConfig").mockImplementation(() => {});
+    const auth = useAuthStore();
+    auth.user = {
+      username: "tong",
+      display_name: "管理员",
+      role: "admin",
+    };
+
+    const wrapper = mount(NotificationConfigView, {
+      global: {
+        plugins: [pinia],
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+
+    const saveButton = wrapper.findAll("button").find(
+      (button) => button.text().includes("保存矩阵"),
+    );
+    expect(saveButton.attributes("disabled")).toBeDefined();
+
+    await wrapper.get("[aria-label='紧急语音']").trigger("click");
+    expect(saveButton.attributes("disabled")).toBeUndefined();
+  });
+
+  async function mountGroupEditor(pinia, store, { mutating = false } = {}) {
+    store.matrix = matrix;
+    store.groups = groups;
+    store.preview = preview;
+    store.configInitialized = true;
+    store.mutating = mutating;
+    vi.spyOn(store, "startConfig").mockResolvedValue();
+    vi.spyOn(store, "stopConfig").mockImplementation(() => {});
+    const auth = useAuthStore();
+    auth.user = {
+      username: "tong",
+      display_name: "管理员",
+      role: "admin",
+    };
+    const wrapper = mount(NotificationConfigView, {
+      global: {
+        plugins: [pinia],
+        stubs: { Teleport: true },
+      },
+    });
+    await flushPromises();
+    const addGroup = wrapper.findAll("button").find(
+      (button) => button.text().includes("新增通知组"),
+    );
+    await addGroup.trigger("click");
+    return wrapper;
+  }
+
+  it("pinpoints the offending member and field on contact validation", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useNotificationStore();
+    const saveGroup = vi.spyOn(store, "saveGroup");
+
+    const wrapper = await mountGroupEditor(pinia, store);
+    const editor = wrapper.find("[data-testid='notify-group-editor']");
+    expect(editor.exists()).toBe(true);
+
+    await editor.find("input").setValue("动环运维组");
+    await editor.find("input[placeholder='姓名']").setValue("张三");
+    await editor.find("input[type='tel']").setValue("not-a-phone");
+    const submit = wrapper.findAll("button").find(
+      (button) => button.text().includes("保存通知组"),
+    );
+    await submit.trigger("click");
+    await flushPromises();
+
+    expect(saveGroup).not.toHaveBeenCalled();
+    expect(wrapper.find(".group-editor__error").text()).toContain(
+      "第 1 位成员的手机号格式不正确",
+    );
+
+    // 第二位成员的邮箱出错时同样按序号指明
+    await editor.find("input[type='tel']").setValue("13800138000");
+    const addMember = wrapper.findAll("button").find(
+      (button) => button.text().includes("添加成员"),
+    );
+    await addMember.trigger("click");
+    const members = wrapper.findAll(".group-editor__member");
+    expect(members).toHaveLength(2);
+    await members[1].find("input[placeholder='姓名']").setValue("李四");
+    await members[1].find("input[type='email']").setValue("not-an-email");
+    await submit.trigger("click");
+    await flushPromises();
+
+    expect(saveGroup).not.toHaveBeenCalled();
+    expect(wrapper.find(".group-editor__error").text()).toContain(
+      "第 2 位成员的邮箱格式不正确",
+    );
+  });
+
+  it("locks the group editor while a mutation is in flight", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useNotificationStore();
+
+    const wrapper = await mountGroupEditor(pinia, store, { mutating: true });
+
+    const save = wrapper.findAll("button").find(
+      (button) => button.text().includes("保存通知组"),
+    );
+    const cancel = wrapper.findAll("button").find(
+      (button) => button.text() === "取消",
+    );
+    expect(save.attributes("disabled")).toBeDefined();
+    expect(cancel.attributes("disabled")).toBeDefined();
+  });
+
+  it("disables adding members at the 100-member cap", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useNotificationStore();
+    const bigGroup = {
+      id: 9,
+      name: "全员组",
+      members: Array.from({ length: 100 }, (_, index) => ({
+        id: index + 1,
+        name: `成员${index + 1}`,
+        phone: `138${String(index).padStart(8, "0")}`,
+        email: null,
+        wecom: null,
+        enabled: true,
+      })),
+    };
+
+    const wrapper = await mountGroupEditor(pinia, store);
+    // 关掉新增弹窗，改为编辑 100 人满员的通知组
+    const cancel = wrapper.findAll("button").find(
+      (button) => button.text() === "取消",
+    );
+    await cancel.trigger("click");
+    store.groups = [bigGroup];
+    await flushPromises();
+    const edit = wrapper.findAll("button").find(
+      (button) => button.text() === "编辑",
+    );
+    await edit.trigger("click");
+
+    const editor = wrapper.find("[data-testid='notify-group-editor']");
+    expect(editor.findAll(".group-editor__member")).toHaveLength(100);
+    const addMember = wrapper.findAll("button").find(
+      (button) => button.text().includes("添加成员"),
+    );
+    expect(addMember.attributes("disabled")).toBeDefined();
+    expect(editor.text()).toContain("已达 100 位成员上限");
+  });
+
   it("offers a retry on log errors and binds the configured page size", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);

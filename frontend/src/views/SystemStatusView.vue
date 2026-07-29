@@ -12,6 +12,7 @@ import UiButton from "../components/base/UiButton.vue";
 import UiModal from "../components/base/UiModal.vue";
 import { useAuthStore } from "../stores/auth.js";
 import { useSystemStore } from "../stores/system.js";
+import { shanghaiInputToIso, toShanghaiInput } from "../utils/time.js";
 
 
 defineOptions({ name: "SystemStatusView" });
@@ -59,6 +60,14 @@ const combinedJobs = computed(() => [
 ].sort((left, right) =>
   Date.parse(right.createdAt) - Date.parse(left.createdAt)));
 
+// heartbeat_streak 是连续成功心跳次数；心跳 15s、连续 2 次失败即断线
+// （fail_threshold 锁定为 2）。进度条以 streak/2 饱和：0 次→0%、1 次→50%、
+// ≥2 次→100%，表示心跳链路已恢复稳定。
+const heartbeatProgress = computed(() => {
+  const streak = health.value?.ems_session.heartbeat_streak ?? 0;
+  return Math.min(streak / 2, 1) * 100;
+});
+
 onMounted(() => {
   void store.startStatus();
   if (isAdmin.value && !store.settingsLoaded) {
@@ -93,18 +102,32 @@ async function initialize() {
 function openBackfill() {
   const now = new Date();
   const start = new Date(now.getTime() - 24 * 60 * 60 * 1_000);
-  backfillDraft.start = localInput(start);
-  backfillDraft.end = localInput(now);
+  backfillDraft.start = toShanghaiInput(start);
+  backfillDraft.end = toShanghaiInput(now);
   backfillOpen.value = true;
 }
 
 async function submitBackfill() {
   feedback.value = "";
+  // 本地时间换算失败（含空值）属于输入问题，直接提示，不碰 store；
+  // 只有 store 调用失败才展示 store.actionError。
+  let windowStart;
+  let windowEnd;
+  try {
+    windowStart = shanghaiInputToIso(backfillDraft.start);
+    windowEnd = shanghaiInputToIso(backfillDraft.end);
+  } catch (error) {
+    if (error instanceof TypeError) {
+      feedback.value = "请填写有效的起止时间";
+      return;
+    }
+    throw error;
+  }
   try {
     await store.backfill({
       kind: backfillDraft.kind,
-      windowStart: localToIso(backfillDraft.start),
-      windowEnd: localToIso(backfillDraft.end),
+      windowStart,
+      windowEnd,
       pointIds: null,
     });
     feedback.value = "手动补数任务已创建";
@@ -174,17 +197,6 @@ function fullTime(value) {
     second: "2-digit",
     hour12: false,
   }).format(new Date(value));
-}
-
-function localInput(value) {
-  const pad = (number) => String(number).padStart(2, "0");
-  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}T${pad(value.getHours())}:${pad(value.getMinutes())}`;
-}
-
-function localToIso(value) {
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) throw new TypeError("invalid date");
-  return date.toISOString();
 }
 </script>
 
@@ -256,7 +268,7 @@ function localToIso(value) {
             <span>秒前 · 间隔 15s · 连续 2 次失败断线</span>
           </div>
           <div class="heartbeat-track">
-            <i :style="{ width: health.ems_session.online ? '82%' : '8%' }" />
+            <i :style="{ width: `${heartbeatProgress}%` }" />
           </div>
           <small>连续健康检查 {{ health.ems_session.heartbeat_streak }} 次</small>
         </article>
@@ -434,11 +446,11 @@ function localToIso(value) {
           </select>
         </label>
         <label>
-          <span>开始时间 · 本地时区</span>
+          <span>开始时间 · 上海时间</span>
           <input v-model="backfillDraft.start" type="datetime-local">
         </label>
         <label>
-          <span>结束时间 · 本地时区</span>
+          <span>结束时间 · 上海时间</span>
           <input v-model="backfillDraft.end" type="datetime-local">
         </label>
         <p>服务端强制按 ≤1 天切片、每批 ≤100 测点并全局串行。</p>
@@ -477,7 +489,7 @@ function localToIso(value) {
 
 .system-status__hero span,
 .system-jobs header span {
-  color: #0f9d8f;
+  color: var(--color-primary);
   font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: 1.25px;
@@ -534,7 +546,7 @@ function localToIso(value) {
   place-items: center;
   border: 1px dashed #dfe5ec;
   border-radius: 14px;
-  color: #9aa4b2;
+  color: var(--color-faint);
   font-size: 13px;
 }
 
@@ -547,7 +559,7 @@ function localToIso(value) {
 .status-card,
 .system-jobs,
 .metric-grid article {
-  border: 1px solid #e4e8ee;
+  border: 1px solid var(--color-border);
   border-radius: 14px;
   background: #fff;
   box-shadow: 0 1px 3px rgba(20, 32, 50, 0.04);
@@ -569,7 +581,7 @@ function localToIso(value) {
 }
 
 .status-card > header span {
-  color: #9aa4b2;
+  color: var(--color-faint);
   font-family: var(--font-mono);
   font-size: 11px;
 }
@@ -586,7 +598,7 @@ function localToIso(value) {
   justify-content: space-between;
   gap: 12px;
   min-height: 41px;
-  border-bottom: 1px solid #f0f2f5;
+  border-bottom: 1px solid var(--color-divider);
 }
 
 .connection-list dt {
@@ -597,7 +609,7 @@ function localToIso(value) {
 
 .connection-list dt,
 .fact-list dt {
-  color: #64708a;
+  color: var(--color-muted);
   font-size: 13px;
 }
 
@@ -617,14 +629,14 @@ function localToIso(value) {
 }
 
 .heartbeat-value strong {
-  color: #0f9d8f;
+  color: var(--color-primary);
   font-family: var(--font-display);
   font-size: 38px;
 }
 
 .heartbeat-value span,
 .status-card--heartbeat small {
-  color: #64708a;
+  color: var(--color-muted);
   font-size: 12px;
 }
 
@@ -633,14 +645,14 @@ function localToIso(value) {
   margin: 3px 0 9px;
   overflow: hidden;
   border-radius: 5px;
-  background: #eceff3;
+  background: var(--color-border-light);
 }
 
 .heartbeat-track i {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #12b3a3, #0f9d8f);
+  background: linear-gradient(90deg, var(--color-connect), var(--color-primary));
 }
 
 .metric-grid {
@@ -654,7 +666,7 @@ function localToIso(value) {
 }
 
 .metric-grid span {
-  color: #64708a;
+  color: var(--color-muted);
   font-size: 12px;
 }
 
@@ -666,7 +678,7 @@ function localToIso(value) {
 }
 
 .metric-grid small {
-  color: #9aa4b2;
+  color: var(--color-faint);
   font-family: var(--font-mono);
   font-size: 10px;
 }
@@ -683,13 +695,13 @@ function localToIso(value) {
   gap: 10px;
   padding: 9px 0;
   border-bottom: 1px solid #f3f5f7;
-  color: #64708a;
+  color: var(--color-muted);
   font-size: 12px;
 }
 
 .error-code-grid b {
   min-width: 32px;
-  color: #0f9d8f;
+  color: var(--color-primary);
   font-family: var(--font-mono);
 }
 
@@ -700,7 +712,7 @@ function localToIso(value) {
 
 .system-jobs > header {
   padding: 16px 20px;
-  border-bottom: 1px solid #eceff3;
+  border-bottom: 1px solid var(--color-border-light);
 }
 
 .system-jobs h2 {
@@ -717,7 +729,7 @@ function localToIso(value) {
   margin: 12px 20px 0;
   border-color: #b8ded8;
   background: #f1faf8;
-  color: #0c837a;
+  color: var(--color-primary-hover);
 }
 
 .job-table__head,
@@ -746,7 +758,7 @@ function localToIso(value) {
 
 .job-table__row > span,
 .job-table__row time {
-  color: #64708a;
+  color: var(--color-muted);
 }
 
 .job-table__row time {
@@ -763,7 +775,7 @@ function localToIso(value) {
 
 .job-status--success {
   background: rgba(15, 157, 143, 0.12);
-  color: #0c837a;
+  color: var(--color-primary-hover);
 }
 
 .job-status--running,
@@ -774,12 +786,12 @@ function localToIso(value) {
 
 .job-status--failed {
   background: rgba(229, 50, 47, 0.12);
-  color: #c02f2c;
+  color: var(--color-error-text);
 }
 
 .job-table__empty {
   padding: 30px;
-  color: #9aa4b2;
+  color: var(--color-faint);
   text-align: center;
 }
 
@@ -791,24 +803,24 @@ function localToIso(value) {
 .backfill-form label {
   display: grid;
   gap: 6px;
-  color: #64708a;
+  color: var(--color-muted);
   font-size: 12px;
 }
 
 .backfill-form input,
 .backfill-form select {
   min-height: 42px;
-  border: 1px solid #cdd6df;
+  border: 1px solid var(--color-input-border);
   border-radius: 9px;
   background: #fff;
   padding: 0 11px;
-  color: #16202e;
+  color: var(--color-ink);
   font: inherit;
 }
 
 .backfill-form p {
   margin: 0;
-  color: #9aa4b2;
+  color: var(--color-faint);
   font-size: 12px;
 }
 </style>

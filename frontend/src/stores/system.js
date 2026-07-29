@@ -36,9 +36,10 @@ export const useSystemStore = defineStore("system", {
     actionError: "",
     statusTimer: null,
     statusGeneration: 0,
+    auditRequestId: 0,
   }),
   actions: {
-    async refreshStatus() {
+    async refreshStatus(generation = this.statusGeneration) {
       if (this.statusLoading) return;
       this.statusLoading = true;
       try {
@@ -46,26 +47,33 @@ export const useSystemStore = defineStore("system", {
           fetchSystemHealth(),
           fetchSystemJobs("all"),
         ]);
+        // A response that was in flight across stopStatus() must not
+        // overwrite the post-stop state.
+        if (generation !== this.statusGeneration) return;
         this.health = health;
         this.jobs = jobs;
         this.statusError = "";
         this.initialized = true;
       } catch {
-        this.statusError = "系统状态暂不可用";
+        if (generation === this.statusGeneration) {
+          this.statusError = "系统状态暂不可用";
+        }
       } finally {
-        this.statusLoading = false;
+        if (generation === this.statusGeneration) {
+          this.statusLoading = false;
+        }
       }
     },
     async startStatus() {
       const generation = this.statusGeneration + 1;
       this.statusGeneration = generation;
-      await this.refreshStatus();
+      await this.refreshStatus(generation);
       if (
         generation === this.statusGeneration
         && this.statusTimer === null
       ) {
         this.statusTimer = window.setInterval(() => {
-          void this.refreshStatus();
+          void this.refreshStatus(generation);
         }, 5_000);
       }
     },
@@ -75,6 +83,7 @@ export const useSystemStore = defineStore("system", {
         window.clearInterval(this.statusTimer);
         this.statusTimer = null;
       }
+      this.statusLoading = false;
     },
     async manualSync() {
       return this.runAction(async () => {
@@ -103,8 +112,11 @@ export const useSystemStore = defineStore("system", {
       this.actionError = "";
       try {
         return await callback();
-      } catch {
-        this.actionError = "任务提交失败，请核对参数或稍后重试";
+      } catch (error) {
+        const detail = error?.response?.data?.detail;
+        this.actionError = typeof detail === "string" && detail
+          ? `任务提交失败：${detail}`
+          : "任务提交失败，请核对参数或稍后重试";
         throw new Error("system action failed");
       } finally {
         this.actionBusy = false;
@@ -133,24 +145,35 @@ export const useSystemStore = defineStore("system", {
         this.settings = await updateSystemSettings(patch);
         this.settingsLoaded = true;
         return this.settings;
-      } catch {
-        this.settingsError = "保存失败，请核对设置值";
+      } catch (error) {
+        const detail = error?.response?.data?.detail;
+        this.settingsError = typeof detail === "string" && detail
+          ? `保存失败：${detail}`
+          : "保存失败，请核对设置值";
         throw new Error("settings update failed");
       } finally {
         this.settingsLoading = false;
       }
     },
     async loadAudit(filters = {}) {
-      if (this.auditLoading) return;
+      // requestId 递增守卫：并发筛选时旧响应不得覆盖新筛选结果
+      const requestId = this.auditRequestId + 1;
+      this.auditRequestId = requestId;
       this.auditLoading = true;
       try {
-        this.audit = await fetchAuditLogs(filters);
+        const audit = await fetchAuditLogs(filters);
+        if (requestId !== this.auditRequestId) return;
+        this.audit = audit;
         this.auditLoaded = true;
         this.auditError = "";
       } catch {
-        this.auditError = "审计日志暂不可用";
+        if (requestId === this.auditRequestId) {
+          this.auditError = "审计日志暂不可用";
+        }
       } finally {
-        this.auditLoading = false;
+        if (requestId === this.auditRequestId) {
+          this.auditLoading = false;
+        }
       }
     },
   },

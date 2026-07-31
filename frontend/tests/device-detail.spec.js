@@ -450,6 +450,47 @@ describe("device detail transport and chart contract", () => {
     expect(aiOption.tooltip.formatter([])).toBe("");
   });
 
+  it("escapes EMS-sourced text in tooltip HTML", () => {
+    const normalizedPoints = normalizeDevicePoints(points, "dev-1").points;
+    const hostileDi = {
+      ...normalizedPoints[1],
+      mapperValues: { 1: '<img src=x onerror="alert(1)">' },
+    };
+    const hostileAi = {
+      ...normalizedPoints[0],
+      unit: '"><script>alert(1)</script>',
+    };
+    const di = normalizePointSeries(diSeries, "point-di");
+    const ai = normalizePointSeries(aiSeries, "point-ai");
+    const firstTs = Date.parse("2026-07-26T01:59:20Z");
+
+    const diTip = buildPointChartOption(hostileDi, di).tooltip.formatter([
+      {
+        marker: "<span></span>",
+        seriesName: '实时<b onmouseover="alert(1)">',
+        value: [firstTs, 1],
+        axisValue: firstTs,
+      },
+    ]);
+    expect(diTip).not.toContain("<img");
+    expect(diTip).not.toContain("<b ");
+    expect(diTip).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
+    expect(diTip).toContain("&lt;b onmouseover=&quot;alert(1)&quot;&gt;");
+    // The marker span is ECharts-generated chrome and stays raw HTML.
+    expect(diTip).toContain("<span></span>");
+
+    const aiTip = buildPointChartOption(hostileAi, ai).tooltip.formatter([
+      {
+        marker: "",
+        seriesName: "实时",
+        value: [firstTs, 82.44],
+        axisValue: firstTs,
+      },
+    ]);
+    expect(aiTip).not.toContain("<script>");
+    expect(aiTip).toContain("&lt;script&gt;");
+  });
+
   it("rejects malformed, duplicate, out-of-order, and oversized series", () => {
     expect(() =>
       normalizePointSeries(

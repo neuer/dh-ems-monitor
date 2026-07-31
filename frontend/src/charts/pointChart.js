@@ -3,6 +3,7 @@ import {
   formatShanghaiTick,
 } from "../utils/time.js";
 import { LEVEL_HEX } from "../utils/alarmMeta.js";
+import { escapeHtml } from "../utils/html.js";
 
 const SOURCE_LABELS = {
   realtime: "实时",
@@ -84,8 +85,13 @@ export function buildPointChartOption(point, series) {
         return [
           title,
           ...items.map(
+            // The tooltip renders as raw HTML: escape everything except
+            // `marker`, which is ECharts-generated chrome. Series names are
+            // internal labels but mapper text and units come from EMS config.
             (item) =>
-              `${item.marker}${item.seriesName}：${formatValue(item.value[1])}`,
+              `${item.marker}${escapeHtml(item.seriesName)}：${escapeHtml(
+                formatValue(item.value[1]),
+              )}`,
           ),
         ].join("<br/>");
       },

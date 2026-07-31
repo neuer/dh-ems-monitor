@@ -24,7 +24,9 @@ const STABLE_SCREENSHOT_CSS = `
   .bigscreen-foundation__alarms article > p,
   .bigscreen-foundation__alarms article > footer,
   .bigscreen-foundation__alarms article time,
-  .bigscreen-foundation__kpis article strong {
+  .bigscreen-foundation__kpis article strong,
+  .trend-card__value,
+  .trend-card__stats {
     visibility: hidden !important;
   }
 `;
@@ -120,9 +122,20 @@ test("@desktop desktop handoff routes keep the dense shell and visual baseline",
         timeout: 30_000,
       });
     }
+    if (name === "trends") {
+      // 掩码定位器必须命中已渲染的图表，否则图表未就绪时掩码落空、
+      // 截图是否遮蔽取决于时序。
+      await expect(page.locator(".trend-chart canvas").first())
+        .toBeVisible({ timeout: 30_000 });
+    }
     await assertNoOverflow(page);
+    // 趋势页 canvas 曲线/时间轴/阈值标注是 mock 时变数据（DEC-049 非确定
+    // 内容），掩码处理；卡片结构、筛选与配色仍受基线保护。
     await expect(page).toHaveScreenshot(`${name}.png`, {
       fullPage: false,
+      ...(name === "trends"
+        ? { mask: [page.locator(".trend-chart")] }
+        : {}),
     });
   }
   // webhooks 为本期新增路由，像素基线待下次 A14 基线刷新时固化；
@@ -160,9 +173,20 @@ test("@mobile both prototype viewports cover six screens and gestures", async ({
         timeout: 30_000,
       });
     }
+    if (name === "trends") {
+      // 掩码定位器必须命中已渲染的图表，否则图表未就绪时掩码落空、
+      // 截图是否遮蔽取决于时序。
+      await expect(page.locator(".trend-chart canvas").first())
+        .toBeVisible({ timeout: 30_000 });
+    }
     await assertNoOverflow(page);
+    // 趋势页 canvas 曲线/时间轴/阈值标注是 mock 时变数据（DEC-049 非确定
+    // 内容），掩码处理；卡片结构、筛选与配色仍受基线保护。
     await expect(page).toHaveScreenshot(`${name}.png`, {
       fullPage: false,
+      ...(name === "trends"
+        ? { mask: [page.locator(".trend-chart")] }
+        : {}),
     });
   }
 

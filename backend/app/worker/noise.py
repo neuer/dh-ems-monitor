@@ -143,7 +143,6 @@ class DatabaseNoiseReducer:
                 SELECT a.guid
                 FROM alarms AS a
                 WHERE a.occurred
-                  AND NOT a.recovered
                   AND NOT a.manual_closed
                   AND a.resource_kind = :resource_kind
                   AND a.resource_id = :resource_id

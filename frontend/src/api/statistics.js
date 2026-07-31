@@ -270,6 +270,7 @@ function text(value, label, minimum, maximum) {
     typeof value !== "string"
     || value.length < minimum
     || value.length > maximum
+    // eslint-disable-next-line no-control-regex -- intentional C0 control-character rejection
     || /[\u0000-\u001f]/u.test(value)
   ) {
     throw new TypeError(`invalid statistics ${label}`);

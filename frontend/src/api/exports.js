@@ -346,6 +346,7 @@ function boundedText(value, maximum) {
   return typeof value === "string"
     && value.length >= 1
     && value.length <= maximum
+    // eslint-disable-next-line no-control-regex -- intentional C0 control-character rejection
     && !/[\u0000-\u001f]/u.test(value);
 }
 

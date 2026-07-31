@@ -92,4 +92,4 @@ API_TRUSTED_PROXIES=   # 仅生产固定 Nginx 地址；dev 直连保持空
 
 ## 完成的定义（每个任务）
 
-代码 + 该任务的 pytest + ruff 通过 + `TASKS.md` 勾选 + 单独 commit。Sprint 末跑 `make ci` 全绿。
+代码 + 该任务的 pytest + ruff 通过（前端改动另需 `npm run lint --prefix frontend`，CI 由 `make frontend-lint` 门禁）+ `TASKS.md` 勾选 + 单独 commit。Sprint 末跑 `make ci` 全绿。

@@ -39,9 +39,13 @@ test("Vue application wires Pinia, Router, the root component, and shared styles
 
 test("repository CI runs frontend contracts before the production build", () => {
   const makefile = readFileSync(join(frontendRoot, "..", "Makefile"), "utf8");
+  assert.match(makefile, /frontend-lint:\s*frontend-install/);
   assert.match(makefile, /frontend-test:\s*frontend-install/);
   assert.match(makefile, /npm test --prefix frontend/);
-  assert.match(makefile, /ci:\s*backend-test frontend-test frontend-build/);
+  assert.match(
+    makefile,
+    /ci:\s*backend-test frontend-lint frontend-test frontend-build/,
+  );
 });
 
 test("route views are split away from the initial application bundle", () => {

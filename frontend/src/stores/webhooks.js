@@ -75,7 +75,7 @@ export const useWebhookStore = defineStore("webhooks", {
             ? "创建 Webhook 端点失败"
             : "更新 Webhook 端点失败";
         this.mutating = false;
-        throw new Error(this.actionError);
+        throw new Error(this.actionError, { cause });
       }
       try {
         await this.load();

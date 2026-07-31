@@ -394,6 +394,7 @@ function optionalText(value, field, maximum) {
   if (typeof value !== "string") throw new TypeError(`invalid ${field}`);
   const normalized = value.trim();
   if (normalized.length === 0) return null;
+  // eslint-disable-next-line no-control-regex -- intentional C0 control-character rejection
   if (normalized.length > maximum || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(normalized)) {
     throw new TypeError(`invalid ${field}`);
   }

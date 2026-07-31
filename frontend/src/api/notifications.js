@@ -288,7 +288,7 @@ export function normalizeNotification(payload) {
     0,
     2_147_483_647,
   );
-  const createdAt = awareDate(payload.created_at, "created_at");
+  awareDate(payload.created_at, "created_at");
   return {
     id: payload.id,
     alarm_guid: alarmGuid,

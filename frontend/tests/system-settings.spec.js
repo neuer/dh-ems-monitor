@@ -241,7 +241,7 @@ describe("system settings diff saving", () => {
   });
 
   it("surfaces the server error detail instead of the generic fallback", async () => {
-    const { wrapper, store } = mountSettings();
+    const { wrapper } = mountSettings();
     // 走真实 store + api 层：saveSettings 的 catch 会把
     // err.response?.data?.detail 拼进 settingsError，视图原样展示。
     vi.spyOn(apiClient, "put").mockRejectedValue(

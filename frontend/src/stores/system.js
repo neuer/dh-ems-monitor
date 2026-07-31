@@ -117,7 +117,7 @@ export const useSystemStore = defineStore("system", {
         this.actionError = typeof detail === "string" && detail
           ? `任务提交失败：${detail}`
           : "任务提交失败，请核对参数或稍后重试";
-        throw new Error("system action failed");
+        throw new Error("system action failed", { cause: error });
       } finally {
         this.actionBusy = false;
       }
@@ -150,7 +150,7 @@ export const useSystemStore = defineStore("system", {
         this.settingsError = typeof detail === "string" && detail
           ? `保存失败：${detail}`
           : "保存失败，请核对设置值";
-        throw new Error("settings update failed");
+        throw new Error("settings update failed", { cause: error });
       } finally {
         this.settingsLoading = false;
       }

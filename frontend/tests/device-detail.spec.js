@@ -172,22 +172,6 @@ const diSeries = {
   ],
 };
 
-function devicePage() {
-  return {
-    total: 1,
-    page: 1,
-    page_size: 200,
-    summary: {
-      devices: 1,
-      online: 1,
-      offline: 0,
-      point_count: 3,
-      active_alarms: 1,
-    },
-    items: [device],
-  };
-}
-
 function viewRouter(path = "/realtime?device=dev-1&point=point-ai") {
   const router = createRouter({
     history: createMemoryHistory(),

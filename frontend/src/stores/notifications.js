@@ -179,7 +179,7 @@ export const useNotificationStore = defineStore("notifications", {
           ? `${fallback}：${error.message}`
           : fallback;
         this.mutating = false;
-        throw new Error(this.actionError);
+        throw new Error(this.actionError, { cause: error });
       }
       const index = this.groups.findIndex((group) => group.id === saved.id);
       if (index < 0) this.groups = [...this.groups, saved];
@@ -233,7 +233,7 @@ export const useNotificationStore = defineStore("notifications", {
         this.actionError = error instanceof TypeError && error.message
           ? `渠道测试发送失败：${error.message}`
           : "渠道测试发送失败";
-        throw new Error(this.actionError);
+        throw new Error(this.actionError, { cause: error });
       } finally {
         this.mutating = false;
       }

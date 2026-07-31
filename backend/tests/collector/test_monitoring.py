@@ -493,6 +493,7 @@ async def test_drop_recovery_remains_queryable_for_reconciliation() -> None:
     async def deliver(
         _url: str,
         payload: dict[str, Any],
+            headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         delivered.append(payload)
         return ACK
@@ -679,6 +680,7 @@ async def test_a5_disconnect_120_alerts_recovers_and_backfills() -> None:
     async def no_delivery(
         _url: str,
         _payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         raise AssertionError("disconnect must stop online delivery")
 

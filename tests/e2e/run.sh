@@ -40,8 +40,14 @@ trap cleanup EXIT INT TERM
 wait_http() {
   url=$1
   attempts=$2
+  header=${3:-}
   while [ "$attempts" -gt 0 ]; do
-    if curl --fail --silent --show-error --max-time 3 "$url" >/dev/null; then
+    if [ -n "$header" ]; then
+      ok=$(curl --fail --silent --show-error --max-time 3 -H "$header" "$url" >/dev/null && echo 1 || true)
+    else
+      ok=$(curl --fail --silent --show-error --max-time 3 "$url" >/dev/null && echo 1 || true)
+    fi
+    if [ "$ok" = "1" ]; then
       return 0
     fi
     attempts=$((attempts - 1))
@@ -52,7 +58,8 @@ wait_http() {
 
 compose up -d --build
 wait_http "${E2E_API_URL}/healthz" 180
-wait_http "${E2E_MOCK_URL}/mock/state" 90
+# dev compose 默认给 /mock/* 启用 MOCK_CONTROL_TOKEN（issue #41），等待需带令牌
+wait_http "${E2E_MOCK_URL}/mock/state" 90 "X-Mock-Token: ${MOCK_CONTROL_TOKEN:-dev-mock-control-token}"
 wait_http "${E2E_FRONTEND_URL}/" 180
 
 if [ "${E2E_SKIP_ACCEPTANCE:-0}" != "1" ]; then

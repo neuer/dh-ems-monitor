@@ -133,7 +133,7 @@ async def test_data_push_is_full_paginated_and_ack_serialized() -> None:
     )
     calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def deliver(url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def deliver(url: str, payload: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
         calls.append((url, payload))
         return ACK
 
@@ -173,6 +173,7 @@ async def test_bad_ack_stops_before_the_next_data_page() -> None:
     async def reject(
         _url: str,
         payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         calls.append(payload)
         if len(calls) == 1:
@@ -206,7 +207,7 @@ async def test_ack_requires_exact_envelope_types(bad_ack: Any) -> None:
         page_devices=50,
     )
 
-    async def reject(_url: str, _payload: dict[str, Any]) -> Any:
+    async def reject(_url: str, _payload: dict[str, Any], headers: dict[str, str] | None = None) -> Any:
         return bad_ack
 
     with pytest.raises(AckError):
@@ -229,6 +230,7 @@ async def test_session_invalidation_stops_remaining_pages_to_old_receiver() -> N
     async def logout_after_first(
         _url: str,
         payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         pages.append(payload["data"]["page_no"])
         sessions.logout(old_session)
@@ -256,7 +258,7 @@ async def test_reused_token_does_not_inherit_old_session_pending_data() -> None:
         page_devices=50,
     )
 
-    async def fail(_url: str, _payload: dict[str, Any]) -> dict[str, Any]:
+    async def fail(_url: str, _payload: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
         return {
             "error_code": 0,
             "error_msg": "ok",
@@ -273,6 +275,7 @@ async def test_reused_token_does_not_inherit_old_session_pending_data() -> None:
     async def accept(
         _url: str,
         payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         periods.append(payload["data"]["period"])
         return ACK
@@ -294,7 +297,7 @@ async def test_data_ack_failure_does_not_block_alarm_delivery() -> None:
     )
     paths: list[str] = []
 
-    async def deliver(url: str, _payload: dict[str, Any]) -> dict[str, Any]:
+    async def deliver(url: str, _payload: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
         paths.append(url)
         if url.endswith("/online_data_push"):
             return {
@@ -325,7 +328,7 @@ async def test_alarm_push_comes_from_real_rule_transition_and_recovers() -> None
     )
     pushed: list[dict[str, Any]] = []
 
-    async def deliver(_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def deliver(_url: str, payload: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
         pushed.append(payload)
         return ACK
 
@@ -365,6 +368,7 @@ async def test_alarm_history_continues_without_any_active_session() -> None:
     async def should_not_deliver(
         _url: str,
         _payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         raise AssertionError("history generation must not deliver")
 
@@ -399,6 +403,7 @@ async def test_alarm_history_continues_while_ems_is_disconnected() -> None:
     async def should_not_deliver(
         _url: str,
         _payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         raise AssertionError("disconnected EMS must not deliver")
 
@@ -422,7 +427,7 @@ async def test_alarm_transition_remains_pending_until_success_ack() -> None:
     )
     payloads: list[dict[str, Any]] = []
 
-    async def deliver(_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def deliver(_url: str, payload: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
         payloads.append(payload)
         if len(payloads) == 1:
             return {
@@ -459,6 +464,7 @@ async def test_alarm_pending_is_bounded_and_preserves_acked_lifecycle() -> None:
     async def fail(
         _url: str,
         payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         nonlocal occurrence_guid
         occurrence_guid = payload["data"]["alarms"][0]["guid"]
@@ -480,6 +486,7 @@ async def test_alarm_pending_is_bounded_and_preserves_acked_lifecycle() -> None:
     async def accept(
         _url: str,
         _payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         return ACK
 
@@ -492,6 +499,7 @@ async def test_alarm_pending_is_bounded_and_preserves_acked_lifecycle() -> None:
     async def capture(
         _url: str,
         payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         recovered.extend(payload["data"]["alarms"])
         return ACK
@@ -537,7 +545,7 @@ async def test_app_lifespan_pushes_to_the_login_receiver_after_subscribe() -> No
     calls: list[tuple[str, dict[str, Any]]] = []
     received = asyncio.Event()
 
-    async def deliver(url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def deliver(url: str, payload: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
         calls.append((url, payload))
         received.set()
         return ACK

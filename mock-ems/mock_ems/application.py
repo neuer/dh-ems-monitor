@@ -515,9 +515,14 @@ def create_app(
             async def deliver(
                 url: str,
                 payload: dict[str, Any],
+                headers: dict[str, str] | None = None,
             ) -> dict[str, Any]:
                 assert http_client is not None
-                result = await http_client.post(url, json=payload)
+                result = await http_client.post(
+                    url,
+                    json=payload,
+                    headers=headers or {},
+                )
                 result.raise_for_status()
                 return result.json()
 

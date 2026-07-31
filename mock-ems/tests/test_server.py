@@ -603,6 +603,7 @@ async def test_offline_alarm_and_read_only_route_surface(
     async def accept(
         _url: str,
         _payload: dict[str, object],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, object]:
         return ACK
 

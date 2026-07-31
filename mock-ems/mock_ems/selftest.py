@@ -39,6 +39,7 @@ async def run_selftest() -> dict[str, Any]:
     async def deliver(
         url: str,
         payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         deliveries.append((url, payload))
         if url.endswith("/north/online_data_push"):

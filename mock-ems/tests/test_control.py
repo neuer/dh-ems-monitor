@@ -105,7 +105,7 @@ async def control_client(
         session_clock=clock,
         control_clock=clock,
         token_factory=lambda: "control-token",
-        push_delivery=lambda _url, _payload: _ack(),
+        push_delivery=lambda _url, _payload, _headers=None: _ack(),
     )
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -403,6 +403,7 @@ async def test_set_value_and_device_offline_change_data_push(
     async def deliver(
         _url: str,
         payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         payloads.append(payload)
         return ACK
@@ -433,6 +434,7 @@ async def test_trigger_flap_storm_and_drop_recovery_drive_alarm_push(
     async def deliver(
         _url: str,
         payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         payloads.append(payload)
         return ACK
@@ -505,6 +507,7 @@ async def test_drop_recovery_also_suppresses_real_rule_recovery() -> None:
         async def deliver(
             _url: str,
             payload: dict[str, Any],
+            headers: dict[str, str] | None = None,
         ) -> dict[str, Any]:
             payloads.append(payload)
             return ACK
@@ -552,6 +555,7 @@ async def test_disconnect_stops_north_requests_and_push_until_deadline(
     async def deliver(
         _url: str,
         _payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         nonlocal calls
         calls += 1
@@ -626,6 +630,7 @@ async def test_latency_delays_north_response_and_push_delivery(
     async def deliver(
         _url: str,
         _payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         return ACK
 
@@ -662,6 +667,7 @@ async def test_latency_window_rechecks_session_and_reset_generation(
     async def deliver(
         _url: str,
         _payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         nonlocal calls
         calls += 1
@@ -704,6 +710,7 @@ async def test_session_change_preserves_unacked_alarm_for_new_session(
     async def deliver(
         _url: str,
         payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         payloads.append(payload)
         return ACK
@@ -780,6 +787,7 @@ async def test_schema_variant_switches_all_three_documented_keys(
     async def deliver(
         _url: str,
         payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         payloads.append(payload)
         return ACK
@@ -828,6 +836,7 @@ async def test_injected_alarm_backlog_makes_bounded_forward_progress(
     async def deliver(
         _url: str,
         payload: dict[str, Any],
+        headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         batches.append(payload["data"]["alarms"])
         return ACK

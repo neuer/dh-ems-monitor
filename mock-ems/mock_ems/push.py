@@ -23,7 +23,7 @@ ACK: dict[str, Any] = {
 }
 
 Delivery = Callable[
-    [str, dict[str, Any]],
+    [str, dict[str, Any], Mapping[str, str] | None],
     Awaitable[Any],
 ]
 
@@ -326,6 +326,7 @@ class PushCoordinator:
                         "version": self.version,
                         "data": {alarms_key: list(pending.items)},
                     },
+                    token=session.token,
                 )
             except Exception as exc:
                 if first_delivery_error is None:
@@ -407,6 +408,7 @@ class PushCoordinator:
                 deliver,
                 _receiver_url(session, "online_data_push"),
                 pending.pages[0],
+                token=session.token,
             )
             if (
                 self._generation != generation
@@ -634,8 +636,11 @@ async def _deliver(
     deliver: Delivery,
     url: str,
     payload: dict[str, Any],
+    *,
+    token: str | None = None,
 ) -> None:
-    ack = await deliver(url, payload)
+    # 平台在存在活动会话 token 时要求推送携带该 token（issue #12）。
+    ack = await deliver(url, payload, {"token": token} if token else None)
     if not _is_success_ack(ack):
         raise AckError(f"receiver returned an invalid ACK for {url}")
 

@@ -27,6 +27,10 @@ _SIGNATURE_TIMESTAMP_HEADER = "x-dcm-timestamp"
 _SIGNATURE_NONCE_HEADER = "x-dcm-nonce"
 _SIGNATURE_MAX_SKEW_S = 300
 
+# Merged alarm observations stay bounded; beyond this the daily full compare
+# is the backstop rather than an ever-growing in-memory set (issue #66).
+_MAX_MERGED_RESOURCE_IDS = 4096
+
 
 ACK: dict[str, Any] = {
     "error_code": 0,
@@ -436,14 +440,24 @@ class EmsPushIngress:
         self._period_lock = asyncio.Lock()
         self._max_pending_periods = max_pending_periods
         self._wall_clock = wall_clock
-        self._drift_queue: asyncio.Queue[_DriftObservation] = asyncio.Queue(
-            maxsize=max_drift_queue
-        )
+        # Keyed rather than a plain queue so repeated sightings of the same
+        # resource collapse instead of consuming capacity (issue #66).
+        self._pending_drift: dict[tuple[Any, ...], _DriftObservation] = {}
+        self._max_drift_queue = max_drift_queue
+        self._drift_dropped = 0
+        self._drift_alerted = False
+        self._drift_available = asyncio.Event()
+        self._drift_alert_tasks: set[asyncio.Task[None]] = set()
         self._drift_worker: asyncio.Task[None] | None = None
 
     @property
     def pending_drift_observations(self) -> int:
-        return self._drift_queue.qsize()
+        return len(self._pending_drift)
+
+    @property
+    def dropped_drift_observations(self) -> int:
+        """Observations refused because the coalesced map was still full."""
+        return self._drift_dropped
 
     async def receive_data(
         self,
@@ -608,6 +622,9 @@ class EmsPushIngress:
             )
 
     async def aclose(self) -> None:
+        alerts = tuple(self._drift_alert_tasks)
+        if alerts:
+            await asyncio.gather(*alerts, return_exceptions=True)
         worker = self._drift_worker
         if worker is not None:
             worker.cancel()
@@ -627,20 +644,66 @@ class EmsPushIngress:
         self,
         observation: _DriftObservation,
     ) -> None:
-        if self._drift_queue.full():
-            self._drift_queue.get_nowait()
-            self._drift_queue.task_done()
-            LOGGER.warning("EMS ingress drift queue full; discarded oldest observation")
-        self._drift_queue.put_nowait(observation)
+        """Coalesce by resource before it can ever come to dropping.
+
+        Issue #66: the queue held one entry per push, so a burst of unknown
+        resources filled it and the oldest observations -- the first sighting
+        of a new device, exactly the interesting one -- were discarded with
+        only a log line.
+        """
+        key = _drift_key(observation)
+        existing = self._pending_drift.get(key)
+        if existing is not None:
+            self._pending_drift[key] = _merge_drift(existing, observation)
+            return
+        if len(self._pending_drift) >= self._max_drift_queue:
+            self._drift_dropped += 1
+            self._schedule_drift_alert()
+            return
+        self._pending_drift[key] = observation
+        self._drift_available.set()
         if self._drift_worker is None or self._drift_worker.done():
             self._drift_worker = asyncio.create_task(
                 self._run_drift_worker(),
                 name="ems-ingress-drift",
             )
 
+    def _schedule_drift_alert(self) -> None:
+        if self._self_monitor is None or self._drift_alerted:
+            return
+        self._drift_alerted = True
+        task = asyncio.create_task(
+            self._emit_drift_alert(),
+            name="ems-ingress-drift-alert",
+        )
+        self._drift_alert_tasks.add(task)
+        task.add_done_callback(self._drift_alert_tasks.discard)
+
+    async def _emit_drift_alert(self) -> None:
+        if self._self_monitor is None:
+            return
+        try:
+            await self._self_monitor(
+                None,
+                "EMS ingress drift observation queue is saturated",
+                1,
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "EMS ingress drift alert failed: %s",
+                type(exc).__name__,
+            )
+
     async def _run_drift_worker(self) -> None:
         while True:
-            observation = await self._drift_queue.get()
+            if not self._pending_drift:
+                self._drift_available.clear()
+                await self._drift_available.wait()
+                continue
+            _key, observation = self._pending_drift.popitem()
+            if not self._pending_drift:
+                # Back below the high-water mark, so re-arm the alert edge.
+                self._drift_alerted = False
             try:
                 if isinstance(
                     observation,
@@ -654,8 +717,6 @@ class EmsPushIngress:
                     "EMS ingress drift observation failed: %s",
                     type(exc).__name__,
                 )
-            finally:
-                self._drift_queue.task_done()
 
     async def _enqueue_batch(
         self,
@@ -910,6 +971,33 @@ class EmsPushIngress:
                 return None
             self._period_pages.pop(period, None)
             return set().union(*pages.values())
+
+
+def _drift_key(observation: _DriftObservation) -> tuple[Any, ...]:
+    if isinstance(observation, _DataDriftObservation):
+        # A re-pushed page describes the same devices, so it replaces rather
+        # than queues behind the earlier sighting.
+        return ("data", observation.period, observation.page_no)
+    # Alarm observations carry only resource ids, so they all merge into one
+    # accumulating entry.
+    return ("alarm",)
+
+
+def _merge_drift(
+    existing: _DriftObservation,
+    incoming: _DriftObservation,
+) -> _DriftObservation:
+    if isinstance(existing, _AlarmDriftObservation) and isinstance(
+        incoming,
+        _AlarmDriftObservation,
+    ):
+        merged = dict.fromkeys(
+            (*existing.resource_ids, *incoming.resource_ids)
+        )
+        return _AlarmDriftObservation(
+            resource_ids=tuple(merged)[:_MAX_MERGED_RESOURCE_IDS],
+        )
+    return incoming
 
 
 def _observation_fields(

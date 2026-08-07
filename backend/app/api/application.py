@@ -1004,7 +1004,10 @@ def create_app(
     websocket_gateway: WebSocketGatewayProtocol | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
-    resolved_database = database or Database(resolved_settings)
+    resolved_database = database or Database(
+        resolved_settings,
+        profile="api",
+    )
     runtime_bootstrap = bootstrap
     if runtime_bootstrap is None and settings is None:
         runtime_bootstrap = ensure_dev_ems_setting
@@ -1134,6 +1137,11 @@ def create_app(
             redis=active_redis,
             secret_key=resolved_settings.secret_key,
             disk_path=resolved_settings.export_dir,
+            pool_status=getattr(
+                resolved_database,
+                "pool_status",
+                None,
+            ),
         )
     if resolved_silence_service is None:
         resolved_silence_service = SilenceRuleService(

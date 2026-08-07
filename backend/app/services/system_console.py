@@ -334,6 +334,21 @@ class DatabaseSystemConsoleRepository:
             await session.commit()
         return updated
 
+    def _pool_status(self) -> dict[str, int]:
+        """Never let a pool probe fail the health page it is reported on."""
+        empty = {"size": 0, "checked_out": 0, "checked_in": 0, "limit": 0}
+        if self._pool_status_reader is None:
+            return empty
+        try:
+            status = self._pool_status_reader()
+        except Exception:
+            return empty
+        return {
+            key: value
+            for key, value in status.items()
+            if isinstance(value, int) and not isinstance(value, bool)
+        }
+
     async def audit(
         self,
         *,
@@ -407,9 +422,11 @@ class SystemConsoleService:
         cipher: CredentialCipher | None = None,
         secret_key: SecretStr | None = None,
         disk_usage: Callable[[Path], Any] = shutil.disk_usage,
+        pool_status: Callable[[], Mapping[str, int]] | None = None,
         wall_clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._repository = repository
+        self._pool_status_reader = pool_status
         self._redis = redis
         self._cipher = cipher
         self._secret_key = secret_key
@@ -467,6 +484,7 @@ class SystemConsoleService:
                 facts=facts,
                 now=now,
                 session=session,
+                db_pool=self._pool_status(),
                 data_push=data_push,
                 alarm_push=alarm_push,
                 reconcile=reconcile,
@@ -577,6 +595,21 @@ class SystemConsoleService:
             return CredentialCipher(secret_key)
         except CredentialError as exc:
             raise SystemDataError("credential source is unavailable") from exc
+
+    def _pool_status(self) -> dict[str, int]:
+        """Never let a pool probe fail the health page it is reported on."""
+        empty = {"size": 0, "checked_out": 0, "checked_in": 0, "limit": 0}
+        if self._pool_status_reader is None:
+            return empty
+        try:
+            status = self._pool_status_reader()
+        except Exception:
+            return empty
+        return {
+            key: value
+            for key, value in status.items()
+            if isinstance(value, int) and not isinstance(value, bool)
+        }
 
     async def audit(
         self,
@@ -1282,6 +1315,9 @@ def _health_payload(**values: Any) -> dict[str, Any]:
             ),
             "disk_used_pct": round(used / total * 100, 1),
             "last_backup_at": _iso(backup_at),
+            # Pool exhaustion shows up here rather than only as timeouts
+            # further down the call stack (issue #63).
+            "db_pool": values["db_pool"],
         },
     }
 

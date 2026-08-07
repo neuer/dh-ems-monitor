@@ -327,6 +327,12 @@ async def test_health_aggregates_runtime_facts_without_token_or_secret() -> None
         "credentials_ok": True,
         "channels_ok": False,
         "webhooks_ok": True,
+        "db_pool": {
+            "size": 0,
+            "checked_out": 0,
+            "checked_in": 0,
+            "limit": 0,
+        },
         "disk_used_pct": 43.7,
         "last_backup_at": "2026-07-26T01:00:00+00:00",
     }

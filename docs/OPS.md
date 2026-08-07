@@ -194,6 +194,35 @@ PRD 要求的 30 天可检索留存。轮转文件数不是“必然 30 天”�
 - **磁盘空间不足**：优先检查时序保留策略、导出文件、基线和 WAL；
   不得直接删除 PGDATA 或当前恢复链所需 WAL。
 
+## 数据库连接预算与超时（issue #63）
+
+每个服务进程持有自己的连接池，`max_overflow` 一律为 0——溢出连接是不入预算的连接，
+而这份配置存在的意义就是让生产总数可计算。定义见 `backend/app/core/database.py`。
+
+| profile | 使用者 | pool_size | pool_timeout | statement_timeout | lock_timeout | idle_in_txn |
+|---|---|---|---|---|---|---|
+| api | API 进程 | 10 | 5s | 10s | 3s | 15s |
+| collector | collector 进程 | 5 | 2s | 5s | 2s | 10s |
+| worker | worker 主链路 | 10 | 10s | 30s | 5s | 60s |
+| batch | worker 内导出 / 回填 | 3 | 30s | 600s | 10s | 600s |
+
+**生产总上界 = 10 + 5 + 10 + 3 = 28 连接**（各 1 副本），远低于 PostgreSQL 默认
+`max_connections=100`，余量留给迁移、备份与运维 psql。扩副本前按此式重算：
+`api×N + collector×1 + (worker + batch)×1`——collector 与 worker 是单实例契约。
+
+- `statement_timeout` / `lock_timeout` / `idle_in_transaction_session_timeout` 以
+  asyncpg `server_settings` 下发到每条连接，因此任何代码路径开出的 session 都继承，
+  不依赖调用方自觉。`lock_timeout` 一律不大于 `statement_timeout`，否则锁等待会以
+  更笼统的错误浮现、掩盖真正的争用。
+- 导出与回填走独立 `batch` 池：它们需要 600s 级 statement 预算，正因如此才不能和
+  告警实时路径共用一个池。
+- 池耗尽表现为 `pool_timeout` 而非静默堆积；`/api/v1/system/health` 的
+  `selfmon.db_pool` 返回 size / checked_out / checked_in / limit，`checked_out`
+  持续贴近 `limit` 即为扩容或慢查询信号。池探测失败不会令健康页失败。
+- 排查慢查询：先看是否被 `statement_timeout` 截断（错误分类而非 DSN 会进日志），
+  再核对该 profile 的预算是否与该路径的真实工作量匹配；不要为了让某条查询通过而
+  整体放宽 profile。
+
 ## 人工发布门禁
 
 以下项目不属于无人值守开发完成证明，全部通过后才能正式上线：

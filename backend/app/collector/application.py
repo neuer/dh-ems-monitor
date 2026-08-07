@@ -92,7 +92,10 @@ def create_collector_app(
     ingress: EmsPushIngress | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
-    resolved_database = database or Database(resolved_settings)
+    resolved_database = database or Database(
+        resolved_settings,
+        profile="collector",
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

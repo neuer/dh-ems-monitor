@@ -175,7 +175,10 @@ async def run_worker(
     shutdown_event: asyncio.Event | None = None,
 ) -> None:
     resolved_settings = settings or get_settings()
-    active_database = database or Database(resolved_settings)
+    active_database = database or Database(
+        resolved_settings,
+        profile="worker",
+    )
     redis = redis_client
     if redis is None:
         redis = Redis.from_url(
@@ -184,6 +187,8 @@ async def run_worker(
             decode_responses=True,
         )
     active_consumer = consumer
+    batch_database: Database | None = None
+    owns_batch_database = False
     notification_adapters: NotificationAdapters | None = None
     webhook_sender: WebhookHttpSender | None = None
     active_shutdown = shutdown_event or asyncio.Event()
@@ -246,8 +251,16 @@ async def run_worker(
                     platform_alarm_publisher
                 ),
             )
+            # Exports stream hundreds of thousands of rows; giving them
+            # their own small budget keeps a long download from starving the
+            # alarm and notification path (issue #63).
+            batch_database = Database(
+                resolved_settings,
+                profile="batch",
+            )
+            owns_batch_database = True
             export_repository = DatabaseExportRepository(
-                active_database
+                batch_database
             )
             active_consumer = WorkerConsumerGroup(
                 (
@@ -320,7 +333,14 @@ async def run_worker(
                         if webhook_sender is not None:
                             await webhook_sender.aclose()
                     finally:
-                        await active_database.dispose()
+                        try:
+                            if (
+                                owns_batch_database
+                                and batch_database is not None
+                            ):
+                                await batch_database.dispose()
+                        finally:
+                            await active_database.dispose()
         logger.info("worker stopped")
 
 

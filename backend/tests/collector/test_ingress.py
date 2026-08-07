@@ -54,6 +54,12 @@ class FakeRedis:
         )
         return len(mapping)
 
+    async def hincrby(self, key: str, field: str, amount: int) -> int:
+        target = self.hashes.setdefault(key, {})
+        current = int(target.get(field, 0)) + amount
+        target[field] = current
+        return current
+
     async def eval(
         self,
         _script: str,
@@ -607,10 +613,12 @@ async def test_alarm_push_normalizes_aliases_before_enqueue() -> None:
     assert queued["guid"] == "alarm-1"
     assert queued["_raw_payload"]["resource_ids"] == ["point-1"]
     assert "resource_id" not in queued["_raw_payload"]
-    assert redis.hashes["dcm:collector:alarm-push"] == {
-        "last_at": now.isoformat(),
-        "items": "1",
-    }
+    status = redis.hashes["dcm:collector:alarm-push"]
+    assert status["last_at"] == now.isoformat()
+    assert status["items"] == "1"
+    # Stage timings ride along with the status write (issue #56).
+    assert int(status["body_bytes"]) > 0
+    assert {"read_ms", "parse_ms", "ack_ms"} <= set(status)
 
 
 @pytest.mark.asyncio
@@ -2019,15 +2027,101 @@ async def test_stalled_queue_is_cut_off_before_ack_budget() -> None:
                 },
             },
         ),
-        timeout=0.25,
+        timeout=1.0,
     )
 
     assert response.status_code == 200
+    # The stage name separates a stalled queue from a slow upload (issue #56).
     assert response.json() == {
         "error_code": 1,
-        "error_msg": "receiver timeout",
+        "error_msg": "process timeout",
         "data": {"status": False},
     }
+
+
+@pytest.mark.asyncio
+async def test_timeouts_are_counted_per_stage() -> None:
+    class StalledRedis(FakeRedis):
+        async def eval(
+            self,
+            _script: str,
+            _numkeys: int,
+            *_values: str,
+        ) -> list[int]:
+            await asyncio.Event().wait()
+            return []
+
+    redis = StalledRedis()
+    app = _collector_app(redis, _loopback_policy)
+    await asyncio.wait_for(
+        AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://collector",
+        ).post(
+            "/north/online_data_push",
+            json={
+                "version": "20170714124155",
+                "data": {
+                    "period": 1_721_865_600,
+                    "page_no": 1,
+                    "page_size": 1,
+                    "devices": [],
+                },
+            },
+        ),
+        timeout=1.0,
+    )
+
+    assert redis.hashes["dcm:collector:push-timeouts"] == {"process": 1}
+
+
+@pytest.mark.asyncio
+async def test_stalled_authorization_is_reported_as_its_own_stage() -> None:
+    async def stalled_policy() -> IngressPolicy:
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    app = _collector_app(FakeRedis(), stalled_policy)
+    response = await asyncio.wait_for(
+        AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://collector",
+        ).post(
+            "/north/online_data_push",
+            json={"version": "20170714124155"},
+        ),
+        timeout=1.0,
+    )
+
+    assert response.json()["error_msg"] == "authorize timeout"
+
+
+@pytest.mark.asyncio
+async def test_slow_upload_is_not_charged_to_the_processing_budget() -> None:
+    async def slow_body() -> Any:
+        # Longer than the old single 180 ms deadline covering the whole
+        # request, but well inside the dedicated body-read budget.
+        yield b'{"version":"20170714124155","data":{"period":'
+        await asyncio.sleep(0.3)
+        yield b'1721865600,"page_no":1,"page_size":1,"devices":[]}}'
+
+    redis = FakeRedis()
+    app = _collector_app(redis, _loopback_policy)
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://collector",
+    ) as client:
+        response = await client.post(
+            "/north/online_data_push",
+            content=slow_body(),
+        )
+
+    assert response.json() == {
+        "error_code": 0,
+        "error_msg": "ok",
+        "data": {"status": True},
+    }
+    assert len(redis.entries) == 1
 
 
 @pytest.mark.asyncio

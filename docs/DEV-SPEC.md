@@ -205,6 +205,7 @@ vite proxy：`/api` 与 `/api/v1/ws`(ws:true) → `http://api:8000`。UI 唯一�
 - 只信任显式配置的反向代理，未启用可信代理时使用 socket peer IP；启用时只接受最后一跳可信代理写入的转发头，禁止直接信任任意 `X-Forwarded-For`。
 - token 头存在时使用常量时间比较；来源或 token 校验失败不得入 Redis Stream，并按 V2.23 错误 envelope 返回，日志不记录 token。
 - socket peer / 可信代理链与可选 token 必须在读取请求体前完成校验。单次数据页或告警批请求体上限固定为 4 MiB；先校验 `Content-Length`，无该头时按 ASGI chunk 累加前检查，超限以 V2.23 失败 envelope 拒绝且不调用入队。
+- **时延契约按阶段拆分（issue #56）**，不再用单一硬截止覆盖网络上传：`authorize`（策略 + 来源 IP + token，含 Redis）300ms、`read`（请求体读取，含网络传输）5s、`process`（JSON 解析 + 规范化 + Lua 入队）500ms。超时 envelope 的 `error_msg` 带阶段名（`authorize timeout` / `read timeout` / `process timeout`），使慢链路、Redis 抖动与解析开销可区分；阶段计数写 Redis Hash `dcm:collector:push-timeouts`。ACK 总时延是观测 SLO 而非强制截止：`body_bytes` / `read_ms` / `parse_ms` / `ack_ms` 随既有 `dcm:collector:{data,alarm}-push` 状态写入同一次 HSET，不增加 ACK 路径往返。4 MiB 上限与 180ms 截止此前互相冲突——100 Mbps 链路上仅传输就可能超预算。
 - 实时数据与告警分别写入 `dcm:ingress:data` / `dcm:ingress:alarm`。Lua 先用 EXISTS 筛出尚未去重的 candidates，再以 `XLEN + candidates` 检查硬高水位（data 32 项、alarm 1024 项），最后按 `XADD → SET EX` 写新增项；达到容量时不写 Stream、不写幂等键并返回可重试失败 envelope，EMS 保留同一页 / 生命周期重试，绝不先成功 ACK；已经入队的重复项即使 Stream 已满也返回成功 ACK，避免无限重试。Redis 异常时宁可重试后重复、不得先留下幂等键而丢消息；数据 `(period,page_no)` 幂等键保留 2 天，告警生命周期键保留 90 天。入口同时执行 300s 未来时钟偏差与 `save_time <= period + 300s` 校验，异常报文不入队。
 - 配置漂移检查只运行一个后台 worker，ACK 路径只投递轻量资源 ID 观测；待处理队列固定 32 条，满载时丢弃最旧观测并保留最新观测、记录 warning，避免慢 DB / Redis 导致任务与完整推送报文无界驻留。分页完整性同时最多跟踪 4 个未完成 period；新 period 到来时淘汰最旧 period，迟到的更旧 period 不重新占位。上述漂移观测不影响已经成功入 Stream 的原始推送。
 

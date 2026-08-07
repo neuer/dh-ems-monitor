@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from time import monotonic
 from typing import Any, Protocol
 
 from fastapi import FastAPI, Request
@@ -30,6 +31,7 @@ from app.collector.ingress import (
     DatabaseKnownResourceProvider,
     EmsPushIngress,
     IngressRejection,
+    PushObservation,
 )
 from app.collector.monitoring import (
     AlarmReconciler,
@@ -44,6 +46,14 @@ from app.core.database import Database
 
 
 _MAX_PUSH_BODY_BYTES = 4 * 1024 * 1024
+
+# Stage budgets (issue #56). Reading the body is bounded generously because it
+# includes network transfer of a page up to _MAX_PUSH_BODY_BYTES; the Redis and
+# CPU stages stay tight so a dependency stall still fails fast. Total ACK
+# latency is an SLO to observe, not a deadline to enforce across the upload.
+_AUTHORIZE_TIMEOUT_S = 0.3
+_BODY_READ_TIMEOUT_S = 5.0
+_PROCESS_TIMEOUT_S = 0.5
 
 
 class SessionManagerLifecycle(Protocol):
@@ -295,112 +305,89 @@ def create_collector_app(
 
     @app.post("/north/online_data_push")
     async def online_data_push(request: Request) -> dict[str, Any]:
-        active_ingress = app.state.ingress
-        if active_ingress is None:
-            return {
-                "error_code": 1,
-                "error_msg": "receiver unavailable",
-                "data": {"status": False},
-            }
-        try:
-            async with asyncio.timeout(0.18):
-                peer_ip = (
-                    request.client.host
-                    if request.client is not None
-                    else ""
-                )
-                token = request.headers.get("token")
-                forwarded_for = request.headers.get(
-                    "x-forwarded-for"
-                )
-                policy = await active_ingress.authorize(
-                    peer_ip=peer_ip,
-                    token=token,
-                    forwarded_for=forwarded_for,
-                )
-                payload = await _read_push_json(request)
-                return await active_ingress.receive_data(
-                    payload,
-                    peer_ip=peer_ip,
-                    token=token,
-                    forwarded_for=forwarded_for,
-                    authorized_policy=policy,
-                )
-        except TimeoutError:
-            return {
-                "error_code": 1,
-                "error_msg": "receiver timeout",
-                "data": {"status": False},
-            }
-        except IngressRejection as exc:
-            return {
-                "error_code": exc.code,
-                "error_msg": exc.message,
-                "data": {"status": False},
-            }
-        except ValueError:
-            return {
-                "error_code": 1,
-                "error_msg": "request rejected",
-                "data": {"status": False},
-            }
+        return await _handle_push(request, kind="data")
 
     @app.post("/north/online_alarm_push")
     async def online_alarm_push(request: Request) -> dict[str, Any]:
+        return await _handle_push(request, kind="alarm")
+
+    async def _handle_push(
+        request: Request,
+        *,
+        kind: str,
+    ) -> dict[str, Any]:
         active_ingress = app.state.ingress
         if active_ingress is None:
-            return {
-                "error_code": 1,
-                "error_msg": "receiver unavailable",
-                "data": {"status": False},
-            }
+            return _push_error(1, "receiver unavailable")
+        peer_ip = (
+            request.client.host if request.client is not None else ""
+        )
+        token = request.headers.get("token")
+        forwarded_for = request.headers.get("x-forwarded-for")
+        stage = "authorize"
+        started = monotonic()
         try:
-            async with asyncio.timeout(0.18):
-                peer_ip = (
-                    request.client.host
-                    if request.client is not None
-                    else ""
-                )
-                token = request.headers.get("token")
-                forwarded_for = request.headers.get(
-                    "x-forwarded-for"
-                )
+            # Each stage carries its own budget. A single deadline spanning
+            # network upload and processing cannot distinguish a slow 4 MiB
+            # transfer from a stalled Redis, and made large legal pages fail
+            # on links where the transfer alone outlasts it (issue #56).
+            async with asyncio.timeout(_AUTHORIZE_TIMEOUT_S):
                 policy = await active_ingress.authorize(
                     peer_ip=peer_ip,
                     token=token,
                     forwarded_for=forwarded_for,
                 )
-                payload = await _read_push_json(request)
-                return await active_ingress.receive_alarm(
+            stage = "read"
+            read_started = monotonic()
+            async with asyncio.timeout(_BODY_READ_TIMEOUT_S):
+                body = await _read_push_body(request)
+            read_ms = _elapsed_ms(read_started)
+            stage = "process"
+            async with asyncio.timeout(_PROCESS_TIMEOUT_S):
+                parse_started = monotonic()
+                payload = _parse_push_body(body)
+                receive = (
+                    active_ingress.receive_data
+                    if kind == "data"
+                    else active_ingress.receive_alarm
+                )
+                return await receive(
                     payload,
                     peer_ip=peer_ip,
                     token=token,
                     forwarded_for=forwarded_for,
                     authorized_policy=policy,
+                    observed=PushObservation(
+                        body_bytes=len(body),
+                        read_ms=read_ms,
+                        parse_ms=_elapsed_ms(parse_started),
+                        started=started,
+                    ),
                 )
         except TimeoutError:
-            return {
-                "error_code": 1,
-                "error_msg": "receiver timeout",
-                "data": {"status": False},
-            }
+            await active_ingress.record_timeout(stage)
+            return _push_error(1, f"{stage} timeout")
         except IngressRejection as exc:
-            return {
-                "error_code": exc.code,
-                "error_msg": exc.message,
-                "data": {"status": False},
-            }
+            return _push_error(exc.code, exc.message)
         except ValueError:
-            return {
-                "error_code": 1,
-                "error_msg": "request rejected",
-                "data": {"status": False},
-            }
+            return _push_error(1, "request rejected")
 
     return app
 
 
-async def _read_push_json(request: Request) -> object:
+def _elapsed_ms(since: float) -> int:
+    return max(0, round((monotonic() - since) * 1000))
+
+
+def _push_error(code: int, message: str) -> dict[str, Any]:
+    return {
+        "error_code": code,
+        "error_msg": message,
+        "data": {"status": False},
+    }
+
+
+async def _read_push_body(request: Request) -> bytes:
     content_length = request.headers.get("content-length")
     if content_length is not None:
         try:
@@ -421,6 +408,10 @@ async def _read_push_json(request: Request) -> object:
         raise
     except Exception as exc:
         raise ValueError("invalid EMS push body") from exc
+    return bytes(body)
+
+
+def _parse_push_body(body: bytes) -> object:
     return json.loads(body)
 
 

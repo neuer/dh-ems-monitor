@@ -80,6 +80,23 @@ class IngressPolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class PushObservation:
+    """Per-request timings the handler measured outside the ingress.
+
+    Folded into the status hash the ACK path already writes, so observability
+    costs no extra Redis round trip (issue #56).
+    """
+
+    body_bytes: int
+    read_ms: int
+    parse_ms: int
+    started: float
+
+    def ack_ms(self) -> int:
+        return max(0, round((monotonic() - self.started) * 1000))
+
+
+@dataclass(frozen=True, slots=True)
 class KnownResources:
     spaces: frozenset[str]
     devices: frozenset[str]
@@ -354,6 +371,7 @@ class EmsPushIngress:
         token: str | None,
         forwarded_for: str | None = None,
         authorized_policy: IngressPolicy | None = None,
+        observed: PushObservation | None = None,
     ) -> dict[str, Any]:
         if not isinstance(payload, Mapping):
             raise ValueError("invalid EMS data push")
@@ -399,6 +417,7 @@ class EmsPushIngress:
                 "last_at": received_at.astimezone(UTC).isoformat(),
                 "period": data["period"],
                 "pages": data["page_size"],
+                **_observation_fields(observed),
             },
         )
         return ACK
@@ -411,6 +430,7 @@ class EmsPushIngress:
         token: str | None,
         forwarded_for: str | None = None,
         authorized_policy: IngressPolicy | None = None,
+        observed: PushObservation | None = None,
     ) -> dict[str, Any]:
         if not isinstance(payload, Mapping):
             raise ValueError("invalid EMS alarm push")
@@ -469,6 +489,7 @@ class EmsPushIngress:
             mapping={
                 "last_at": received_at.astimezone(UTC).isoformat(),
                 "items": len(items),
+                **_observation_fields(observed),
             },
         )
         return ACK
@@ -489,6 +510,20 @@ class EmsPushIngress:
         _require_allowed_source(source_ip, policy.allowed_sources)
         await self._require_token(token)
         return policy
+
+    async def record_timeout(self, stage: str) -> None:
+        """Count which stage ran out of budget; never fail the ACK path."""
+        try:
+            await self._redis.hincrby(
+                "dcm:collector:push-timeouts",
+                stage,
+                1,
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "EMS ingress timeout counter unavailable: %s",
+                type(exc).__name__,
+            )
 
     async def aclose(self) -> None:
         worker = self._drift_worker
@@ -670,6 +705,19 @@ class EmsPushIngress:
                 return None
             self._period_pages.pop(period, None)
             return set().union(*pages.values())
+
+
+def _observation_fields(
+    observed: PushObservation | None,
+) -> dict[str, int]:
+    if observed is None:
+        return {}
+    return {
+        "body_bytes": observed.body_bytes,
+        "read_ms": observed.read_ms,
+        "parse_ms": observed.parse_ms,
+        "ack_ms": observed.ack_ms(),
+    }
 
 
 def _normalize_data_push(

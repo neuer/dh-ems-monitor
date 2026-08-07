@@ -110,7 +110,18 @@ class NotificationAdapter(Protocol):
         kind: str,
         receivers: list[Receiver],
         text: str,
+        delivery_id: str = "",
     ) -> SendResult: ...
+
+    @property
+    def idempotent(self) -> bool:
+        """True when the provider deduplicates on the delivery id.
+
+        Only an idempotent channel may be retried after an indeterminate
+        outcome; anything else risks a second SMS or a second phone call
+        (issue #57).
+        """
+        ...
 
 
 class JsonTransport(Protocol):
@@ -291,11 +302,17 @@ class FakeChannelAdapter:
         self.channel = channel
         self._redis = redis
 
+    @property
+    def idempotent(self) -> bool:
+        # The dev outbox is keyed by delivery id, so a resend collapses.
+        return True
+
     async def send(
         self,
         kind: str,
         receivers: list[Receiver],
         text: str,
+        delivery_id: str = "",
     ) -> SendResult:
         started = time.monotonic_ns()
         contacts = _validate_notification(
@@ -312,6 +329,7 @@ class FakeChannelAdapter:
                         "receiver": contact,
                         "text": text,
                         "kind": kind,
+                        "delivery_id": delivery_id,
                     },
                     ensure_ascii=False,
                     separators=(",", ":"),
@@ -350,11 +368,18 @@ class WecomAdapter:
         self._config = config
         self._transport = transport
 
+    @property
+    def idempotent(self) -> bool:
+        # The group-robot webhook has no idempotency key: a resend is a second
+        # message in the chat.
+        return False
+
     async def send(
         self,
         kind: str,
         receivers: list[Receiver],
         text: str,
+        delivery_id: str = "",
     ) -> SendResult:
         started = time.monotonic_ns()
         contacts = _validate_notification(
@@ -403,11 +428,19 @@ class SmsAdapter:
         self._config = config
         self._transport = transport
 
+    @property
+    def idempotent(self) -> bool:
+        # seq_no is sent so the wiring is ready, but the placeholder provider
+        # contract (DEC-041) is unconfirmed until M0. Claiming idempotence we
+        # have not verified would license duplicate texts.
+        return False
+
     async def send(
         self,
         kind: str,
         receivers: list[Receiver],
         text: str,
+        delivery_id: str = "",
     ) -> SendResult:
         started = time.monotonic_ns()
         contacts = _validate_notification(
@@ -424,6 +457,9 @@ class SmsAdapter:
                     "content": text,
                     "app_key": self._config.app_key,
                     "sign": self._config.app_secret.get_secret_value(),
+                    # Provider-side idempotency key; a resend of the same
+                    # delivery must not become a second SMS (issue #57).
+                    "seq_no": delivery_id,
                 },
             )
         except _TransportError as exc:
@@ -493,11 +529,17 @@ class SmtpAdapter:
         self._config = config
         self._sender = sender or SmtpSslSender()
 
+    @property
+    def idempotent(self) -> bool:
+        # SMTP has no delivery-level deduplication.
+        return False
+
     async def send(
         self,
         kind: str,
         receivers: list[Receiver],
         text: str,
+        delivery_id: str = "",
     ) -> SendResult:
         started = time.monotonic_ns()
         contacts = _validate_notification(
@@ -540,13 +582,24 @@ class VoiceAdapter:
         self._config = config
         self._sms = sms
 
+    @property
+    def idempotent(self) -> bool:
+        # A duplicate voice call is the most disruptive repeat of all.
+        return False
+
     async def send(
         self,
         kind: str,
         receivers: list[Receiver],
         text: str,
+        delivery_id: str = "",
     ) -> SendResult:
-        result = await self._sms.send(kind, receivers, text)
+        result = await self._sms.send(
+            kind,
+            receivers,
+            text,
+            delivery_id,
+        )
         return SendResult(
             ok=result.ok,
             detail=f"fallback:sms;{result.detail}",

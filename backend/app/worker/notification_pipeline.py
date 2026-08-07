@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import re
+import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -443,6 +444,14 @@ class DatabaseNotificationPipeline:
             else rowcount
         )
 
+    def _idempotent_channels(self) -> list[str]:
+        """Channels whose provider deduplicates on the delivery id."""
+        return sorted(
+            channel
+            for channel, adapter in self._adapters.items()
+            if getattr(adapter, "idempotent", False)
+        )
+
     async def _deliver_one(
         self,
         now: datetime,
@@ -452,7 +461,11 @@ class DatabaseNotificationPipeline:
         opened_channel: str | None = None
         recovered_channel: str | None = None
         async with self._database.session() as session:
-            # Reclaim stale sending claims (crash between claim and terminal).
+            # A stale 'sending' claim means the process died between the
+            # claim and the terminal write. The provider may or may not have
+            # accepted the request; only a channel that deduplicates on the
+            # delivery id can safely be retried (issue #57). Everything else
+            # goes to 'unknown' and waits for a person.
             await session.execute(
                 text(
                     """
@@ -464,11 +477,32 @@ class DatabaseNotificationPipeline:
                         updated_at = :now
                     WHERE status = 'sending'
                       AND updated_at < :stale_before
+                      AND channel = ANY(CAST(:idempotent AS text[]))
                     """
                 ),
                 {
                     "now": now,
                     "stale_before": now - timedelta(minutes=5),
+                    "idempotent": self._idempotent_channels(),
+                },
+            )
+            await session.execute(
+                text(
+                    """
+                    UPDATE notifications
+                    SET status = 'unknown',
+                        next_attempt_at = NULL,
+                        detail = 'provider_outcome_unknown',
+                        updated_at = :now
+                    WHERE status = 'sending'
+                      AND updated_at < :stale_before
+                      AND NOT (channel = ANY(CAST(:idempotent AS text[])))
+                    """
+                ),
+                {
+                    "now": now,
+                    "stale_before": now - timedelta(minutes=5),
+                    "idempotent": self._idempotent_channels(),
                 },
             )
             await session.execute(
@@ -505,6 +539,7 @@ class DatabaseNotificationPipeline:
                 select_sql = """
                     SELECT
                       notification.id,
+                      notification.delivery_id,
                       notification.kind,
                       notification.channel,
                       notification.receiver,
@@ -526,6 +561,7 @@ class DatabaseNotificationPipeline:
                 select_sql = """
                     SELECT
                       notification.id,
+                      notification.delivery_id,
                       notification.kind,
                       notification.channel,
                       notification.receiver,
@@ -555,6 +591,7 @@ class DatabaseNotificationPipeline:
                 row.get("id"),
                 "notification id",
             )
+            delivery_id = _stored_delivery_id(row.get("delivery_id"))
             channel = _stored_channel(row.get("channel"))
             circuit_until = _optional_utc(
                 row.get("circuit_open_until"),
@@ -661,6 +698,7 @@ class DatabaseNotificationPipeline:
                 kind,
                 [receiver],
                 body,
+                delivery_id,
             )
         except NotificationInputError:
             async with self._database.session() as session:
@@ -1432,6 +1470,21 @@ def _stored_kind(value: object) -> str:
             "notification kind is invalid"
         )
     return str(value)
+
+
+def _stored_delivery_id(value: object) -> str:
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 64
+        or any(ord(char) < 32 for char in value)
+    ):
+        raise NotificationPipelineConfigError(
+            "notification delivery id is invalid"
+        )
+    return value
 
 
 def _stored_channel(value: object) -> str:

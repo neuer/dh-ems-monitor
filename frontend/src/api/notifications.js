@@ -8,6 +8,7 @@ const STATUSES = new Set([
   "sent",
   "failed",
   "cancelled",
+  "unknown",
 ]);
 const KINDS = new Set([
   "alarm",

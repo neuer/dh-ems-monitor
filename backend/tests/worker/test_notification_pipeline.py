@@ -481,14 +481,18 @@ class FakeAdapter:
     calls: list[tuple[str, list[Receiver], str]] = field(
         default_factory=list
     )
+    delivery_ids: list[str] = field(default_factory=list)
+    idempotent: bool = False
 
     async def send(
         self,
         kind: str,
         receivers: list[Receiver],
         text: str,
+        delivery_id: str = "",
     ) -> SendResult:
         self.calls.append((kind, receivers, text))
+        self.delivery_ids.append(delivery_id)
         return self.result
 
 
@@ -542,9 +546,13 @@ class FakeReporter:
         self.events.append(("recovered", channel, now))
 
 
+DELIVERY_ID = "3b2a1c0d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+
+
 def delivery_row(**overrides: Any) -> dict[str, Any]:
     row: dict[str, Any] = {
         "id": 11,
+        "delivery_id": DELIVERY_ID,
         "kind": "alarm",
         "channel": "sms",
         "receiver": "13800000001",

@@ -92,6 +92,15 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 - 投递与告警入库解耦，单条流水初次发送失败后分别在 1 / 5 / 15 分钟执行三次重试（总尝试上限 4）。同渠道每次适配器失败累计一次，任意成功归零；达到连续 10 次后写 `notification_channel_state.circuit_open_until=now()+5min` 并产生 1 级平台自监控告警。熔断期到期只允许队首请求试探，成功清零并恢复自监控告警，失败重新熔断 5 分钟。外部供应商未提供统一幂等键，故数据库保证意图恰好一次、实际外发为至少一次语义；“供应商已收、数据库提交前进程退出”可能重发，M0 若提供供应商幂等字段再透传 `dedupe_key`。
 - `recover_notice` 严格读取 `enabled / levels / channels`，种子为 1–3 级仅企微；恢复先在告警事务内取消待发提醒，再按开关路由。`remind` 严格读取 `levels / interval_min`，种子为 1–2 级每 30 分钟；只锁定活动、未确认、未关闭、未静默、非 masked、非风暴、非防抖子行。每轮重新按当前级别矩阵建流水并递增 `remind_count`；确认、关闭、恢复和快速静默在各自业务事务内把待发 / 重试中提醒改为 `cancelled`，投递前再按告警事实复核，风暴或状态竞态不得穿透发送。
 
+### 6.0 通知交付语义（issue #57）
+
+- 每条 `notifications` 建行时生成不可变 `delivery_id`（UUIDv4），重试复用；适配器 `send()` 接收该值，支持幂等键的供应商必须原样透传（短信占位契约为 `seq_no`）。
+- 适配器以 `idempotent` 属性声明自身能力。当前只有 dev `fake` 渠道为 `True`（outbox 按 delivery id 收敛）；wecom / smtp / sms / voice 一律 `False`——群机器人与 SMTP 没有投递级去重，短信 `seq_no` 在 M0 实测确认前不得假定生效，语音重复拨打代价最高。
+- `sending` claim 超过 5 分钟视为「claim 与终态之间崩溃」，结果不确定：
+  - 渠道 `idempotent=True` → 回收为 `retrying`，`detail='sending_reclaimed'`，重发复用同一 delivery_id 由供应商去重；
+  - 渠道 `idempotent=False` → 置终态 `unknown`，`detail='provider_outcome_unknown'`，`next_attempt_at=NULL`（受 `ck_notifications_unknown_not_due` 约束），**不自动重发**，等待人工判断后重投。
+- 因此平台声明的语义是：幂等渠道 **provider-assisted idempotency**；非幂等渠道 **at-most-once 自动投递 + 人工兜底**，而不是 at-least-once。`unknown` 在通知记录 API 的 status 过滤与前端状态列可见。
+
 ### 6.1 Webhook 运行时
 
 - `app_settings.webhook` 必须严格为 `{"allowed_cidrs":[...],"allowed_ports":[...]}`；种子只含 RFC1918 三段及 80 / 443。loopback、link-local、multicast、unspecified 与 `169.254.169.254/32` 即使被宽泛 `0.0.0.0/0` / `::/0` 覆盖也仍拒绝，只有把所属精确敏感子网显式加入才放行。A10 的本机接收器临时加入 `127.0.0.0/8` 和验收端口，结束后原样恢复。

@@ -1768,6 +1768,7 @@ def create_app(
             "sent",
             "failed",
             "cancelled",
+            "unknown",
         ]
         | None = Query(default=None, alias="status"),
         kind: Literal[

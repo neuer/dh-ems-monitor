@@ -285,12 +285,14 @@ CREATE TABLE notify_matrix (
 CREATE TABLE notifications (
   id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   dedupe_key text NOT NULL,
+  -- 稳定外部流水号；重试复用，供应商支持幂等键时原样透传（issue #57）
+  delivery_id uuid NOT NULL DEFAULT gen_random_uuid(),
   alarm_guid text,
   kind       text NOT NULL DEFAULT 'alarm',      -- alarm|remind|recover|storm_summary|selfmon|test
   channel    text NOT NULL,                      -- voice|sms|wecom|email
   receiver   text NOT NULL,
   text       text NOT NULL,                      -- 纯文本发送快照，供重试；不经 API 回显
-  status     text NOT NULL DEFAULT 'pending',    -- pending|retrying|sending|sent|failed|cancelled
+  status     text NOT NULL DEFAULT 'pending',    -- pending|retrying|sending|sent|failed|cancelled|unknown
   attempt    smallint NOT NULL DEFAULT 0,        -- 已执行次数：初次 + 1/5/15min 三次重试
   next_attempt_at timestamptz DEFAULT now(),
   sent_at    timestamptz,
@@ -304,11 +306,20 @@ CREATE TABLE notifications (
   CONSTRAINT ck_notifications_channel
     CHECK (channel IN ('voice', 'sms', 'wecom', 'email')),
   CONSTRAINT ck_notifications_status
-    CHECK (status IN ('pending', 'retrying', 'sending', 'sent', 'failed', 'cancelled')),
+    CHECK (status IN (
+      'pending', 'retrying', 'sending', 'sent', 'failed',
+      'cancelled', 'unknown'
+    )),
+  -- unknown 在人工处置前是终态，不得带 due 时间被调度器再次捡起
+  CONSTRAINT ck_notifications_unknown_not_due
+    CHECK (status <> 'unknown' OR next_attempt_at IS NULL),
   CONSTRAINT ck_notifications_attempt CHECK (attempt >= 0),
   CONSTRAINT ck_notifications_text CHECK (char_length(text) <= 4096)
 );
 CREATE UNIQUE INDEX ux_notifications_dedupe ON notifications(dedupe_key);
+CREATE UNIQUE INDEX ux_notifications_delivery_id ON notifications(delivery_id);
+CREATE INDEX idx_notif_unknown ON notifications(updated_at DESC)
+  WHERE status = 'unknown';
 CREATE INDEX idx_notif_alarm ON notifications(alarm_guid);
 CREATE INDEX idx_notif_time  ON notifications(created_at DESC);
 CREATE INDEX idx_notif_filter

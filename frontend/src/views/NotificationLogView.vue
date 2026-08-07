@@ -28,6 +28,7 @@ const STATUSES = [
   { value: "sent", name: "已发送" },
   { value: "failed", name: "失败" },
   { value: "cancelled", name: "已取消" },
+  { value: "unknown", name: "结果未知" },
 ];
 const KINDS = [
   { value: null, name: "全部类型" },
@@ -124,6 +125,8 @@ function statusTone(value) {
     sent: "success",
     failed: "danger",
     cancelled: "neutral",
+    // 供应商已受理但本地未写回，需人工判断是否重投（issue #57）
+    unknown: "warning",
   }[value] || "neutral";
 }
 
@@ -408,7 +411,7 @@ function detailLabel(row) {
   align-items: center;
   gap: 9px;
   padding: 0 16px;
-  border-bottom: 1px solid var(--color-border-soft);
+  border-bottom: 1px solid var(--color-divider);
 }
 
 .notification-log__search > span {

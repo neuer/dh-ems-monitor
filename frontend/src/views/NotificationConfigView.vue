@@ -270,6 +270,7 @@ function statusName(status) {
     sent: "已发送",
     failed: "失败",
     cancelled: "已取消",
+    unknown: "结果未知",
   }[status] || status;
 }
 </script>
@@ -757,7 +758,7 @@ function statusName(status) {
   justify-content: space-between;
   gap: 16px;
   padding: 0 20px;
-  border-bottom: 1px solid var(--color-border-soft);
+  border-bottom: 1px solid var(--color-border);
 }
 
 .notify-card__header > div {
@@ -912,7 +913,7 @@ function statusName(status) {
 
 .group-card {
   overflow: hidden;
-  border: 1px solid var(--color-border-soft);
+  border: 1px solid var(--color-border);
   border-radius: 10px;
   background: #fbfcfd;
 }
@@ -927,7 +928,7 @@ function statusName(status) {
   align-items: center;
   justify-content: space-between;
   padding: 0 12px;
-  border-bottom: 1px solid var(--color-border-soft);
+  border-bottom: 1px solid var(--color-border);
 }
 
 .group-card > header strong {
@@ -1134,7 +1135,7 @@ function statusName(status) {
   align-items: center;
   gap: 7px;
   padding: 8px;
-  border: 1px solid var(--color-border-soft);
+  border: 1px solid var(--color-border);
   border-radius: 10px;
   background: #f9fafb;
 }

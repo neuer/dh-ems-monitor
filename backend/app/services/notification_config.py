@@ -41,7 +41,7 @@ _KINDS = frozenset(
     }
 )
 _STATUSES = frozenset(
-    {"pending", "retrying", "sent", "failed", "cancelled"}
+    {"pending", "retrying", "sent", "failed", "cancelled", "unknown"}
 )
 _LINK = re.compile(r"(?i)(?:https?://|www\.)")
 _SAFE_DETAIL = re.compile(r"^[a-z0-9_:;-]{1,128}$")

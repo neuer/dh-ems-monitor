@@ -60,6 +60,7 @@ async def test_fake_adapter_pushes_one_exact_record_per_receiver() -> None:
             Receiver(name="B", phone="13800000002"),
         ],
         "一级告警\nA区温度过高",
+        "delivery-3",
     )
 
     assert isinstance(result, SendResult)
@@ -79,12 +80,14 @@ async def test_fake_adapter_pushes_one_exact_record_per_receiver() -> None:
             "receiver": "13800000001",
             "text": "一级告警\nA区温度过高",
             "kind": "alarm",
+            "delivery_id": "delivery-3",
         },
         {
             "channel": "sms",
             "receiver": "13800000002",
             "text": "一级告警\nA区温度过高",
             "kind": "alarm",
+            "delivery_id": "delivery-3",
         },
     ]
     assert all(
@@ -262,6 +265,7 @@ async def test_sms_posts_placeholder_contract_to_exact_endpoint() -> None:
             Receiver(name="B", phone="13800000002"),
         ],
         "测试通知",
+        "delivery-7",
     )
 
     await client.aclose()
@@ -273,7 +277,11 @@ async def test_sms_posts_placeholder_contract_to_exact_endpoint() -> None:
         "content": "测试通知",
         "app_key": "dcm-app",
         "sign": "sms-secret",
+        # Provider idempotency key; the flag stays False until M0 confirms
+        # the real contract honours it (issue #57).
+        "seq_no": "delivery-7",
     }
+    assert adapter.idempotent is False
 
 
 @dataclass

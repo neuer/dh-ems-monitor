@@ -40,6 +40,11 @@ INTERVAL_SECONDS = {
     "hour": 3_600,
 }
 HOST_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$")
+
+# Kept in step with backend/app/collector/ingress.py by the shared contract in
+# docs/DEV-SPEC.md 12.1; duplicated rather than imported because mock-ems must
+# stay installable without the backend package.
+MAX_DEVICES_PER_PAGE = 500
 USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 LOGGER = logging.getLogger("mock_ems")
 
@@ -69,8 +74,12 @@ class ServerConfig:
             or self.push_interval_s <= 0
         ):
             raise ValueError("push_interval_s must be positive")
-        if self.push_page_devices <= 0:
-            raise ValueError("push_page_devices must be positive")
+        # Mirrors the platform ingress bound (issue #65): a mock that can
+        # emit a page the platform will refuse is a dev-only trap.
+        if not 0 < self.push_page_devices <= MAX_DEVICES_PER_PAGE:
+            raise ValueError(
+                "push_page_devices must be within the ingress page bound"
+            )
         if self.push_max_pending_alarms <= 0:
             raise ValueError("push_max_pending_alarms must be positive")
         if not self.push_allowed_hosts or any(

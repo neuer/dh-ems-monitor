@@ -31,6 +31,18 @@ _SIGNATURE_MAX_SKEW_S = 300
 # is the backstop rather than an ever-growing in-memory set (issue #66).
 _MAX_MERGED_RESOURCE_IDS = 4096
 
+# Structural bounds (issue #65). The 4 MiB body limit only bounds bytes; a
+# legal-sized body can still carry a very large number of small objects, and
+# every one of them costs parsing, normalisation, hashing, drift detection and
+# a pair of Redis EVAL arguments.
+MAX_DEVICES_PER_PAGE = 500
+MAX_POINTS_PER_DEVICE = 500
+MAX_POINTS_PER_PAGE = 20_000
+MAX_ALARMS_PER_BATCH = 500
+MAX_IDENTIFIER_LENGTH = 256
+MAX_TEXT_LENGTH = 4_096
+MAX_JSON_DEPTH = 32
+
 
 ACK: dict[str, Any] = {
     "error_code": 0,
@@ -729,6 +741,10 @@ class EmsPushIngress:
     ) -> tuple[int, ...]:
         if not items:
             return ()
+        if len(items) > MAX_ALARMS_PER_BATCH:
+            # One EVAL must stay bounded in both argument count and work;
+            # beyond this EMS is expected to paginate (issue #65).
+            raise IngressRejection(1, "batch too large")
         keys = [stream, *(item[0] for item in items)]
         arguments = [
             kind,
@@ -1046,7 +1062,14 @@ def _normalize_data_push(
         isinstance(device, Mapping) for device in devices
     ):
         raise ValueError("invalid EMS devices")
+    if len(devices) > MAX_DEVICES_PER_PAGE:
+        raise ValueError("too many EMS devices in one page")
     normalized_devices = [_normalize_device(device) for device in devices]
+    total_points = sum(
+        len(device["points"] or ()) for device in normalized_devices
+    )
+    if total_points > MAX_POINTS_PER_PAGE:
+        raise ValueError("too many EMS points in one page")
     if any(
         point["save_time"] > period + MAX_FUTURE_SKEW_S
         for device in normalized_devices
@@ -1174,6 +1197,8 @@ def _normalize_device(device: Mapping[str, Any]) -> dict[str, Any]:
         or not all(isinstance(point, Mapping) for point in points)
     ):
         raise ValueError("invalid EMS points")
+    if points is not None and len(points) > MAX_POINTS_PER_DEVICE:
+        raise ValueError("too many EMS points on one device")
     normalized = {
         **dict(device),
         "resource_id": resource_id,
@@ -1218,11 +1243,21 @@ def _normalize_alarm_push(
     data = payload.get("data")
     if not isinstance(data, Mapping):
         raise ValueError("invalid EMS alarm push")
-    items = data.get("alarms", data.get("alarm"))
+    plural = data.get("alarms")
+    singular = data.get("alarm")
+    if (
+        plural is not None
+        and singular is not None
+        and plural != singular
+    ):
+        raise ValueError("conflicting EMS alarm aliases")
+    items = plural if plural is not None else singular
     if not isinstance(items, list) or not all(
         isinstance(item, Mapping) for item in items
     ):
         raise ValueError("invalid EMS alarms")
+    if len(items) > MAX_ALARMS_PER_BATCH:
+        raise ValueError("too many EMS alarms in one batch")
     normalized: list[dict[str, Any]] = []
     for item in items:
         guid = item.get("guid")
@@ -1309,10 +1344,28 @@ def _resolve_resource_kind(
 
 
 def _resource_id(item: Mapping[str, Any]) -> str:
-    value = item.get("resource_id", item.get("resource_ids"))
-    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], str):
-        value = value[0]
-    if not isinstance(value, str) or not value:
+    """Accept either spelling, but refuse a request that uses both differently.
+
+    Issue #65: preferring one alias silently picked a winner, so a payload
+    carrying two different resources was accepted as one of them with no way
+    to tell which the sender meant.
+    """
+    singular = item.get("resource_id")
+    plural = item.get("resource_ids")
+    if isinstance(plural, list) and len(plural) == 1:
+        plural = plural[0]
+    if (
+        singular is not None
+        and plural is not None
+        and singular != plural
+    ):
+        raise ValueError("conflicting EMS resource_id aliases")
+    value = singular if singular is not None else plural
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > MAX_IDENTIFIER_LENGTH
+    ):
         raise ValueError("invalid EMS resource_id")
     return value
 

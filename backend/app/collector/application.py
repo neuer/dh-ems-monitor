@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from time import monotonic
@@ -30,6 +31,7 @@ from app.collector.ingress import (
     DatabaseIngressPolicyProvider,
     DatabaseKnownResourceProvider,
     EmsPushIngress,
+    MAX_JSON_DEPTH,
     IngressRejection,
     PushObservation,
 )
@@ -429,7 +431,68 @@ async def _read_push_body(request: Request) -> bytes:
 
 
 def _parse_push_body(body: bytes) -> object:
-    return json.loads(body)
+    """Parse strictly: duplicate keys and non-finite numbers are rejected.
+
+    Issue #65: the default decoder silently keeps the last of a duplicated
+    key, so two parsers reading the same bytes could disagree about what the
+    request said.
+    """
+    try:
+        text_body = body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("invalid EMS push encoding") from exc
+    if not _json_nesting_within(text_body, maximum=MAX_JSON_DEPTH):
+        raise ValueError("EMS push nesting is too deep")
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate EMS push key")
+            result[key] = value
+        return result
+
+    def reject_constant(_value: str) -> None:
+        raise ValueError("invalid EMS push constant")
+
+    def finite_float(value: str) -> float:
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            raise ValueError("invalid EMS push number")
+        return parsed
+
+    return json.loads(
+        text_body,
+        object_pairs_hook=unique_object,
+        parse_constant=reject_constant,
+        parse_float=finite_float,
+    )
+
+
+def _json_nesting_within(serialized: str, *, maximum: int) -> bool:
+    depth = 0
+    in_string = False
+    escaped = False
+    for character in serialized:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+        if character == '"':
+            in_string = True
+        elif character in "[{":
+            depth += 1
+            if depth > maximum:
+                return False
+        elif character in "]}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return True
 
 
 def _append_push_chunk(

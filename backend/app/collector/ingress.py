@@ -21,6 +21,11 @@ from app.schemas.ems_alarm import parse_alarm_payload
 LOGGER = logging.getLogger(__name__)
 MAX_FUTURE_SKEW_S = 300
 
+_SIGNATURE_HEADER = "x-dcm-signature"
+_SIGNATURE_TIMESTAMP_HEADER = "x-dcm-timestamp"
+_SIGNATURE_NONCE_HEADER = "x-dcm-nonce"
+_SIGNATURE_MAX_SKEW_S = 300
+
 
 ACK: dict[str, Any] = {
     "error_code": 0,
@@ -77,6 +82,12 @@ class IngressPolicy:
     expected_version: str
     allowed_sources: tuple[str, ...]
     trusted_proxies: tuple[str, ...] = ()
+    # Long-lived push credential, independent of the EMS login session so it
+    # survives reconnects instead of leaving the ingress on IP alone (#55).
+    push_hmac_secret: str = ""
+    # Bounded window after the last healthy session during which a push may
+    # still be accepted without a session token. Zero fails closed at once.
+    push_grace_s: int = 300
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,11 +158,13 @@ class DatabaseIngressPolicyProvider:
         clock: Callable[[], float] = monotonic,
         resolver: HostResolver | None = None,
         self_monitor: SelfMonitor | None = None,
+        cipher: Any | None = None,
     ) -> None:
         if cache_ttl_s <= 0:
             raise ValueError("cache_ttl_s must be positive")
         self._database = database
         self._env = env
+        self._cipher = cipher
         self._cache_ttl_s = cache_ttl_s
         self._clock = clock
         self._resolver = resolver or _resolve_host_addresses
@@ -249,7 +262,7 @@ class DatabaseIngressPolicyProvider:
                         {"sources": json.dumps(resolved_sources)},
                     )
                     await session.commit()
-        policy = _parse_policy(stored)
+        policy = _parse_policy(stored, self._cipher)
         if (
             self._env != "dev"
             and not policy.allowed_sources
@@ -335,6 +348,7 @@ class EmsPushIngress:
         policy_provider: PolicyProvider,
         drift_monitor: Any | None = None,
         known_resources: KnownResourceProvider | None = None,
+        self_monitor: SelfMonitor | None = None,
         max_pending_periods: int = 4,
         max_drift_queue: int = 32,
         wall_clock: Callable[[], datetime] = (lambda: datetime.now(UTC)),
@@ -347,6 +361,8 @@ class EmsPushIngress:
         self._policy_provider = policy_provider
         self._drift_monitor = drift_monitor
         self._known_resources = known_resources
+        self._self_monitor = self_monitor
+        self._degraded_alerted = False
         self._period_pages: dict[
             int,
             tuple[int, dict[int, set[str]]],
@@ -508,7 +524,7 @@ class EmsPushIngress:
             policy.trusted_proxies,
         )
         _require_allowed_source(source_ip, policy.allowed_sources)
-        await self._require_token(token)
+        await self._require_token(token, policy)
         return policy
 
     async def record_timeout(self, stage: str) -> None:
@@ -618,7 +634,11 @@ class EmsPushIngress:
             raise IngressRejection(1, "queue saturated")
         return added
 
-    async def _require_token(self, token: str | None) -> None:
+    async def _require_token(
+        self,
+        token: str | None,
+        policy: IngressPolicy,
+    ) -> None:
         try:
             active = await self._redis.get("dcm:ems:active_token")
             if isinstance(active, bytes):
@@ -633,12 +653,129 @@ class EmsPushIngress:
                 "receiver unavailable",
             ) from exc
         # When a live EMS session token exists, push must present it (#12).
-        # When no active token (disconnect / restart), skip comparison so EMS
-        # may still push under IP allowlist with its last header (#36).
-        if not isinstance(active, str) or not active:
+        if isinstance(active, str) and active:
+            if token is None or not hmac.compare_digest(active, token):
+                raise IngressRejection(2, "token invalid")
             return
-        if token is None or not hmac.compare_digest(active, token):
-            raise IngressRejection(2, "token invalid")
+        if policy.push_hmac_secret:
+            # The request signature is the standing credential; it does not
+            # depend on a session, so no grace window is needed.
+            return
+        await self._require_grace(policy)
+
+    async def _require_grace(self, policy: IngressPolicy) -> None:
+        """Bound the IP-only window that a dropped session opens (issue #55).
+
+        Issue #36 skipped the token comparison whenever no session token
+        existed, so a collector restart or a cleared Redis downgraded push
+        authentication to source IP indefinitely.
+        """
+        if policy.push_grace_s <= 0:
+            raise IngressRejection(2, "token required")
+        try:
+            raw = await self._redis.get("dcm:ems:last_healthy_at")
+        except Exception as exc:
+            raise IngressRejection(1, "receiver unavailable") from exc
+        last_healthy = _parse_timestamp(raw)
+        if last_healthy is None:
+            # No session has ever been healthy, so there is nothing to grant a
+            # grace period against.
+            raise IngressRejection(2, "token required")
+        age_s = max(
+            0.0,
+            (
+                self._wall_clock().astimezone(UTC) - last_healthy
+            ).total_seconds(),
+        )
+        if age_s > policy.push_grace_s:
+            await self._alert_degraded(
+                "EMS ingress push grace window expired",
+                recovered=False,
+            )
+            raise IngressRejection(2, "token required")
+        await self._alert_degraded(
+            "EMS ingress accepted push without a session token",
+            recovered=False,
+        )
+
+    async def _alert_degraded(
+        self,
+        reason: str,
+        *,
+        recovered: bool,
+    ) -> None:
+        if self._self_monitor is None or self._degraded_alerted == (
+            not recovered
+        ):
+            return
+        self._degraded_alerted = not recovered
+        try:
+            await self._self_monitor(None, reason, 1)
+        except Exception as exc:
+            LOGGER.warning(
+                "EMS ingress degradation alert failed: %s",
+                type(exc).__name__,
+            )
+
+    async def verify_signature(
+        self,
+        *,
+        policy: IngressPolicy,
+        method: str,
+        path: str,
+        body: bytes,
+        headers: Mapping[str, str],
+    ) -> None:
+        """Check the standing push signature; a no-op when none is configured."""
+        if not policy.push_hmac_secret:
+            return
+        timestamp = headers.get(_SIGNATURE_TIMESTAMP_HEADER)
+        nonce = headers.get(_SIGNATURE_NONCE_HEADER)
+        provided = headers.get(_SIGNATURE_HEADER)
+        if (
+            not timestamp
+            or not nonce
+            or not provided
+            or len(nonce) > 128
+            or len(provided) > 256
+        ):
+            raise IngressRejection(2, "signature required")
+        try:
+            issued_at = int(timestamp)
+        except ValueError as exc:
+            raise IngressRejection(2, "signature invalid") from exc
+        now = int(self._wall_clock().astimezone(UTC).timestamp())
+        if abs(now - issued_at) > _SIGNATURE_MAX_SKEW_S:
+            raise IngressRejection(2, "signature expired")
+        expected = hmac.new(
+            policy.push_hmac_secret.encode("utf-8"),
+            "\n".join(
+                (
+                    timestamp,
+                    nonce,
+                    method.upper(),
+                    path,
+                    hashlib.sha256(body).hexdigest(),
+                )
+            ).encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(expected, provided):
+            raise IngressRejection(2, "signature invalid")
+        await self._consume_nonce(nonce)
+
+    async def _consume_nonce(self, nonce: str) -> None:
+        try:
+            first_use = await self._redis.set(
+                f"dcm:ingress:nonce:{nonce}",
+                "1",
+                nx=True,
+                ex=_SIGNATURE_MAX_SKEW_S * 2,
+            )
+        except Exception as exc:
+            raise IngressRejection(1, "receiver unavailable") from exc
+        if not first_use:
+            raise IngressRejection(2, "signature replayed")
 
     async def _observe_data_resources(
         self,
@@ -705,6 +842,23 @@ class EmsPushIngress:
                 return None
             self._period_pages.pop(period, None)
             return set().union(*pages.values())
+
+
+def _parse_timestamp(raw: object) -> datetime | None:
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(UTC)
 
 
 def _observation_fields(
@@ -792,6 +946,7 @@ def _data_drift_observation(
 
 def _parse_policy(
     stored: object,
+    cipher: Any | None = None,
 ) -> IngressPolicy:
     if not isinstance(stored, Mapping):
         raise ValueError("EMS ingress policy is missing")
@@ -810,7 +965,39 @@ def _parse_policy(
         expected_version=version,
         allowed_sources=allowed_sources,
         trusted_proxies=trusted_proxies,
+        push_hmac_secret=_push_hmac_secret(stored, cipher),
+        push_grace_s=_push_grace_s(stored),
     )
+
+
+def _push_hmac_secret(
+    stored: Mapping[str, Any],
+    cipher: Any | None,
+) -> str:
+    encrypted = stored.get("push_hmac_secret_enc")
+    if encrypted is None:
+        return ""
+    if (
+        not isinstance(encrypted, str)
+        or not encrypted
+        or cipher is None
+    ):
+        raise ValueError("EMS ingress push secret is invalid")
+    secret = cipher.decrypt(encrypted).get_secret_value()
+    if len(secret.encode("utf-8")) < 32:
+        raise ValueError("EMS ingress push secret is too short")
+    return secret
+
+
+def _push_grace_s(stored: Mapping[str, Any]) -> int:
+    value = stored.get("push_grace_s", 300)
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 0 <= value <= 86_400
+    ):
+        raise ValueError("EMS ingress push_grace_s is invalid")
+    return value
 
 
 async def _resolve_host_addresses(host: str) -> tuple[str, ...]:

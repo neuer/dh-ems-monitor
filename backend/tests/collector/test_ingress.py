@@ -25,11 +25,23 @@ from app.core.config import Settings
 
 
 class FakeRedis:
-    def __init__(self, *, with_active_token: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        with_active_token: bool = False,
+        last_healthy_at: str | None = "",
+    ) -> None:
         # Active session token is optional; when present, push must match (#12).
         self.values: dict[str, str] = {}
         if with_active_token:
             self.values["dcm:ems:active_token"] = "active-token"
+        # Without a token the ingress only accepts pushes inside the grace
+        # window after the last healthy session (#55); most tests here are
+        # about parsing and enqueueing, so they model a live session.
+        if last_healthy_at == "":
+            last_healthy_at = datetime.now(UTC).isoformat()
+        if last_healthy_at is not None:
+            self.values["dcm:ems:last_healthy_at"] = last_healthy_at
         self.hashes: dict[str, dict[str, str]] = {}
         self.entries: list[tuple[str, dict[str, str]]] = []
         self.dedup: set[str] = set()

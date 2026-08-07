@@ -42,6 +42,7 @@ from app.collector.monitoring import (
 from app.collector.session import EmsSessionManager
 from app.collector.token_store import RedisTokenStore
 from app.core.config import Settings, get_settings
+from app.core.credentials import CredentialCipher
 from app.core.database import Database
 
 
@@ -218,6 +219,9 @@ def create_collector_app(
                     database=resolved_database,
                     env=resolved_settings.env,
                     self_monitor=ingress_self_monitor,
+                    cipher=CredentialCipher(
+                        resolved_settings.secret_key
+                    ),
                 )
                 await policy_provider()
                 known_resources = None
@@ -231,6 +235,7 @@ def create_collector_app(
                     policy_provider=policy_provider,
                     drift_monitor=active_drift_monitor,
                     known_resources=known_resources,
+                    self_monitor=ingress_self_monitor,
                 )
             app.state.session_manager = active_manager
             app.state.config_sync_runtime = (
@@ -344,6 +349,15 @@ def create_collector_app(
             read_ms = _elapsed_ms(read_started)
             stage = "process"
             async with asyncio.timeout(_PROCESS_TIMEOUT_S):
+                # Signed pushes can only be checked once the body is known,
+                # but still before it is parsed (issue #55).
+                await active_ingress.verify_signature(
+                    policy=policy,
+                    method=request.method,
+                    path=request.url.path,
+                    body=body,
+                    headers=request.headers,
+                )
                 parse_started = monotonic()
                 payload = _parse_push_body(body)
                 receive = (

@@ -840,6 +840,7 @@ async def test_database_login_refreshes_role_and_writes_audit_atomically() -> No
             "display_name": "Old Name",
             "role": "viewer",
             "enabled": True,
+            "auth_version": 4,
         }
     )
     repository = DatabaseUserRepository(FakeDatabase(session))
@@ -849,12 +850,16 @@ async def test_database_login_refreshes_role_and_writes_audit_atomically() -> No
         role="admin",
     )
 
-    assert (
-        await repository.record_login(
-            principal,
-            client_ip="192.0.2.20",
-        )
-        == principal
+    # viewer -> admin is a privilege change, so the epoch advances and every
+    # token minted under the old role stops validating (issue #53).
+    assert await repository.record_login(
+        principal,
+        client_ip="192.0.2.20",
+    ) == AuthenticatedPrincipal(
+        username="tong",
+        display_name="Tong",
+        role="admin",
+        auth_version=5,
     )
 
     assert session.commits == 1
@@ -882,6 +887,7 @@ async def test_database_login_rejects_disabled_cached_user() -> None:
             "display_name": "Tong",
             "role": "admin",
             "enabled": False,
+            "auth_version": 1,
         }
     )
     repository = DatabaseUserRepository(FakeDatabase(session))

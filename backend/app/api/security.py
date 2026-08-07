@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request, status
@@ -9,6 +10,11 @@ from app.api.auth import (
     JwtCodec,
     TokenValidationError,
     ValidatedAccessToken,
+)
+from app.api.session_state import (
+    SessionStateError,
+    is_jti_revoked,
+    load_session_state,
 )
 
 
@@ -27,15 +33,25 @@ async def validate_access_token(
     redis: Any | None,
     env: str = "dev",
 ) -> ValidatedAccessToken:
-    """Decode JWT and enforce jti / disabled denylist (HTTP + WebSocket)."""
+    """Decode a JWT and enforce jti, disabled and epoch state (HTTP + WS)."""
     access = codec.decode_with_expiry(token)
     if redis is None:
         return access
     try:
-        revoked = await redis.get(f"dcm:auth:revoked:{access.jti}")
-        disabled = await redis.get(
-            f"dcm:auth:disabled:{access.principal.username}"
+        revoked = await is_jti_revoked(redis, access.jti)
+        state = await load_session_state(
+            redis,
+            access.principal.username,
         )
+    except SessionStateError:
+        # A state document we cannot interpret must not read as "no
+        # revocation"; treat it like any other dependency failure.
+        if env == "prod":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="authentication service unavailable",
+            ) from None
+        raise TokenValidationError("token revoked") from None
     except Exception:
         if env == "prod":
             raise HTTPException(
@@ -43,8 +59,20 @@ async def validate_access_token(
                 detail="authentication service unavailable",
             ) from None
         return access
-    if revoked is not None or disabled is not None:
+    if revoked:
         raise TokenValidationError("token revoked")
+    if state is None:
+        # The mirror outlives every token that could still be presented, so a
+        # missing key means nothing was revoked inside this token's lifetime.
+        return access
+    if state.disabled or access.auth_version < state.auth_version:
+        raise TokenValidationError("token revoked")
+    if state.role is not None and state.role != access.principal.role:
+        # Do not trust the role frozen into the JWT for privileged routes.
+        return replace(
+            access,
+            principal=replace(access.principal, role=state.role),
+        )
     return access
 
 

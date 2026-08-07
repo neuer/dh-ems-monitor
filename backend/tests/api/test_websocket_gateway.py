@@ -214,7 +214,10 @@ async def test_gateway_authenticates_then_routes_only_subscribed_channel() -> No
 
     assert websocket.accepted is True
     assert websocket.closed == []
-    assert redis.pubsub_value.subscriptions == ["dcm:ws:events"]
+    assert redis.pubsub_value.subscriptions == [
+        "dcm:ws:events",
+        "dcm:auth:revocations",
+    ]
     assert gateway.connection_count == 0
 
 
@@ -302,7 +305,7 @@ async def test_subscription_ready_waits_for_redis_subscribe_ack() -> None:
                 await self.ack_gate.wait()
                 return {
                     "type": "subscribe",
-                    "channel": "dcm:ws:events",
+                    "channel": self.subscriptions[-1],
                     "data": 1,
                 }
             return await super().get_message(
@@ -339,6 +342,7 @@ async def test_subscription_ready_waits_for_redis_subscribe_ack() -> None:
 async def test_ready_budget_covers_subscribe_and_ack_operations() -> None:
     class TwoStepPubSub(FakePubSub):
         ack_finished = asyncio.Event()
+        acked = 0
 
         async def subscribe(self, channel: str) -> None:
             self.subscriptions.append(channel)
@@ -352,10 +356,12 @@ async def test_ready_budget_covers_subscribe_and_ack_operations() -> None:
         ) -> dict[str, Any] | None:
             if not ignore_subscribe_messages:
                 await asyncio.sleep(0.15)
-                self.ack_finished.set()
+                self.acked += 1
+                if self.acked == 2:
+                    self.ack_finished.set()
                 return {
                     "type": "subscribe",
-                    "channel": "dcm:ws:events",
+                    "channel": self.subscriptions[-1],
                     "data": 1,
                 }
             return await super().get_message(

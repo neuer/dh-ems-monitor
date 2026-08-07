@@ -530,7 +530,10 @@ CREATE TABLE users (
   display_name text,
   role         text NOT NULL CHECK (role IN ('admin','viewer')),
   last_login   timestamptz,
-  enabled      boolean NOT NULL DEFAULT true
+  enabled      boolean NOT NULL DEFAULT true,
+  -- Bumped on disable / role change / admin revoke so already-issued JWTs and
+  -- established WebSocket sessions stop being accepted (issue #53).
+  auth_version integer NOT NULL DEFAULT 1 CHECK (auth_version >= 1)
 );
 
 CREATE TABLE audit_logs (

@@ -20,6 +20,15 @@ with warnings.catch_warnings():
     from ldap3 import Connection, Server, Tls
     from ldap3.utils.conv import escape_filter_chars
 
+from app.api.session_state import (
+    REVOCATION_CHANNEL,
+    SessionState,
+    default_ttl_s as default_state_ttl_s,
+    jti_revocation_message,
+    revoked_key,
+    store_session_state,
+    user_revocation_message,
+)
 from app.core.config import Settings
 
 
@@ -48,6 +57,9 @@ class AuthenticatedPrincipal:
     username: str
     role: Literal["admin", "viewer"]
     display_name: str = ""
+    # Epoch from users.auth_version; credential verifiers cannot know it, so
+    # only DatabaseUserRepository.record_login fills in the real value.
+    auth_version: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +129,10 @@ class ValidatedAccessToken:
     expires_in_s: float
     jti: str
 
+    @property
+    def auth_version(self) -> int:
+        return self.principal.auth_version
+
 
 class JwtCodec:
     """Issue and validate the platform's scoped HS256 access token."""
@@ -154,10 +170,17 @@ class JwtCodec:
             ) from exc
         if principal.role not in {"admin", "viewer"}:
             raise AuthConfigurationError("invalid JWT principal")
+        if (
+            isinstance(principal.auth_version, bool)
+            or not isinstance(principal.auth_version, int)
+            or principal.auth_version < 1
+        ):
+            raise AuthConfigurationError("invalid JWT principal")
         claims = {
             "sub": username,
             "name": principal.display_name or username,
             "role": principal.role,
+            "ver": principal.auth_version,
             "iss": self._issuer,
             "aud": self._audience,
             "iat": int(now.timestamp()),
@@ -217,6 +240,9 @@ class JwtCodec:
         display_name = claims.get("name")
         role = claims.get("role")
         token_id = claims.get("jti")
+        # Tokens minted before issue #53 carry no "ver"; treat them as the
+        # initial epoch so any later bump still invalidates them.
+        auth_version = claims.get("ver", 1)
         if (
             isinstance(issued_at, bool)
             or not isinstance(issued_at, int)
@@ -229,6 +255,9 @@ class JwtCodec:
             or role not in {"admin", "viewer"}
             or not isinstance(token_id, str)
             or not token_id
+            or isinstance(auth_version, bool)
+            or not isinstance(auth_version, int)
+            or auth_version < 1
             or (
                 display_name is not None
                 and not isinstance(display_name, str)
@@ -245,6 +274,7 @@ class JwtCodec:
             username=normalized,
             display_name=display_name or normalized,
             role=role,
+            auth_version=auth_version,
         )
         expiry = datetime.fromtimestamp(expires_at, tz=UTC)
         return ValidatedAccessToken(
@@ -691,7 +721,7 @@ class DatabaseUserRepository:
             result = await session.execute(
                 text(
                     """
-                    SELECT display_name, role, enabled
+                    SELECT display_name, role, enabled, auth_version
                     FROM users
                     WHERE username = :username
                     FOR UPDATE
@@ -713,6 +743,21 @@ class DatabaseUserRepository:
                     "role": existing["role"],
                 }
             )
+            # An AD group change is a privilege change: burn the epoch so the
+            # tokens minted under the previous role stop being accepted
+            # (issue #53).
+            previous_version = (
+                1
+                if existing is None
+                else _positive_int(existing["auth_version"])
+            )
+            role_changed = (
+                existing is not None
+                and existing["role"] != principal.role
+            )
+            auth_version = previous_version + 1 if role_changed else (
+                previous_version
+            )
             after = {
                 "display_name": (
                     principal.display_name or principal.username
@@ -723,21 +768,25 @@ class DatabaseUserRepository:
                 text(
                     """
                     INSERT INTO users (
-                      username, display_name, role, last_login
+                      username, display_name, role, last_login,
+                      auth_version
                     )
                     VALUES (
-                      :username, :display_name, :role, now()
+                      :username, :display_name, :role, now(),
+                      :auth_version
                     )
                     ON CONFLICT (username) DO UPDATE SET
                       display_name = EXCLUDED.display_name,
                       role = EXCLUDED.role,
-                      last_login = EXCLUDED.last_login
+                      last_login = EXCLUDED.last_login,
+                      auth_version = EXCLUDED.auth_version
                     """
                 ),
                 {
                     "username": principal.username,
                     "display_name": after["display_name"],
                     "role": principal.role,
+                    "auth_version": auth_version,
                 },
             )
             await session.execute(
@@ -774,30 +823,62 @@ class DatabaseUserRepository:
             username=principal.username,
             display_name=str(after["display_name"]),
             role=principal.role,
+            auth_version=auth_version,
         )
 
 
-async def mark_user_disabled_in_cache(
+async def publish_session_state(
     redis: Any,
-    username: str,
+    principal: AuthenticatedPrincipal,
     *,
-    ttl_s: int = 8 * 3600,
+    ttl_s: int,
+    disabled: bool = False,
 ) -> None:
-    """Block already-issued JWTs for a disabled user until expiry window."""
-    await redis.set(
-        f"dcm:auth:disabled:{_normalize_username(username)}",
-        "1",
-        ex=max(1, ttl_s),
+    """Mirror the authoritative epoch so every API process can enforce it."""
+    username = _normalize_username(principal.username)
+    await store_session_state(
+        redis,
+        username,
+        SessionState(
+            auth_version=principal.auth_version,
+            disabled=disabled,
+            role=principal.role,
+        ),
+        ttl_s=ttl_s,
     )
 
 
-async def clear_user_disabled_in_cache(
+async def revoke_user_sessions(
     redis: Any,
+    *,
     username: str,
+    auth_version: int,
+    role: Literal["admin", "viewer"] | None = None,
+    disabled: bool = False,
+    ttl_s: int,
 ) -> None:
-    await redis.delete(
-        f"dcm:auth:disabled:{_normalize_username(username)}"
+    """Invalidate every live token for a user and unseat their WebSockets."""
+    normalized = _normalize_username(username)
+    await store_session_state(
+        redis,
+        normalized,
+        SessionState(
+            auth_version=auth_version,
+            disabled=disabled,
+            role=role,
+        ),
+        ttl_s=ttl_s,
     )
+    await redis.publish(
+        REVOCATION_CHANNEL,
+        user_revocation_message(normalized, auth_version),
+    )
+
+
+def _positive_int(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return 1
+    return value
 
 
 class AuthenticationService:
@@ -808,11 +889,15 @@ class AuthenticationService:
         limiter: LoginAttemptLimiter,
         repository: UserRepository,
         token_codec: JwtCodec,
+        redis: Any | None = None,
+        state_ttl_s: int = default_state_ttl_s(8),
     ) -> None:
         self._verifier = verifier
         self._limiter = limiter
         self._repository = repository
         self._token_codec = token_codec
+        self._redis = redis
+        self._state_ttl_s = state_ttl_s
 
     async def login(
         self,
@@ -890,6 +975,19 @@ class AuthenticationService:
             raise AuthenticationUnavailableError(
                 "authentication dependency failed"
             ) from exc
+        if self._redis is not None:
+            # Mirror the epoch before handing out the token, otherwise a bump
+            # that landed during login could be overwritten by a stale value.
+            try:
+                await publish_session_state(
+                    self._redis,
+                    persisted,
+                    ttl_s=self._state_ttl_s,
+                )
+            except Exception as exc:
+                raise AuthenticationUnavailableError(
+                    "authentication dependency failed"
+                ) from exc
         return AuthenticationResult(
             token=self._token_codec.issue(persisted),
             user=persisted,
@@ -908,9 +1006,15 @@ class AuthenticationService:
         now = datetime.now(UTC)
         ttl = max(1, int((expires_at - now).total_seconds()))
         await redis.set(
-            f"dcm:auth:revoked:{jti}",
+            revoked_key(jti),
             "1",
             ex=ttl,
+        )
+        # Denylisting only stops the next request; established WebSockets need
+        # an explicit notice to drop now rather than at token expiry (#53).
+        await redis.publish(
+            REVOCATION_CHANNEL,
+            jti_revocation_message(jti),
         )
 
     async def _release_reservation(
@@ -959,6 +1063,8 @@ def build_authentication_service(
         limiter=RedisLoginAttemptLimiter(redis),
         repository=DatabaseUserRepository(database),
         token_codec=token_codec,
+        redis=redis,
+        state_ttl_s=default_state_ttl_s(settings.jwt_expire_hours),
     )
 
 

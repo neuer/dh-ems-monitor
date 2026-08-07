@@ -8,6 +8,7 @@ import math
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -16,10 +17,26 @@ from fastapi import HTTPException
 
 from app.api.auth import JwtCodec, TokenValidationError
 from app.api.security import validate_access_token
+from app.api.session_state import (
+    REVOCATION_CHANNEL,
+    SessionState,
+    SessionStateError,
+    is_jti_revoked,
+    load_session_state,
+    parse_revocation,
+)
+
+
+class _StateOutcome(Enum):
+    """Distinguishes "Redis is down" from "Redis returned garbage"."""
+
+    UNAVAILABLE = "unavailable"
+    UNREADABLE = "unreadable"
 
 
 LOGGER = logging.getLogger("api.websocket")
 _REDIS_CHANNEL = "dcm:ws:events"
+_SUBSCRIBED_CHANNELS = (_REDIS_CHANNEL, REVOCATION_CHANNEL)
 _STATIC_CHANNELS = frozenset({"overview", "alarms", "system"})
 
 
@@ -33,6 +50,11 @@ class _ClientConnection:
     channels: frozenset[str]
     outbound: asyncio.Queue[str]
     closing: bool = False
+    # Session identity, so a revocation can unseat this connection without
+    # waiting for the token to expire (issue #53).
+    username: str = ""
+    jti: str = ""
+    auth_version: int = 1
 
 
 class WebSocketGateway:
@@ -53,8 +75,12 @@ class WebSocketGateway:
         max_connections: int = 500,
         max_channels: int = 100,
         outbound_queue_size: int = 32,
+        revalidation_interval_s: float = 30.0,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         expiry_sleep: Callable[
+            [float], Awaitable[None]
+        ] = asyncio.sleep,
+        revalidation_sleep: Callable[
             [float], Awaitable[None]
         ] = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
@@ -70,6 +96,7 @@ class WebSocketGateway:
             or max_connections <= 0
             or max_channels <= 0
             or outbound_queue_size <= 0
+            or revalidation_interval_s <= 0
         ):
             raise ValueError("invalid WebSocket gateway bounds")
         self._redis = redis
@@ -85,9 +112,12 @@ class WebSocketGateway:
         self._max_connections = max_connections
         self._max_channels = max_channels
         self._outbound_queue_size = outbound_queue_size
+        self._revalidation_interval_s = revalidation_interval_s
         self._sleep = sleep
         self._expiry_sleep = expiry_sleep
+        self._revalidation_sleep = revalidation_sleep
         self._monotonic = monotonic
+        self._revalidation_task: asyncio.Task[None] | None = None
         self._connections: set[_ClientConnection] = set()
         self._pending: dict[int, WebSocket] = {}
         self._closing: dict[int, WebSocket] = {}
@@ -108,6 +138,14 @@ class WebSocketGateway:
     async def start(self) -> None:
         async with self._listener_lock:
             self._started = True
+            if (
+                self._revalidation_task is None
+                or self._revalidation_task.done()
+            ):
+                self._revalidation_task = asyncio.create_task(
+                    self._revalidate_loop(),
+                    name="dcm-ws-session-revalidation",
+                )
 
     async def stop(self) -> None:
         async with self._listener_lock:
@@ -117,9 +155,14 @@ class WebSocketGateway:
             listener = self._listener_task
             self._listener_task = None
             self._listener_retrying = False
+            revalidation = self._revalidation_task
+            self._revalidation_task = None
         if listener is not None:
             listener.cancel()
             await asyncio.gather(listener, return_exceptions=True)
+        if revalidation is not None:
+            revalidation.cancel()
+            await asyncio.gather(revalidation, return_exceptions=True)
         async with self._lock:
             connections = tuple(self._connections)
             pending_websockets = tuple(self._pending.values())
@@ -203,6 +246,9 @@ class WebSocketGateway:
                 outbound=asyncio.Queue(
                     maxsize=self._outbound_queue_size
                 ),
+                username=access.principal.username,
+                jti=access.jti,
+                auth_version=access.principal.auth_version,
             )
             if not await self._activate(connection):
                 await self._safe_close(websocket, code=1012)
@@ -289,6 +335,115 @@ class WebSocketGateway:
         for connection in evicted:
             self._spawn_close(connection.websocket, code=1013)
         return delivered
+
+    async def apply_revocation(self, raw_notice: object) -> int:
+        """Drop connections named by a revocation notice with WS code 4401."""
+        notice = parse_revocation(raw_notice)
+        if notice is None:
+            return 0
+        if notice.kind == "jti":
+            def matches(connection: _ClientConnection) -> bool:
+                return connection.jti == notice.jti
+        else:
+            def matches(connection: _ClientConnection) -> bool:
+                return (
+                    connection.username == notice.username
+                    and connection.auth_version < notice.auth_version
+                )
+        return await self._evict_matching(matches)
+
+    async def _evict_matching(
+        self,
+        predicate: Callable[[_ClientConnection], bool],
+    ) -> int:
+        async with self._lock:
+            doomed = tuple(
+                connection
+                for connection in self._connections
+                if not connection.closing and predicate(connection)
+            )
+            for connection in doomed:
+                connection.closing = True
+                self._connections.discard(connection)
+                self._closing[id(connection.websocket)] = (
+                    connection.websocket
+                )
+        for connection in doomed:
+            self._spawn_close(connection.websocket, code=4401)
+        return len(doomed)
+
+    async def _revalidate_loop(self) -> None:
+        """Catch revocations whose Pub/Sub notice never arrived (issue #53)."""
+        while True:
+            await self._revalidation_sleep(self._revalidation_interval_s)
+            if not self._started:
+                return
+            try:
+                await self.revalidate_sessions()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                LOGGER.warning(
+                    "WebSocket session revalidation failed error_type=%s",
+                    type(exc).__name__,
+                )
+
+    async def revalidate_sessions(self) -> int:
+        """Re-read session state for every live connection and evict stale."""
+        async with self._lock:
+            connections = tuple(
+                connection
+                for connection in self._connections
+                if not connection.closing
+            )
+        if not connections:
+            return 0
+        # A transient Redis failure must not drop every client, so an
+        # unreadable state leaves that connection alone until the next sweep.
+        states: dict[str, SessionState | _StateOutcome | None] = {}
+        stale: set[int] = set()
+        for connection in connections:
+            username = connection.username
+            if username not in states:
+                states[username] = await self._session_state(username)
+            if await self._session_is_stale(
+                connection,
+                states[username],
+            ):
+                stale.add(id(connection))
+        return await self._evict_matching(
+            lambda connection: id(connection) in stale
+        )
+
+    async def _session_state(
+        self,
+        username: str,
+    ) -> SessionState | _StateOutcome | None:
+        try:
+            return await load_session_state(self._redis, username)
+        except SessionStateError:
+            return _StateOutcome.UNREADABLE
+        except Exception:
+            return _StateOutcome.UNAVAILABLE
+
+    async def _session_is_stale(
+        self,
+        connection: _ClientConnection,
+        state: SessionState | _StateOutcome | None,
+    ) -> bool:
+        if state is _StateOutcome.UNAVAILABLE:
+            return False
+        if state is _StateOutcome.UNREADABLE:
+            return True
+        if isinstance(state, SessionState) and (
+            state.disabled
+            or connection.auth_version < state.auth_version
+        ):
+            return True
+        try:
+            return await is_jti_revoked(self._redis, connection.jti)
+        except Exception:
+            return False
 
     async def _reserve(self, websocket: WebSocket) -> str:
         async with self._lock:
@@ -475,7 +630,11 @@ class WebSocketGateway:
         try:
             await asyncio.wait_for(
                 self._listener_transition.wait(),
-                timeout=(2 * self._redis_operation_timeout) + 0.1,
+                timeout=(
+                    len(_SUBSCRIBED_CHANNELS)
+                    * ((2 * self._redis_operation_timeout) + 0.05)
+                )
+                + 0.1,
             )
         except TimeoutError:
             return False
@@ -495,21 +654,25 @@ class WebSocketGateway:
             pubsub: Any | None = None
             try:
                 pubsub = self._redis.pubsub()
-                await asyncio.wait_for(
-                    pubsub.subscribe(_REDIS_CHANNEL),
-                    timeout=self._redis_operation_timeout,
-                )
-                confirmation = await asyncio.wait_for(
-                    pubsub.get_message(
-                        ignore_subscribe_messages=False,
+                for channel in _SUBSCRIBED_CHANNELS:
+                    await asyncio.wait_for(
+                        pubsub.subscribe(channel),
                         timeout=self._redis_operation_timeout,
-                    ),
-                    timeout=self._redis_operation_timeout + 0.05,
-                )
-                if not _valid_subscription_confirmation(confirmation):
-                    raise WebSocketProtocolError(
-                        "invalid Redis subscription confirmation"
                     )
+                    confirmation = await asyncio.wait_for(
+                        pubsub.get_message(
+                            ignore_subscribe_messages=False,
+                            timeout=self._redis_operation_timeout,
+                        ),
+                        timeout=self._redis_operation_timeout + 0.05,
+                    )
+                    if not _valid_subscription_confirmation(
+                        confirmation,
+                        channel,
+                    ):
+                        raise WebSocketProtocolError(
+                            "invalid Redis subscription confirmation"
+                        )
                 self._listener_ready.set()
                 self._listener_transition.set()
                 connected_at = self._monotonic()
@@ -533,9 +696,16 @@ class WebSocketGateway:
                         isinstance(message, Mapping)
                         and message.get("type") == "message"
                     ):
-                        await self.dispatch_event(
-                            message.get("data")
-                        )
+                        if _is_revocation_channel(
+                            message.get("channel")
+                        ):
+                            await self.apply_revocation(
+                                message.get("data")
+                            )
+                        else:
+                            await self.dispatch_event(
+                                message.get("data")
+                            )
             except asyncio.CancelledError:
                 self._listener_ready.clear()
                 self._listener_transition.set()
@@ -722,7 +892,10 @@ def _ready_payload(channels: frozenset[str]) -> str:
     )
 
 
-def _valid_subscription_confirmation(message: object) -> bool:
+def _valid_subscription_confirmation(
+    message: object,
+    expected_channel: str,
+) -> bool:
     if not isinstance(message, Mapping):
         return False
     message_type = message.get("type")
@@ -730,11 +903,20 @@ def _valid_subscription_confirmation(message: object) -> bool:
     subscription_count = message.get("data")
     return (
         message_type in {"subscribe", b"subscribe"}
-        and channel in {_REDIS_CHANNEL, _REDIS_CHANNEL.encode()}
+        and channel in {expected_channel, expected_channel.encode()}
         and isinstance(subscription_count, int)
         and not isinstance(subscription_count, bool)
         and subscription_count >= 1
     )
+
+
+def _is_revocation_channel(channel: object) -> bool:
+    if isinstance(channel, bytes):
+        try:
+            channel = channel.decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+    return channel == REVOCATION_CHANNEL
 
 
 def _has_handshake_credentials(websocket: WebSocket) -> bool:

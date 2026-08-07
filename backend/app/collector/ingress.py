@@ -155,6 +155,7 @@ class DatabaseIngressPolicyProvider:
         database: Any,
         env: str,
         cache_ttl_s: float = 30,
+        max_stale_s: float = 300,
         clock: Callable[[], float] = monotonic,
         resolver: HostResolver | None = None,
         self_monitor: SelfMonitor | None = None,
@@ -162,25 +163,57 @@ class DatabaseIngressPolicyProvider:
     ) -> None:
         if cache_ttl_s <= 0:
             raise ValueError("cache_ttl_s must be positive")
+        if max_stale_s < cache_ttl_s:
+            raise ValueError("max_stale_s must not be below cache_ttl_s")
         self._database = database
         self._env = env
         self._cipher = cipher
         self._cache_ttl_s = cache_ttl_s
+        self._max_stale_s = max_stale_s
         self._clock = clock
         self._resolver = resolver or _resolve_host_addresses
         self._self_monitor = self_monitor
         self._cached: IngressPolicy | None = None
-        self._cached_at = 0.0
+        self._last_success_at = 0.0
+        self._refresh_failures = 0
         self._lock = asyncio.Lock()
         self._refresh_task: asyncio.Task[None] | None = None
         self._empty_allowlist_alerted = False
+        self._stale_alerted = False
+
+    @property
+    def status(self) -> dict[str, Any]:
+        """Health surface for operators; deliberately free of CIDR detail."""
+        loaded = self._cached is not None
+        return {
+            "loaded": loaded,
+            "age_s": (
+                round(self._clock() - self._last_success_at, 3)
+                if loaded
+                else None
+            ),
+            "max_stale_s": self._max_stale_s,
+            "refresh_failures": self._refresh_failures,
+            "fail_closed": loaded and self._is_too_stale(),
+        }
+
+    def _is_too_stale(self) -> bool:
+        if self._env == "dev":
+            return False
+        return (
+            self._clock() - self._last_success_at > self._max_stale_s
+        )
+
+    def invalidate(self) -> None:
+        """Force the next call to reload, instead of waiting out the TTL."""
+        self._cached = None
 
     async def __call__(self) -> IngressPolicy:
         now = self._clock()
         cached = self._cached
         if cached is not None:
             if (
-                now - self._cached_at >= self._cache_ttl_s
+                now - self._last_success_at >= self._cache_ttl_s
                 and self._refresh_task is None
             ):
                 task = asyncio.create_task(
@@ -189,14 +222,23 @@ class DatabaseIngressPolicyProvider:
                 )
                 self._refresh_task = task
                 task.add_done_callback(self._refresh_finished)
+            # Serving a cached policy forever means a revoked source CIDR or a
+            # tightened proxy rule never takes effect while the database is
+            # down. Past max_stale the authorization decision is not
+            # trustworthy any more (issue #60).
+            if self._is_too_stale():
+                await self._alert_stale()
+                raise IngressRejection(
+                    1,
+                    "authorization policy is stale",
+                )
             return cached
         async with self._lock:
             cached = self._cached
             if cached is not None:
                 return cached
             policy = await self._load()
-            self._cached = policy
-            self._cached_at = self._clock()
+            self._record_success(policy)
             return policy
 
     async def aclose(self) -> None:
@@ -205,16 +247,39 @@ class DatabaseIngressPolicyProvider:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
+    def _record_success(self, policy: IngressPolicy) -> None:
+        self._cached = policy
+        self._last_success_at = self._clock()
+        self._refresh_failures = 0
+        self._stale_alerted = False
+
+    async def _alert_stale(self) -> None:
+        if self._stale_alerted or self._self_monitor is None:
+            return
+        self._stale_alerted = True
+        try:
+            await self._self_monitor(
+                None,
+                "EMS ingress authorization policy exceeded max stale age",
+                1,
+            )
+        except Exception as exc:
+            LOGGER.warning(
+                "EMS ingress stale policy alert failed: %s",
+                type(exc).__name__,
+            )
+
     async def _refresh(self) -> None:
         try:
             async with self._lock:
                 policy = await self._load()
-                self._cached = policy
-                self._cached_at = self._clock()
+                self._record_success(policy)
         except Exception as exc:
+            self._refresh_failures += 1
             LOGGER.warning(
-                "EMS ingress policy refresh failed: %s",
+                "EMS ingress policy refresh failed: %s attempts=%d",
                 type(exc).__name__,
+                self._refresh_failures,
             )
 
     def _refresh_finished(

@@ -234,6 +234,23 @@ vite proxy：`/api` 与 `/api/v1/ws`(ws:true) → `http://api:8000`。UI 唯一�
 - 实时数据与告警分别写入 `dcm:ingress:data` / `dcm:ingress:alarm`。Lua 先用 EXISTS 筛出尚未去重的 candidates，再以 `XLEN + candidates` 检查硬高水位（data 32 项、alarm 1024 项），最后按 `XADD → SET EX` 写新增项；达到容量时不写 Stream、不写幂等键并返回可重试失败 envelope，EMS 保留同一页 / 生命周期重试，绝不先成功 ACK；已经入队的重复项即使 Stream 已满也返回成功 ACK，避免无限重试。Redis 异常时宁可重试后重复、不得先留下幂等键而丢消息；数据 `(period,page_no)` 幂等键保留 2 天，告警生命周期键保留 90 天。入口同时执行 300s 未来时钟偏差与 `save_time <= period + 300s` 校验，异常报文不入队。
 - 配置漂移检查只运行一个后台 worker，ACK 路径只投递轻量资源 ID 观测。**待处理观测按 key 合并而非排队（issue #66）**：数据页以 `(period, page_no)` 为 key 后到覆盖先到，告警观测全部并入一条累积条目（resource_ids 去重、上限 4096）。因此同一资源的重复观测不占用容量，未知资源高峰也不会造成无界内存增长。合并后仍达到 32 条上限时**拒绝新观测而非淘汰最旧的**——首次出现的资源正是最该保留的那条；被拒数量计入 `dropped_drift_observations`，并产生一次边沿触发的 level=1 平台自监控告警（队列排空后复位）。漂移检测因此是最终一致：进程内观测在重启时丢失，由每日定时全量比对与手动同步兜底。分页完整性同时最多跟踪 4 个未完成 period；新 period 到来时淘汰最旧 period，迟到的更旧 period 不重新占位。上述漂移观测不影响已经成功入 Stream 的原始推送。
 
+### 12.1.1 日志脱敏（issue #69）
+
+- 结构化脱敏入口是 `app.core.logging.redact()`：递归处理 dict / list / set / dataclass /
+  Pydantic 模型，按**规范化后的键名**（小写、去分隔符）匹配敏感集合与后缀规则，
+  因此 `AppSecret` / `app_secret` / `APP-SECRET` 与 `ems_password_enc` /
+  `wecom_webhook_url` 都会命中。`SecretStr` 恒返回 `[REDACTED]`，bytes 只记长度，
+  异常降级为 `类型: 已脱敏文本`，递归深度 8 层、宽度 200 项封顶。
+- URL 用 `redact_url()`：只保留 scheme / host / path，丢弃 userinfo（DSN 口令）
+  与白名单外的全部 query 值（webhook key）。
+- 字符串阶段的正则是**兜底**，用于第三方库已经格式化好的消息：WebSocket query、
+  URL userinfo、`Authorization` 头（整个头值，不只是 `Bearer` 这个词）、
+  `xxx_password|secret|token|api_key|app_key|credential = value` 赋值、
+  以及 query 中的 token / key / secret / password / sign。
+- 记录外部请求异常时只输出安全分类与计数（如 `error_type`、`receiver_count`），
+  不要直接记 request / response 对象；诊断字段（guid、channel、attempt、cost_ms、
+  error 分类）必须保留——过度脱敏会让日志失去用处，同样是失败模式。
+
 ### 12.2 Webhook SSRF
 
 - URL 只允许 `http` / `https`，禁止用户名密码、非白名单端口和空 hostname。保存、测试和每次重试前解析全部 A / AAAA；所有解析结果都必须落在 `app_settings.webhook.allowed_cidrs`，任一地址越界即拒绝。

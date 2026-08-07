@@ -146,52 +146,79 @@ class FakeRedis:
     async def get(self, key: str) -> str | None:
         return self.values.get(key)
 
+    def _incr(self, key: str, ttl_s: int) -> int:
+        count = int(self.values.get(key, "0")) + 1
+        self.values[key] = str(count)
+        if count == 1:
+            self.ttls[key] = ttl_s
+        return count
+
     async def eval(
         self,
         script: str,
         keys_count: int,
         *args: object,
-    ) -> int:
+    ) -> object:
+        keys = [str(key) for key in args[:keys_count]]
+        rest = args[keys_count:]
         if "SCARD" in script and "SADD" in script:
-            failure_key, pending_key = str(args[0]), str(args[1])
-            max_failures = int(args[2])
-            reservation = str(args[3])
-            ttl_s = int(args[4])
+            (
+                failure_key,
+                pending_key,
+                ip_key,
+                user_key,
+                pair_metric,
+                ip_metric,
+                user_metric,
+            ) = keys
+            max_failures = int(rest[0])
+            reservation = str(rest[1])
+            reservation_ttl_s = int(rest[2])
+            max_ip_failures = int(rest[3])
+            soft_threshold = int(rest[4])
+            metrics_ttl_s = int(rest[5])
             failures = int(self.values.get(failure_key, "0"))
             pending = self.sets.setdefault(pending_key, set())
             if failures + len(pending) >= max_failures:
-                return 0
+                self._incr(pair_metric, metrics_ttl_s)
+                return [0, 0]
+            if int(self.values.get(ip_key, "0")) >= max_ip_failures:
+                self._incr(ip_metric, metrics_ttl_s)
+                return [0, 0]
             pending.add(reservation)
-            self.ttls[pending_key] = ttl_s
-            return 1
+            self.ttls[pending_key] = reservation_ttl_s
+            over = max(
+                0,
+                int(self.values.get(user_key, "0")) - soft_threshold,
+            )
+            if over > 0:
+                self._incr(user_metric, metrics_ttl_s)
+            return [1, over]
         if "SREM" in script and "INCR" in script:
-            failure_key, pending_key = str(args[0]), str(args[1])
-            reservation = str(args[2])
-            ttl_s = int(args[3])
+            failure_key, pending_key, ip_key, user_key = keys
+            reservation = str(rest[0])
+            window_s = int(rest[1])
             pending = self.sets.setdefault(pending_key, set())
             if reservation not in pending:
                 return int(self.values.get(failure_key, "0"))
             pending.remove(reservation)
-            count = int(self.values.get(failure_key, "0")) + 1
-            self.values[failure_key] = str(count)
-            if count == 1:
-                self.ttls[failure_key] = ttl_s
+            count = self._incr(failure_key, window_s)
+            self._incr(ip_key, window_s)
+            self._incr(user_key, window_s)
             return count
         if "SREM" in script and "DEL" in script:
-            failure_key, pending_key = str(args[0]), str(args[1])
-            reservation = str(args[2])
+            failure_key, pending_key, user_key = keys
+            reservation = str(rest[0])
             self.sets.setdefault(pending_key, set()).discard(
                 reservation
             )
-            self.values.pop(failure_key, None)
-            self.ttls.pop(failure_key, None)
+            for key in (failure_key, user_key):
+                self.values.pop(key, None)
+                self.ttls.pop(key, None)
             return 1
         if keys_count == 1 and "SREM" in script:
-            pending_key = str(args[0])
-            reservation = str(args[1])
-            self.sets.setdefault(pending_key, set()).discard(
-                reservation
-            )
+            reservation = str(rest[0])
+            self.sets.setdefault(keys[0], set()).discard(reservation)
             return 1
         raise AssertionError("unexpected Redis script")
 
@@ -462,6 +489,227 @@ async def test_redis_limiter_locks_fifth_failure_for_15_minutes() -> None:
     assert not await limiter.is_locked("tong", client_ip="203.0.113.9")
 
 
+async def _no_sleep(_delay: float) -> None:
+    return None
+
+
+async def _burn(
+    limiter: RedisLoginAttemptLimiter,
+    username: str,
+    client_ip: str,
+    times: int,
+) -> None:
+    for _ in range(times):
+        reservation = await limiter.reserve_attempt(
+            username,
+            client_ip=client_ip,
+        )
+        assert reservation is not None
+        await limiter.record_failure(
+            username,
+            reservation,
+            client_ip=client_ip,
+        )
+
+
+@pytest.mark.asyncio
+async def test_one_ip_spraying_many_usernames_trips_the_ip_bucket() -> None:
+    redis = FakeRedis()
+    limiter = RedisLoginAttemptLimiter(
+        redis,
+        max_ip_failures=12,
+        sleep=_no_sleep,
+    )
+
+    # Four guesses each against three accounts stays under the per-pair
+    # budget of five, but the source address exhausts its own budget.
+    for index in range(3):
+        await _burn(limiter, f"user{index}", "203.0.113.9", 4)
+
+    assert (
+        await limiter.reserve_attempt(
+            "user9",
+            client_ip="203.0.113.9",
+        )
+        is None
+    )
+    # An unrelated address is unaffected.
+    assert (
+        await limiter.reserve_attempt(
+            "user9",
+            client_ip="198.51.100.10",
+        )
+        is not None
+    )
+    assert (await limiter.metrics())["blocked_ip"] == 1
+
+
+@pytest.mark.asyncio
+async def test_many_ips_against_one_account_throttle_without_locking() -> None:
+    redis = FakeRedis()
+    delays: list[float] = []
+
+    async def record_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    limiter = RedisLoginAttemptLimiter(
+        redis,
+        username_soft_threshold=6,
+        max_soft_delay_s=8.0,
+        sleep=record_sleep,
+    )
+
+    for index in range(4):
+        await _burn(limiter, "tong", f"203.0.113.{index}", 2)
+
+    # The account is never hard-locked -- that would let an attacker deny
+    # service to a named administrator (issue #54).
+    reservation = await limiter.reserve_attempt(
+        "tong",
+        client_ip="198.51.100.77",
+    )
+
+    assert reservation is not None
+    assert delays == [1.0, 2.0]
+    assert (await limiter.metrics())["throttled_username"] == 2
+
+
+@pytest.mark.asyncio
+async def test_soft_delay_is_capped() -> None:
+    redis = FakeRedis()
+    delays: list[float] = []
+
+    async def record_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    limiter = RedisLoginAttemptLimiter(
+        redis,
+        max_ip_failures=1_000,
+        username_soft_threshold=1,
+        max_soft_delay_s=4.0,
+        sleep=record_sleep,
+    )
+
+    for index in range(10):
+        await _burn(limiter, "tong", f"203.0.113.{index}", 1)
+
+    assert delays[-1] == 4.0
+    assert max(delays) == 4.0
+
+
+@pytest.mark.asyncio
+async def test_success_clears_username_pressure_but_not_the_ip_budget() -> None:
+    redis = FakeRedis()
+    limiter = RedisLoginAttemptLimiter(redis, sleep=_no_sleep)
+
+    await _burn(limiter, "tong", "203.0.113.9", 3)
+    reservation = await limiter.reserve_attempt(
+        "tong",
+        client_ip="203.0.113.9",
+    )
+    assert reservation is not None
+    await limiter.record_success(
+        "tong",
+        reservation,
+        client_ip="203.0.113.9",
+    )
+
+    assert redis.values.get("dcm:auth:failures:user|tong") is None
+    assert redis.values["dcm:auth:failures:ip|203.0.113.9"] == "3"
+
+
+@pytest.mark.asyncio
+async def test_limiter_rejects_a_malformed_reserve_reply() -> None:
+    class BrokenRedis(FakeRedis):
+        async def eval(
+            self,
+            script: str,
+            keys_count: int,
+            *args: object,
+        ) -> object:
+            if "SCARD" in script:
+                return 1
+            return await super().eval(script, keys_count, *args)
+
+    limiter = RedisLoginAttemptLimiter(BrokenRedis(), sleep=_no_sleep)
+
+    with pytest.raises(AuthenticationUnavailableError):
+        await limiter.reserve_attempt("tong", client_ip="203.0.113.9")
+
+
+@pytest.mark.asyncio
+async def test_failures_are_padded_to_hide_whether_the_account_exists() -> None:
+    elapsed: list[float] = []
+    ticks = iter([100.0, 100.02, 100.0, 100.44])
+
+    async def record_sleep(delay: float) -> None:
+        elapsed.append(delay)
+
+    def fake_monotonic() -> float:
+        return next(ticks)
+
+    def build(principal: AuthenticatedPrincipal | None) -> AuthenticationService:
+        return AuthenticationService(
+            verifier=FakeVerifier(principal=principal),
+            limiter=FakeLimiter(),
+            repository=FakeUserRepository(),
+            token_codec=JwtCodec(
+                secret="test-jwt-secret-with-enough-entropy",
+                expire_hours=8,
+                wall_clock=utc,
+            ),
+            min_failure_duration_s=0.5,
+            sleep=record_sleep,
+            monotonic=fake_monotonic,
+        )
+
+    # An unknown account returns fast; a known account with a bad password
+    # returns slower. Both are padded up to the same floor.
+    for principal in (None, None):
+        with pytest.raises(InvalidCredentialsError):
+            await build(principal).login(
+                username="tong",
+                password="wrong",
+                client_ip="192.0.2.15",
+            )
+
+    assert [round(value, 2) for value in elapsed] == [0.48, 0.06]
+
+
+@pytest.mark.asyncio
+async def test_successful_login_is_not_padded() -> None:
+    slept: list[float] = []
+
+    async def record_sleep(delay: float) -> None:
+        slept.append(delay)
+
+    service = AuthenticationService(
+        verifier=FakeVerifier(
+            principal=AuthenticatedPrincipal(
+                username="tong",
+                display_name="Tong",
+                role="admin",
+            )
+        ),
+        limiter=FakeLimiter(),
+        repository=FakeUserRepository(),
+        token_codec=JwtCodec(
+            secret="test-jwt-secret-with-enough-entropy",
+            expire_hours=8,
+            wall_clock=utc,
+        ),
+        sleep=record_sleep,
+    )
+
+    await service.login(
+        username="tong",
+        password="devpass",
+        client_ip="192.0.2.15",
+    )
+
+    assert slept == []
+
+
 @pytest.mark.asyncio
 async def test_concurrent_failures_reserve_before_credential_verification() -> None:
     class BlockingVerifier:
@@ -483,6 +731,7 @@ async def test_concurrent_failures_reserve_before_credential_verification() -> N
 
     verifier = BlockingVerifier()
     service = AuthenticationService(
+        sleep=_no_sleep,
         verifier=verifier,
         limiter=RedisLoginAttemptLimiter(FakeRedis()),
         repository=FakeUserRepository(),
@@ -529,6 +778,7 @@ async def test_authentication_service_stops_verification_when_locked() -> None:
         wall_clock=utc,
     )
     service = AuthenticationService(
+        sleep=_no_sleep,
         verifier=verifier,
         limiter=limiter,
         repository=repository,
@@ -568,6 +818,7 @@ async def test_successful_login_persists_user_audit_and_clears_failures() -> Non
         wall_clock=utc,
     )
     service = AuthenticationService(
+        sleep=_no_sleep,
         verifier=FakeVerifier(principal=principal),
         limiter=limiter,
         repository=repository,
@@ -594,6 +845,7 @@ async def test_disabled_cached_user_is_denied_without_token() -> None:
         role="admin",
     )
     service = AuthenticationService(
+        sleep=_no_sleep,
         verifier=FakeVerifier(principal=principal),
         limiter=FakeLimiter(),
         repository=FakeUserRepository(disabled=True),
@@ -958,6 +1210,7 @@ def authentication_service(
     )
     repository = FakeUserRepository()
     service = AuthenticationService(
+        sleep=_no_sleep,
         verifier=FakeVerifier(principal=principal),
         limiter=FakeLimiter(),
         repository=repository,
@@ -1077,6 +1330,7 @@ async def test_login_failure_and_lock_are_generic_and_password_safe() -> None:
         wall_clock=utc,
     )
     service = AuthenticationService(
+        sleep=_no_sleep,
         verifier=verifier,
         limiter=FakeLimiter(),
         repository=FakeUserRepository(),
@@ -1136,6 +1390,7 @@ async def test_auth_dependency_failure_is_generic_service_unavailable() -> None:
     )
     limiter = FakeLimiter()
     service = AuthenticationService(
+        sleep=_no_sleep,
         verifier=FailingVerifier(),
         limiter=limiter,
         repository=FakeUserRepository(),

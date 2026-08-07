@@ -4,9 +4,10 @@ import asyncio
 import hmac
 import json
 import ssl
+import time
 import uuid
 import warnings
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
@@ -286,17 +287,42 @@ class JwtCodec:
 
 
 class RedisLoginAttemptLimiter:
-    """Share the five-attempt/15-minute lock across API processes."""
+    """Layer per-pair, per-IP and per-username budgets across API processes.
+
+    Issue #54: a single ``username|IP`` bucket gives every combination its own
+    quota, so one host can walk a password across many accounts and many hosts
+    can walk passwords against one account without ever tripping it. The IP
+    bucket is a hard stop; the username bucket only slows the caller down,
+    because a hard per-username lock would hand any attacker a denial of
+    service against a named administrator.
+    """
 
     _RESERVE_SCRIPT = """
 local failures = tonumber(redis.call('GET', KEYS[1]) or '0')
 local pending = redis.call('SCARD', KEYS[2])
 if failures + pending >= tonumber(ARGV[1]) then
-  return 0
+  redis.call('INCR', KEYS[5])
+  redis.call('EXPIRE', KEYS[5], ARGV[6])
+  return {0, 0}
+end
+local by_ip = tonumber(redis.call('GET', KEYS[3]) or '0')
+if by_ip >= tonumber(ARGV[4]) then
+  redis.call('INCR', KEYS[6])
+  redis.call('EXPIRE', KEYS[6], ARGV[6])
+  return {0, 0}
 end
 redis.call('SADD', KEYS[2], ARGV[2])
 redis.call('EXPIRE', KEYS[2], ARGV[3])
-return 1
+local by_user = tonumber(redis.call('GET', KEYS[4]) or '0')
+local over = by_user - tonumber(ARGV[5])
+if over < 0 then
+  over = 0
+end
+if over > 0 then
+  redis.call('INCR', KEYS[7])
+  redis.call('EXPIRE', KEYS[7], ARGV[6])
+end
+return {1, over}
 """
     _FAILURE_SCRIPT = """
 if redis.call('SREM', KEYS[2], ARGV[1]) == 0 then
@@ -306,11 +332,16 @@ local count = redis.call('INCR', KEYS[1])
 if count == 1 then
   redis.call('EXPIRE', KEYS[1], ARGV[2])
 end
+for _, key in ipairs({KEYS[3], KEYS[4]}) do
+  if redis.call('INCR', key) == 1 then
+    redis.call('EXPIRE', key, ARGV[2])
+  end
+end
 return count
 """
     _SUCCESS_SCRIPT = """
 redis.call('SREM', KEYS[2], ARGV[1])
-redis.call('DEL', KEYS[1])
+redis.call('DEL', KEYS[1], KEYS[3])
 return 1
 """
     _RELEASE_SCRIPT = """
@@ -323,23 +354,39 @@ return 1
         redis: Any,
         *,
         max_failures: int = 5,
+        max_ip_failures: int = 25,
+        username_soft_threshold: int = 10,
+        max_soft_delay_s: float = 8.0,
         window_s: int = 900,
         reservation_ttl_s: int = 30,
+        metrics_ttl_s: int = 86400,
         key_prefix: str = "dcm:auth:failures:",
         pending_prefix: str = "dcm:auth:pending:",
+        metrics_prefix: str = "dcm:auth:metrics:",
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         if (
             max_failures < 1
+            or max_ip_failures < 1
+            or username_soft_threshold < 1
+            or max_soft_delay_s < 0
             or window_s < 1
             or reservation_ttl_s < 1
+            or metrics_ttl_s < 1
         ):
             raise ValueError("invalid login limiter configuration")
         self._redis = redis
         self._max_failures = max_failures
+        self._max_ip_failures = max_ip_failures
+        self._username_soft_threshold = username_soft_threshold
+        self._max_soft_delay_s = max_soft_delay_s
         self._window_s = window_s
         self._reservation_ttl_s = reservation_ttl_s
+        self._metrics_ttl_s = metrics_ttl_s
         self._key_prefix = key_prefix
         self._pending_prefix = pending_prefix
+        self._metrics_prefix = metrics_prefix
+        self._sleep = sleep
 
     async def reserve_attempt(
         self,
@@ -348,23 +395,56 @@ return 1
         client_ip: str = "",
     ) -> str | None:
         reservation = str(uuid.uuid4())
+        normalized = _normalize_username(username)
         identity = self._identity(username, client_ip)
         raw = await self._redis.eval(
             self._RESERVE_SCRIPT,
-            2,
+            7,
             self._key(identity),
             self._pending_key(identity),
+            self._ip_key(client_ip),
+            self._user_key(normalized),
+            self._metric_key("blocked_pair"),
+            self._metric_key("blocked_ip"),
+            self._metric_key("throttled_username"),
             self._max_failures,
             reservation,
             self._reservation_ttl_s,
+            self._max_ip_failures,
+            self._username_soft_threshold,
+            self._metrics_ttl_s,
         )
-        if raw == 0:
+        allowed, over_threshold = _reservation_outcome(raw)
+        if not allowed:
             return None
-        if raw != 1:
-            raise AuthenticationUnavailableError(
-                "authentication state is invalid"
-            )
+        if over_threshold > 0:
+            # Cross-IP pressure on this account: make each further guess cost
+            # wall-clock time instead of locking the owner out entirely.
+            await self._sleep(self._soft_delay_s(over_threshold))
         return reservation
+
+    def _soft_delay_s(self, over_threshold: int) -> float:
+        return min(
+            self._max_soft_delay_s,
+            float(2 ** min(over_threshold - 1, 16)),
+        )
+
+    async def metrics(self) -> dict[str, int]:
+        """Anonymised counters for monitoring; no usernames or addresses."""
+        counters: dict[str, int] = {}
+        for name in (
+            "blocked_pair",
+            "blocked_ip",
+            "throttled_username",
+        ):
+            raw = await self._redis.get(self._metric_key(name))
+            try:
+                counters[name] = 0 if raw is None else int(
+                    _redis_text(raw)
+                )
+            except ValueError:
+                counters[name] = 0
+        return counters
 
     async def is_locked(
         self,
@@ -395,9 +475,11 @@ return 1
         identity = self._identity(username, client_ip)
         raw = await self._redis.eval(
             self._FAILURE_SCRIPT,
-            2,
+            4,
             self._key(identity),
             self._pending_key(identity),
+            self._ip_key(client_ip),
+            self._user_key(_normalize_username(username)),
             reservation,
             self._window_s,
         )
@@ -420,11 +502,14 @@ return 1
         client_ip: str = "",
     ) -> None:
         identity = self._identity(username, client_ip)
+        # The IP budget deliberately survives a success: otherwise an attacker
+        # who owns one valid account could reset their spraying allowance.
         raw = await self._redis.eval(
             self._SUCCESS_SCRIPT,
-            2,
+            3,
             self._key(identity),
             self._pending_key(identity),
+            self._user_key(_normalize_username(username)),
             reservation,
         )
         if raw != 1:
@@ -457,25 +542,36 @@ return 1
         *,
         client_ip: str = "",
     ) -> None:
+        """Operator escape hatch; every bucket also expires on its own TTL."""
         identity = self._identity(username, client_ip)
-        await self._redis.delete(
+        keys = [
             self._key(identity),
             self._pending_key(identity),
-        )
+            self._user_key(_normalize_username(username)),
+        ]
+        if client_ip:
+            keys.append(self._ip_key(client_ip))
+        await self._redis.delete(*keys)
 
     def _identity(self, username: str, client_ip: str) -> str:
         # Scope lockouts to username+source IP so one client cannot lock
         # an account for the whole network (issue #15).
-        ip = (client_ip or "unknown").strip() or "unknown"
-        if len(ip) > 64 or any(ch in ip for ch in ("\n", "\r", "\0")):
-            ip = "unknown"
-        return f"{_normalize_username(username)}|{ip}"
+        return f"{_normalize_username(username)}|{_safe_ip(client_ip)}"
 
     def _key(self, identity: str) -> str:
         return f"{self._key_prefix}{identity}"
 
     def _pending_key(self, identity: str) -> str:
         return f"{self._pending_prefix}{identity}"
+
+    def _ip_key(self, client_ip: str) -> str:
+        return f"{self._key_prefix}ip|{_safe_ip(client_ip)}"
+
+    def _user_key(self, username: str) -> str:
+        return f"{self._key_prefix}user|{username}"
+
+    def _metric_key(self, name: str) -> str:
+        return f"{self._metrics_prefix}{name}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -891,6 +987,9 @@ class AuthenticationService:
         token_codec: JwtCodec,
         redis: Any | None = None,
         state_ttl_s: int = default_state_ttl_s(8),
+        min_failure_duration_s: float = 0.5,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._verifier = verifier
         self._limiter = limiter
@@ -898,8 +997,35 @@ class AuthenticationService:
         self._token_codec = token_codec
         self._redis = redis
         self._state_ttl_s = state_ttl_s
+        self._min_failure_duration_s = min_failure_duration_s
+        self._sleep = sleep
+        self._monotonic = monotonic
 
     async def login(
+        self,
+        *,
+        username: str,
+        password: str,
+        client_ip: str,
+    ) -> AuthenticationResult:
+        # An unknown account short-circuits before the user bind, so without a
+        # floor the response time tells an attacker which names exist (#54).
+        started = self._monotonic()
+        try:
+            return await self._login(
+                username=username,
+                password=password,
+                client_ip=client_ip,
+            )
+        except InvalidCredentialsError:
+            remaining = self._min_failure_duration_s - (
+                self._monotonic() - started
+            )
+            if remaining > 0:
+                await self._sleep(remaining)
+            raise
+
+    async def _login(
         self,
         *,
         username: str,
@@ -1122,6 +1248,33 @@ def _ldap_group_matches(expected: str, actual_dn: str) -> bool:
     return actual_folded.startswith(f"cn={expected_folded},") or (
         actual_folded == f"cn={expected_folded}"
     )
+
+
+def _safe_ip(client_ip: str) -> str:
+    ip = (client_ip or "unknown").strip() or "unknown"
+    if len(ip) > 64 or any(ch in ip for ch in ("\n", "\r", "\0")):
+        return "unknown"
+    return ip
+
+
+def _reservation_outcome(raw: object) -> tuple[bool, int]:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        raise AuthenticationUnavailableError(
+            "authentication state is invalid"
+        )
+    allowed, over_threshold = raw
+    if (
+        isinstance(allowed, bool)
+        or not isinstance(allowed, int)
+        or allowed not in {0, 1}
+        or isinstance(over_threshold, bool)
+        or not isinstance(over_threshold, int)
+        or over_threshold < 0
+    ):
+        raise AuthenticationUnavailableError(
+            "authentication state is invalid"
+        )
+    return bool(allowed), over_threshold
 
 
 def _normalize_username(username: str) -> str:

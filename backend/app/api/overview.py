@@ -8,6 +8,8 @@ from typing import Any, Protocol
 
 from sqlalchemy import text
 
+from app.collector.token_store import SESSION_KEY, decode_snapshot
+
 
 class OverviewDataError(RuntimeError):
     """Stored overview state violates the internal read contract."""
@@ -223,9 +225,7 @@ class OverviewQueryService:
 
         (
             records,
-            token_exists,
-            connected_since,
-            last_healthy_at,
+            session_raw,
             data_push,
             alarm_push,
             data_backlog,
@@ -236,9 +236,7 @@ class OverviewQueryService:
                 window_end=now,
                 stale_ids=stale_ids,
             ),
-            self._redis.exists("dcm:ems:active_token"),
-            self._redis.get("dcm:ems:connected_since"),
-            self._redis.get("dcm:ems:last_healthy_at"),
+            self._redis.hgetall(SESSION_KEY),
             self._redis.hgetall("dcm:collector:data-push"),
             self._redis.hgetall("dcm:collector:alarm-push"),
             self._redis.xlen("dcm:ingress:data"),
@@ -252,14 +250,12 @@ class OverviewQueryService:
         subsystem_alarms = _subsystem_alarm_counts(
             records.alarm_by_device_type
         )
-        connected_at = _redis_datetime_value(
-            connected_since,
-            field="connected_since",
-        )
-        healthy_at = _redis_datetime_value(
-            last_healthy_at,
-            field="last_healthy_at",
-        )
+        # One hash read, so connection state and checkpoint can never come
+        # from two different sessions (issue #61).
+        session = decode_snapshot(session_raw)
+        token_exists = session.online
+        connected_at = session.connected_since
+        healthy_at = session.last_healthy_at
         checkpoint_age = (
             (now - healthy_at).total_seconds()
             if healthy_at is not None

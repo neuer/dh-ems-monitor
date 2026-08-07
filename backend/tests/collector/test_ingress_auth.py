@@ -39,12 +39,17 @@ VALID_BODY = {
 
 
 class FakeRedis:
-    def __init__(self, values: dict[str, str] | None = None) -> None:
-        self.values = dict(values or {})
-        self.hashes: dict[str, dict[str, Any]] = {}
+    def __init__(self, session: dict[str, str] | None = None) -> None:
+        self.values: dict[str, str] = {}
+        self.hashes: dict[str, dict[str, Any]] = {
+            "dcm:ems:session": {"generation": "1", **(session or {})}
+        }
+
         self.entries: list[tuple[str, dict[str, str]]] = []
         self.dedup: set[str] = set()
-        self.nonces: set[str] = set()
+
+    async def hgetall(self, key: str) -> dict[str, Any]:
+        return dict(self.hashes.get(key, {}))
 
     async def get(self, key: str) -> str | None:
         return self.values.get(key)
@@ -200,7 +205,7 @@ async def test_push_without_token_is_refused_when_no_session_ever_existed() -> N
 async def test_push_without_token_is_accepted_inside_the_grace_window() -> None:
     redis = FakeRedis(
         {
-            "dcm:ems:last_healthy_at": (
+            "last_healthy_at": (
                 NOW - timedelta(seconds=120)
             ).isoformat()
         }
@@ -216,7 +221,7 @@ async def test_push_without_token_is_accepted_inside_the_grace_window() -> None:
 async def test_push_without_token_fails_closed_once_grace_expires() -> None:
     redis = FakeRedis(
         {
-            "dcm:ems:last_healthy_at": (
+            "last_healthy_at": (
                 NOW - timedelta(seconds=301)
             ).isoformat()
         }
@@ -243,7 +248,7 @@ async def test_push_without_token_fails_closed_once_grace_expires() -> None:
 async def test_entering_the_degraded_window_raises_one_alert() -> None:
     redis = FakeRedis(
         {
-            "dcm:ems:last_healthy_at": (
+            "last_healthy_at": (
                 NOW - timedelta(seconds=10)
             ).isoformat()
         }
@@ -264,7 +269,7 @@ async def test_entering_the_degraded_window_raises_one_alert() -> None:
 @pytest.mark.asyncio
 async def test_zero_grace_refuses_immediately() -> None:
     redis = FakeRedis(
-        {"dcm:ems:last_healthy_at": NOW.isoformat()}
+        {"last_healthy_at": NOW.isoformat()}
     )
 
     result = await post(build_app(redis, make_policy(push_grace_s=0)))
@@ -290,7 +295,7 @@ async def test_signed_push_is_accepted_without_any_session_token() -> None:
 @pytest.mark.asyncio
 async def test_unsigned_push_is_refused_when_a_secret_is_configured() -> None:
     redis = FakeRedis(
-        {"dcm:ems:last_healthy_at": NOW.isoformat()}
+        {"last_healthy_at": NOW.isoformat()}
     )
 
     result = await post(
@@ -388,7 +393,7 @@ async def test_signature_for_another_path_is_refused() -> None:
 
 @pytest.mark.asyncio
 async def test_active_session_token_still_takes_precedence() -> None:
-    redis = FakeRedis({"dcm:ems:active_token": "active-token"})
+    redis = FakeRedis({"token": "active-token"})
 
     refused = await post(
         build_app(redis, make_policy()),
@@ -490,7 +495,7 @@ async def test_verify_signature_is_a_noop_without_a_configured_secret() -> None:
 @pytest.mark.asyncio
 async def test_token_store_failure_still_reports_receiver_unavailable() -> None:
     class BrokenRedis(FakeRedis):
-        async def get(self, key: str) -> str | None:
+        async def hgetall(self, key: str) -> dict[str, Any]:
             raise ConnectionError("redis is down")
 
     async def provider() -> IngressPolicy:

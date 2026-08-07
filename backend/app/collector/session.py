@@ -394,6 +394,9 @@ class EmsSessionManager:
         return HeartbeatAction.CONTINUE
 
     async def _restore_persisted_session(self) -> None:
+        migrate = getattr(self._token_store, "migrate_legacy", None)
+        if migrate is not None:
+            await migrate()
         token = await self._token_store.get()
         checkpoint = await self._token_store.get_checkpoint()
         self.last_healthy_at = checkpoint
@@ -488,6 +491,7 @@ class EmsSessionManager:
     async def _record_healthy(self, value: datetime) -> None:
         if value.tzinfo is None:
             raise ValueError("session checkpoint must be timezone-aware")
+        await self._converge_pending_clear()
         await self._token_store.set_checkpoint(value)
         self.last_healthy_at = value
 
@@ -531,10 +535,18 @@ class EmsSessionManager:
         try:
             await self._token_store.clear()
         except Exception as exc:
+            # A stale token left readable would keep the push ingress
+            # demanding a token nobody holds; the store remembers the failure
+            # so the next heartbeat converges it (issue #61).
             LOGGER.warning(
                 "EMS Redis token clear failed: %s",
                 type(exc).__name__,
             )
+
+    async def _converge_pending_clear(self) -> None:
+        retry = getattr(self._token_store, "retry_pending_clear", None)
+        if retry is not None:
+            await retry()
 
     async def _logout_safely(self) -> None:
         config = self._config

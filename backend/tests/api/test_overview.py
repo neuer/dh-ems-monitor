@@ -95,30 +95,26 @@ class FakeOverviewRepository:
 
 class FakeOverviewRedis:
     def __init__(self) -> None:
-        self.exists_calls: list[str] = []
-        self.get_calls: list[str] = []
+        self.hgetall_calls: list[str] = []
+        self.last_healthy_at = NOW - timedelta(seconds=5)
 
     async def smembers(self, key: str) -> set[str]:
         assert key == "dcm:devices:data-stale"
         return {"ups-2"}
 
-    async def exists(self, key: str) -> int:
-        self.exists_calls.append(key)
-        assert key == "dcm:ems:active_token"
-        return 1
-
-    async def get(self, key: str) -> str | None:
-        self.get_calls.append(key)
+    def session_fields(self) -> dict[str, str]:
         return {
-            "dcm:ems:connected_since": (
-                NOW - timedelta(hours=3)
-            ).isoformat(),
-            "dcm:ems:last_healthy_at": (
-                NOW - timedelta(seconds=5)
-            ).isoformat(),
-        }[key]
+            "token": "session-token",
+            "connected_since": (NOW - timedelta(hours=3)).isoformat(),
+            "last_healthy_at": self.last_healthy_at.isoformat(),
+            "streak": "241",
+            "generation": "3",
+        }
 
     async def hgetall(self, key: str) -> dict[str, str]:
+        self.hgetall_calls.append(key)
+        if key == "dcm:ems:session":
+            return self.session_fields()
         if key == "dcm:collector:data-push":
             return {"last_at": (NOW - timedelta(seconds=8)).isoformat()}
         assert key == "dcm:collector:alarm-push"
@@ -274,17 +270,16 @@ async def test_overview_snapshot_covers_fr101_to_fr105() -> None:
             {"ups-2"},
         )
     ]
-    assert redis.exists_calls == ["dcm:ems:active_token"]
-    assert "dcm:ems:active_token" not in redis.get_calls
+    # One hash read yields a consistent session snapshot (issue #61).
+    assert redis.hgetall_calls.count("dcm:ems:session") == 1
 
 
 @pytest.mark.asyncio
 async def test_overview_does_not_report_an_expired_session_token_online() -> None:
     class StaleSessionRedis(FakeOverviewRedis):
-        async def get(self, key: str) -> str | None:
-            if key == "dcm:ems:last_healthy_at":
-                return (NOW - timedelta(seconds=61)).isoformat()
-            return await super().get(key)
+        def __init__(self) -> None:
+            super().__init__()
+            self.last_healthy_at = NOW - timedelta(seconds=61)
 
     records = OverviewRecords(
         devices=(),

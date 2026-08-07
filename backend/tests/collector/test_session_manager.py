@@ -24,7 +24,6 @@ from app.collector.session import (
     SessionHooks,
     SessionState,
 )
-from app.collector.token_store import RedisTokenStore
 from app.core.config import Settings
 
 
@@ -806,43 +805,6 @@ async def test_protocol_errors_do_not_expose_token_or_password() -> None:
     assert captured.value.code == 100
     assert secret_token not in repr(captured.value)
     assert "mockpass" not in repr(captured.value)
-
-
-@pytest.mark.asyncio
-async def test_redis_token_store_round_trips_without_logging_value() -> None:
-    class FakeRedis:
-        def __init__(self) -> None:
-            self.values: dict[str, bytes] = {}
-
-        async def get(self, key: str) -> bytes | None:
-            return self.values.get(key)
-
-        async def set(self, key: str, value: str) -> None:
-            self.values[key] = value.encode()
-
-        async def delete(self, *keys: str) -> None:
-            for key in keys:
-                self.values.pop(key, None)
-
-    redis = FakeRedis()
-    store = RedisTokenStore(redis)
-
-    assert await store.get() is None
-    assert await store.get_checkpoint() is None
-    await store.set("opaque-token")
-    assert "dcm:ems:connected_since" not in redis.values
-    checkpoint = datetime(2026, 7, 24, 0, 0, tzinfo=UTC)
-    await store.set_checkpoint(checkpoint)
-    assert redis.values["dcm:ems:connected_since"] == (
-        checkpoint.isoformat().encode()
-    )
-    assert await store.get() == "opaque-token"
-    assert await store.get_checkpoint() == checkpoint
-    await store.clear()
-    assert await store.get() is None
-    assert "dcm:ems:connected_since" not in redis.values
-    assert await store.get_checkpoint() == checkpoint
-    assert "opaque-token" not in repr(store)
 
 
 @pytest.mark.asyncio

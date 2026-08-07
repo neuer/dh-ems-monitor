@@ -16,6 +16,7 @@ from urllib.parse import quote, urlsplit
 
 from sqlalchemy import text
 
+from app.collector.token_store import SESSION_KEY, decode_snapshot
 from app.schemas.ems_alarm import parse_alarm_payload
 
 LOGGER = logging.getLogger(__name__)
@@ -705,9 +706,10 @@ class EmsPushIngress:
         policy: IngressPolicy,
     ) -> None:
         try:
-            active = await self._redis.get("dcm:ems:active_token")
-            if isinstance(active, bytes):
-                active = active.decode("utf-8")
+            session = decode_snapshot(
+                await self._redis.hgetall(SESSION_KEY)
+            )
+            active = session.token
         except Exception as exc:
             LOGGER.warning(
                 "EMS ingress token store unavailable: %s",
@@ -738,10 +740,11 @@ class EmsPushIngress:
         if policy.push_grace_s <= 0:
             raise IngressRejection(2, "token required")
         try:
-            raw = await self._redis.get("dcm:ems:last_healthy_at")
+            last_healthy = decode_snapshot(
+                await self._redis.hgetall(SESSION_KEY)
+            ).last_healthy_at
         except Exception as exc:
             raise IngressRejection(1, "receiver unavailable") from exc
-        last_healthy = _parse_timestamp(raw)
         if last_healthy is None:
             # No session has ever been healthy, so there is nothing to grant a
             # grace period against.
@@ -907,23 +910,6 @@ class EmsPushIngress:
                 return None
             self._period_pages.pop(period, None)
             return set().union(*pages.values())
-
-
-def _parse_timestamp(raw: object) -> datetime | None:
-    if isinstance(raw, bytes):
-        try:
-            raw = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            return None
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        parsed = datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return None
-    return parsed.astimezone(UTC)
 
 
 def _observation_fields(

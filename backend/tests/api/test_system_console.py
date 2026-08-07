@@ -19,7 +19,6 @@ from app.api.security import (
 )
 from app.core.config import Settings
 from app.core.credentials import CredentialCipher
-from app.collector.token_store import RedisTokenStore
 from app.services.system_console import (
     DatabaseSystemConsoleRepository,
     InvalidSystemRequestError,
@@ -119,14 +118,17 @@ def stored_settings(cipher: CredentialCipher) -> dict[str, dict[str, Any]]:
 class FakeRedis:
     def __init__(self) -> None:
         self.values: dict[str, Any] = {
-            "dcm:ems:active_token": "must-never-leak",
-            "dcm:ems:connected_since": "2026-07-26T07:00:00+00:00",
-            "dcm:ems:last_healthy_at": "2026-07-26T07:59:55+00:00",
-            "dcm:ems:heartbeat-streak": "241",
             "dcm:collector:freshness-state": "healthy",
             "dcm:backup:last-success-at": "2026-07-26T01:00:00+00:00",
         }
         self.hashes: dict[str, dict[str, Any]] = {
+            "dcm:ems:session": {
+                "token": "must-never-leak",
+                "connected_since": "2026-07-26T07:00:00+00:00",
+                "last_healthy_at": "2026-07-26T07:59:55+00:00",
+                "streak": "241",
+                "generation": "7",
+            },
             "dcm:collector:data-push": {
                 "last_at": "2026-07-26T07:59:58+00:00",
                 "period": str(int(NOW.timestamp()) - 3),
@@ -340,7 +342,7 @@ async def test_health_fails_closed_on_malformed_runtime_state() -> None:
     resolved = settings()
     cipher = CredentialCipher(resolved.secret_key)
     redis = FakeRedis()
-    redis.values["dcm:ems:last_healthy_at"] = "not-a-date"
+    redis.hashes["dcm:ems:session"]["last_healthy_at"] = "not-a-date"
     service = SystemConsoleService(
         repository=FakeRepository(stored_settings(cipher)),
         redis=redis,
@@ -407,33 +409,6 @@ async def test_health_records_the_observed_daily_queue_peak_best_effort() -> Non
         9,
         28_800,
     )
-
-
-@pytest.mark.asyncio
-async def test_token_store_tracks_consecutive_healthy_checkpoints() -> None:
-    class TokenRedis:
-        def __init__(self) -> None:
-            self.values: dict[str, str] = {}
-
-        async def get(self, key: str) -> str | None:
-            return self.values.get(key)
-
-        async def set(self, key: str, value: str) -> None:
-            self.values[key] = str(value)
-
-        async def delete(self, key: str) -> None:
-            self.values.pop(key, None)
-
-    redis = TokenRedis()
-    store = RedisTokenStore(redis)
-    await store.set("opaque")
-    await store.set_checkpoint(NOW - timedelta(seconds=15))
-    await store.set_checkpoint(NOW)
-
-    assert redis.values["dcm:ems:heartbeat-streak"] == "2"
-    await store.clear()
-    assert "dcm:ems:heartbeat-streak" not in redis.values
-    assert await store.get_checkpoint() == NOW
 
 
 def test_settings_are_strict_and_credentials_are_write_only() -> None:

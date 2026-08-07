@@ -31,18 +31,22 @@ class FakeRedis:
         with_active_token: bool = False,
         last_healthy_at: str | None = "",
     ) -> None:
-        # Active session token is optional; when present, push must match (#12).
         self.values: dict[str, str] = {}
+        # The whole EMS session lives in one hash (#61). Active session token
+        # is optional; when present, push must match (#12). Without a token the
+        # ingress only accepts pushes inside the grace window after the last
+        # healthy session (#55), and most tests here are about parsing and
+        # enqueueing, so they model a live session.
+        session: dict[str, str] = {"generation": "1"}
         if with_active_token:
-            self.values["dcm:ems:active_token"] = "active-token"
-        # Without a token the ingress only accepts pushes inside the grace
-        # window after the last healthy session (#55); most tests here are
-        # about parsing and enqueueing, so they model a live session.
+            session["token"] = "active-token"
         if last_healthy_at == "":
             last_healthy_at = datetime.now(UTC).isoformat()
         if last_healthy_at is not None:
-            self.values["dcm:ems:last_healthy_at"] = last_healthy_at
-        self.hashes: dict[str, dict[str, str]] = {}
+            session["last_healthy_at"] = last_healthy_at
+        self.hashes: dict[str, dict[str, str]] = {
+            "dcm:ems:session": session
+        }
         self.entries: list[tuple[str, dict[str, str]]] = []
         self.dedup: set[str] = set()
         self.closed = False
@@ -65,6 +69,9 @@ class FakeRedis:
             }
         )
         return len(mapping)
+
+    async def hgetall(self, key: str) -> dict[str, str]:
+        return dict(self.hashes.get(key, {}))
 
     async def hincrby(self, key: str, field: str, amount: int) -> int:
         target = self.hashes.setdefault(key, {})
@@ -446,7 +453,7 @@ async def test_token_is_authorized_before_body_is_parsed() -> None:
 @pytest.mark.asyncio
 async def test_token_store_failure_returns_receiver_error() -> None:
     class FailingTokenRedis(FakeRedis):
-        async def get(self, _key: str) -> str | None:
+        async def hgetall(self, _key: str) -> dict[str, str]:
             raise ConnectionError("redis unavailable")
 
     redis = FailingTokenRedis()

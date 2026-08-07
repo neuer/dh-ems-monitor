@@ -19,6 +19,8 @@ from zoneinfo import ZoneInfo
 from pydantic import SecretStr
 from sqlalchemy import text
 
+from app.collector.token_store import SESSION_KEY, decode_snapshot
+
 from app.core.credentials import CredentialCipher, CredentialError
 
 
@@ -429,10 +431,7 @@ class SystemConsoleService:
         try:
             (
                 facts,
-                token_exists,
-                connected_since,
-                last_healthy_at,
-                heartbeat_streak,
+                session_raw,
                 data_push,
                 alarm_push,
                 reconcile,
@@ -446,10 +445,7 @@ class SystemConsoleService:
                     day_start=day_start,
                     now=now,
                 ),
-                self._redis.exists("dcm:ems:active_token"),
-                self._redis.get("dcm:ems:connected_since"),
-                self._redis.get("dcm:ems:last_healthy_at"),
-                self._redis.get("dcm:ems:heartbeat-streak"),
+                self._redis.hgetall(SESSION_KEY),
                 self._redis.hgetall("dcm:collector:data-push"),
                 self._redis.hgetall("dcm:collector:alarm-push"),
                 self._redis.hgetall(
@@ -464,13 +460,13 @@ class SystemConsoleService:
                 ),
             )
             disk = self._disk_usage(self._disk_path)
+            # One hash read, so the health page cannot show a token from one
+            # session next to a checkpoint from another (issue #61).
+            session = decode_snapshot(session_raw)
             payload = _health_payload(
                 facts=facts,
                 now=now,
-                token_exists=token_exists,
-                connected_since=connected_since,
-                last_healthy_at=last_healthy_at,
-                heartbeat_streak=heartbeat_streak,
+                session=session,
                 data_push=data_push,
                 alarm_push=alarm_push,
                 reconcile=reconcile,
@@ -1153,24 +1149,12 @@ def _health_payload(**values: Any) -> dict[str, Any]:
     if not isinstance(facts, Mapping):
         raise SystemDataError("health facts are invalid")
     now = values["now"]
-    connected = _optional_datetime(
-        values["connected_since"],
-        "connected_since",
-    )
-    healthy = _optional_datetime(
-        values["last_healthy_at"],
-        "last_healthy_at",
-    )
-    token_exists = _nonnegative_int(
-        values["token_exists"],
-        "token existence",
-    )
-    streak = _optional_nonnegative_int(
-        values["heartbeat_streak"],
-        "heartbeat streak",
-    )
+    session = values["session"]
+    connected = session.connected_since
+    healthy = session.last_healthy_at
+    streak = session.heartbeat_streak
     online = (
-        token_exists > 0
+        session.online
         and connected is not None
         and healthy is not None
         and -5 <= (now - healthy).total_seconds() <= 60

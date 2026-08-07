@@ -14,6 +14,7 @@ from app.collector.application import create_collector_app
 from app.collector.client import EmsNorthboundClient
 from app.core.config import Settings
 from app.core.credentials import CredentialCipher
+from tests.collector.session_redis import execute_session_script
 from mock_ems.application import ServerConfig, create_app as create_mock_app
 from mock_ems.topology import MockConfig, build_topology
 
@@ -91,6 +92,7 @@ class FakeRedis:
         self.hashes: dict[str, dict[str, str]] = {}
         self.sets: dict[str, set[str]] = {}
         self.stream: list[dict[str, str]] = []
+        self.expires: dict[str, int] = {}
         self.closed = False
 
     async def get(self, key: str) -> str | None:
@@ -98,6 +100,21 @@ class FakeRedis:
 
     async def set(self, key: str, value: str) -> None:
         self.values[key] = value
+
+    async def eval(
+        self,
+        script: str,
+        _numkeys: int,
+        key: str,
+        *args: Any,
+    ) -> int:
+        return execute_session_script(
+            self.hashes,
+            self.expires,
+            script,
+            key,
+            args,
+        )
 
     async def setnx(self, key: str, value: str) -> bool:
         if key in self.values:
@@ -230,7 +247,7 @@ async def test_real_collector_runtime_connects_db_redis_and_mock_ems() -> None:
 
     async with collector_app.router.lifespan_context(collector_app):
         for _ in range(100):
-            if "dcm:ems:active_token" in redis.values:
+            if redis.hashes.get("dcm:ems:session", {}).get("token"):
                 break
             await asyncio.sleep(0)
         async with AsyncClient(
@@ -240,7 +257,7 @@ async def test_real_collector_runtime_connects_db_redis_and_mock_ems() -> None:
             response = await client.get("/healthz")
 
         assert response.status_code == 200
-        assert "dcm:ems:active_token" in redis.values
+        assert redis.hashes["dcm:ems:session"]["token"]
         sessions = mock_app.state.mock_ems.sessions.active()
         assert len(sessions) == 1
         assert sessions[0].data_subscribed is True
@@ -311,7 +328,7 @@ async def test_real_collector_runtime_connects_db_redis_and_mock_ems() -> None:
             "missing_devices",
         ]
 
-    assert "dcm:ems:active_token" not in redis.values
+    assert "token" not in redis.hashes["dcm:ems:session"]
     assert mock_app.state.mock_ems.sessions.active() == ()
     assert redis.closed is True
     assert database.disposed is True

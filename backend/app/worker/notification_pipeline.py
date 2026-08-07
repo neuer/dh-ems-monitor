@@ -35,6 +35,15 @@ _RETRY_DELAYS = (
     timedelta(minutes=5),
     timedelta(minutes=15),
 )
+# Voice stays at one: a duplicate or interleaved call is the most disruptive
+# outcome, and the provider is the slowest link anyway.
+_DEFAULT_CHANNEL_CONCURRENCY: dict[str, int] = {
+    "voice": 1,
+    "sms": 4,
+    "wecom": 4,
+    "email": 2,
+}
+
 _CIRCUIT_THRESHOLD = 10
 _CIRCUIT_COOLDOWN = timedelta(minutes=5)
 
@@ -92,16 +101,27 @@ class DatabaseNotificationPipeline:
         database: Any,
         adapters: Mapping[str, NotificationAdapter],
         reporter: ChannelHealthReporter | None = None,
+        channel_concurrency: Mapping[str, int] | None = None,
     ) -> None:
         self._database = database
         self._adapters = dict(adapters)
         self._reporter = reporter
+        # Per-channel pool sizes. SMTP and the HTTP adapters can each block for
+        # ten seconds, so a channel gets its own budget rather than sharing one
+        # serial queue with every other channel (issue #59).
+        self._channel_concurrency = dict(
+            channel_concurrency or _DEFAULT_CHANNEL_CONCURRENCY
+        )
 
     def replace_adapters(
         self,
         adapters: Mapping[str, NotificationAdapter],
     ) -> None:
         self._adapters = dict(adapters)
+
+    @property
+    def channel_concurrency(self) -> dict[str, int]:
+        return dict(self._channel_concurrency)
 
     async def route_lifecycle(
         self,
@@ -331,14 +351,84 @@ class DatabaseNotificationPipeline:
         *,
         limit: int = 100,
     ) -> int:
+        """Drain every channel in parallel within one round.
+
+        Issue #59: draining one global queue serially let a single slow
+        provider -- an HTTP adapter and SMTP both wait up to ten seconds --
+        hold up every other channel behind it, because each receiver and
+        channel is its own row.
+        """
         normalized_now = _aware_utc(now, "delivery now")
         bounded_limit = _bounded_limit(limit)
+        await self._prepare_round(normalized_now)
+        channels = sorted(self._adapters)
+        if not channels:
+            return 0
+        per_channel = max(1, bounded_limit // len(channels))
+        counts = await asyncio.gather(
+            *(
+                self._drain_channel(
+                    normalized_now,
+                    channel=channel,
+                    limit=per_channel,
+                )
+                for channel in channels
+            ),
+            return_exceptions=True,
+        )
         processed = 0
-        for _ in range(bounded_limit):
-            delivered = await self._deliver_one(normalized_now)
-            if not delivered:
-                break
-            processed += 1
+        for channel, count in zip(channels, counts, strict=True):
+            if isinstance(count, BaseException):
+                if isinstance(count, asyncio.CancelledError):
+                    raise count
+                # One channel failing must not lose the others' progress; the
+                # stale-claim reclaim converges whatever it left behind.
+                LOGGER.warning(
+                    "notification channel drain failed channel=%s error_type=%s",
+                    channel,
+                    type(count).__name__,
+                )
+                continue
+            processed += count
+        return processed
+
+    async def _drain_channel(
+        self,
+        now: datetime,
+        *,
+        channel: str,
+        limit: int,
+    ) -> int:
+        """Run this channel's own bounded pool, isolated from the others."""
+        concurrency = min(
+            limit,
+            max(1, self._channel_concurrency.get(channel, 1)),
+        )
+        budget = limit
+        lock = asyncio.Lock()
+        processed = 0
+
+        async def worker() -> None:
+            nonlocal budget, processed
+            while True:
+                async with lock:
+                    if budget <= 0:
+                        return
+                    budget -= 1
+                delivered = await self._deliver_one(
+                    now,
+                    channel_filter=channel,
+                )
+                if not delivered:
+                    async with lock:
+                        # Nothing left for this channel; release the rest of
+                        # the budget so siblings stop immediately too.
+                        budget = 0
+                    return
+                async with lock:
+                    processed += 1
+
+        await asyncio.gather(*(worker() for _ in range(concurrency)))
         return processed
 
     async def deliver_one(
@@ -352,6 +442,7 @@ class DatabaseNotificationPipeline:
             "notification id",
         )
         normalized_now = _aware_utc(now, "delivery now")
+        await self._prepare_round(normalized_now)
         return await self._deliver_one(
             normalized_now,
             notification_id=normalized_id,
@@ -452,14 +543,13 @@ class DatabaseNotificationPipeline:
             if getattr(adapter, "idempotent", False)
         )
 
-    async def _deliver_one(
-        self,
-        now: datetime,
-        *,
-        notification_id: int | None = None,
-    ) -> bool:
-        opened_channel: str | None = None
-        recovered_channel: str | None = None
+    async def _prepare_round(self, now: datetime) -> None:
+        """Per-round housekeeping, hoisted out of the delivery loop.
+
+        Reclaiming stale claims and cancelling obsolete reminders are
+        table-wide statements; running them once per claimed row made the
+        cost scale with queue depth rather than with rounds (issue #59).
+        """
         async with self._database.session() as session:
             # A stale 'sending' claim means the process died between the
             # claim and the terminal write. The provider may or may not have
@@ -535,7 +625,22 @@ class DatabaseNotificationPipeline:
                 ),
                 {"now": now},
             )
+            await session.commit()
+
+    async def _deliver_one(
+        self,
+        now: datetime,
+        *,
+        notification_id: int | None = None,
+        channel_filter: str | None = None,
+    ) -> bool:
+        opened_channel: str | None = None
+        recovered_channel: str | None = None
+        async with self._database.session() as session:
             if notification_id is None:
+                # A first-level alarm must not queue behind a test message or
+                # a low-priority reminder that happened to come due earlier
+                # (issue #59).
                 select_sql = """
                     SELECT
                       notification.id,
@@ -552,11 +657,28 @@ class DatabaseNotificationPipeline:
                       ON state.channel = notification.channel
                     WHERE notification.status IN ('pending', 'retrying')
                       AND notification.next_attempt_at <= :now
-                    ORDER BY notification.next_attempt_at, notification.id
+                      AND (
+                        :channel_filter IS NULL
+                        OR notification.channel = :channel_filter
+                      )
+                    ORDER BY
+                      CASE notification.kind
+                        WHEN 'alarm' THEN 0
+                        WHEN 'recover' THEN 1
+                        WHEN 'selfmon' THEN 1
+                        WHEN 'remind' THEN 2
+                        WHEN 'storm_summary' THEN 2
+                        ELSE 3
+                      END,
+                      notification.next_attempt_at,
+                      notification.id
                     FOR UPDATE OF notification SKIP LOCKED
                     LIMIT 1
                 """
-                select_params = {"now": now}
+                select_params = {
+                    "now": now,
+                    "channel_filter": channel_filter,
+                }
             else:
                 select_sql = """
                     SELECT
@@ -864,6 +986,7 @@ class NotificationPipelineScheduler:
         ),
         adapter_reloader: Callable[[], Awaitable[None]] | None = None,
         adapter_reload_interval_s: float = 30.0,
+        shutdown_grace_s: float = 15.0,
     ) -> None:
         if (
             isinstance(poll_interval_s, bool)
@@ -884,6 +1007,8 @@ class NotificationPipelineScheduler:
             adapter_reload_interval_s
         )
         self._next_adapter_reload_at = 0.0
+        self._shutdown_grace_s = max(0.0, float(shutdown_grace_s))
+        self._stopping = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
     @property
@@ -895,21 +1020,41 @@ class NotificationPipelineScheduler:
             raise RuntimeError(
                 "notification pipeline scheduler is already running"
             )
+        self._stopping.clear()
         self._task = asyncio.create_task(
             self.run(),
             name="worker-notification-pipeline-scheduler",
         )
+
+    @property
+    def stopping(self) -> bool:
+        return self._stopping.is_set()
 
     async def stop(self) -> None:
         task = self._task
         self._task = None
         if task is None:
             return
+        # Let the round in flight land its terminal writes first. Cancelling
+        # mid-delivery leaves 'sending' rows that the reclaim later turns into
+        # 'unknown' for non-idempotent channels -- noise a clean restart
+        # should not produce (issue #59).
+        self._stopping.set()
+        if self._shutdown_grace_s > 0:
+            done, _ = await asyncio.wait(
+                (task,),
+                timeout=self._shutdown_grace_s,
+            )
+            if done:
+                self._stopping.clear()
+                return
         task.cancel()
         try:
             await task
         except asyncio.CancelledError:
             pass
+        finally:
+            self._stopping.clear()
 
     async def wait(self) -> None:
         if self._task is None:
@@ -973,7 +1118,7 @@ class NotificationPipelineScheduler:
             return 0
 
     async def run(self) -> None:
-        while True:
+        while not self._stopping.is_set():
             try:
                 await self.run_once()
             except asyncio.CancelledError:
@@ -983,6 +1128,8 @@ class NotificationPipelineScheduler:
                     "notification pipeline scheduler failed: %s",
                     type(exc).__name__,
                 )
+            if self._stopping.is_set():
+                return
             await self._sleep(self._poll_interval_s)
 
 

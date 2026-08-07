@@ -101,6 +101,8 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
   - 渠道 `idempotent=False` → 置终态 `unknown`，`detail='provider_outcome_unknown'`，`next_attempt_at=NULL`（受 `ck_notifications_unknown_not_due` 约束），**不自动重发**，等待人工判断后重投。
 - 因此平台声明的语义是：幂等渠道 **provider-assisted idempotency**；非幂等渠道 **at-most-once 自动投递 + 人工兜底**，而不是 at-least-once。`unknown` 在通知记录 API 的 status 过滤与前端状态列可见。
 
+- **渠道隔离与调度（issue #59）**：`deliver_due` 每轮先执行一次全表维护（陈旧 claim 回收 + 过期提醒取消），再对每个渠道并行 drain；每渠道有独立有界并发池（默认 voice 1 / sms 4 / wecom 4 / email 2），单渠道异常只记录并跳过，不影响其它渠道本轮进度。claim 排序以 kind 优先级为首要键（alarm 0 / recover · selfmon 1 / remind · storm_summary 2 / test 3），其后才是 `next_attempt_at, id`，避免测试通知与低优先级提醒挡住一级告警。调度器停机先等当前轮落地（默认 15s 上限）再取消，避免正常重启留下 `sending` 行被回收成 `unknown`。
+
 ### 6.1 Webhook 运行时
 
 - `app_settings.webhook` 必须严格为 `{"allowed_cidrs":[...],"allowed_ports":[...]}`；种子只含 RFC1918 三段及 80 / 443。loopback、link-local、multicast、unspecified 与 `169.254.169.254/32` 即使被宽泛 `0.0.0.0/0` / `::/0` 覆盖也仍拒绝，只有把所属精确敏感子网显式加入才放行。A10 的本机接收器临时加入 `127.0.0.0/8` 和验收端口，结束后原样恢复。

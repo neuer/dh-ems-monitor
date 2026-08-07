@@ -4,10 +4,11 @@ import asyncio
 import json
 import logging
 import math
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any, Protocol
 
 from sqlalchemy import text
@@ -15,6 +16,10 @@ from sqlalchemy import text
 from app.schemas.ems_alarm import AlarmMessage
 
 LOGGER = logging.getLogger(__name__)
+
+
+# Sentinel so a cached "this point has no parent" is not re-queried.
+_MISSING = object()
 
 
 class NoiseConfigError(RuntimeError):
@@ -94,6 +99,74 @@ def parse_noise_settings(
 
 
 class DatabaseNoiseReducer:
+    """Decide debounce and storm suppression for one alarm occurrence.
+
+    Issue #67: an alarm storm is exactly when this path runs hottest, and it
+    used to re-read the noise settings and the point-to-device mapping for
+    every single message. Neither changes between messages in any meaningful
+    way, so both are cached with a short TTL and an explicit invalidation
+    hook, taking two round trips per alarm off the storm path.
+    """
+
+    def __init__(
+        self,
+        *,
+        settings_ttl_s: float = 30.0,
+        topology_cache_size: int = 4_096,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
+        if settings_ttl_s <= 0 or topology_cache_size < 1:
+            raise ValueError("invalid noise reducer cache bounds")
+        self._settings_ttl_s = settings_ttl_s
+        self._topology_cache_size = topology_cache_size
+        self._clock = clock
+        self._config: NoiseConfig | None = None
+        self._config_loaded_at = 0.0
+        self._device_ids: OrderedDict[str, str | None] = OrderedDict()
+
+    def invalidate(self) -> None:
+        """Drop both caches after a settings or topology change."""
+        self._config = None
+        self._device_ids.clear()
+
+    async def _config_for(self, session: Any) -> NoiseConfig:
+        cached = self._config
+        now = self._clock()
+        if (
+            cached is not None
+            and now - self._config_loaded_at < self._settings_ttl_s
+        ):
+            return cached
+        config = await _load_noise_config(session)
+        self._config = config
+        self._config_loaded_at = now
+        return config
+
+    async def _cached_device_id(
+        self,
+        session: Any,
+        *,
+        resource_kind: str,
+        resource_id: str,
+    ) -> str | None:
+        if resource_kind == "device":
+            return resource_id
+        if resource_kind != "point":
+            return None
+        cached = self._device_ids.get(resource_id, _MISSING)
+        if cached is not _MISSING:
+            self._device_ids.move_to_end(resource_id)
+            return cached  # type: ignore[return-value]
+        device_id = await _device_id(
+            session,
+            resource_kind=resource_kind,
+            resource_id=resource_id,
+        )
+        self._device_ids[resource_id] = device_id
+        if len(self._device_ids) > self._topology_cache_size:
+            self._device_ids.popitem(last=False)
+        return device_id
+
     async def decide(
         self,
         session: Any,
@@ -135,7 +208,7 @@ class DatabaseNoiseReducer:
                 ),
             )
 
-        config = await _load_noise_config(session)
+        config = await self._config_for(session)
         occurred_at = message.lifecycle_time
         dedup_result = await session.execute(
             text(
@@ -192,7 +265,7 @@ class DatabaseNoiseReducer:
         if message.ingest_source == "init":
             return NoiseDecision()
 
-        device_id = await _device_id(
+        device_id = await self._cached_device_id(
             session,
             resource_kind=message.resource_kind,
             resource_id=message.resource_id,

@@ -181,6 +181,23 @@ CREATE INDEX idx_alarms_res    ON alarms(resource_id, event_time DESC) WHERE occ
 CREATE INDEX idx_alarms_dedup_parent
   ON alarms(dedup_parent_guid, event_time)
   WHERE occurred AND dedup_parent_guid IS NOT NULL;
+-- 降噪热路径索引（issue #67）：防抖父查询与风暴速率窗口各自命中一条部分索引，
+-- 避免风暴期扫描并丢弃大量行。
+CREATE INDEX idx_alarms_debounce_parent
+  ON alarms(resource_kind, resource_id, event_type, event_time)
+  WHERE occurred
+    AND NOT manual_closed
+    AND NOT silenced
+    AND NOT masked
+    AND dedup_parent_guid IS NULL;
+CREATE INDEX idx_alarms_storm_window
+  ON alarms(event_time)
+  WHERE occurred
+    AND NOT recovered
+    AND NOT manual_closed
+    AND NOT silenced
+    AND NOT masked
+    AND dedup_parent_guid IS NULL;
 CREATE INDEX idx_alarms_remind ON alarms(last_remind_at)
   WHERE occurred AND NOT recovered AND NOT acked AND NOT manual_closed AND level <= 2;
 CREATE INDEX idx_alarms_storm_pending ON alarms(created_at)

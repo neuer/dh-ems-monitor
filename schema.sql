@@ -550,6 +550,29 @@ CREATE TABLE users (
   auth_version integer NOT NULL DEFAULT 1 CHECK (auth_version >= 1)
 );
 
+-- API 侧 mutation（确认 / 关闭 / 静默）的 WebSocket 事件出箱：与业务状态同事务
+-- 写入，独立 publisher 投递 Redis；提交成功而 Redis 不可用时事件留在这里重放。
+CREATE TABLE ws_event_outbox (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  event_id    uuid NOT NULL DEFAULT gen_random_uuid(),
+  channel     text NOT NULL,
+  payload     text NOT NULL,
+  attempt     smallint NOT NULL DEFAULT 0,
+  next_attempt_at timestamptz NOT NULL DEFAULT now(),
+  last_error  text,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT ck_ws_event_outbox_channel CHECK (
+    channel IN ('overview', 'alarms', 'system')
+    OR channel LIKE 'device:%'
+  ),
+  CONSTRAINT ck_ws_event_outbox_payload CHECK (
+    octet_length(payload) BETWEEN 2 AND 1048576
+  ),
+  CONSTRAINT ck_ws_event_outbox_attempt CHECK (attempt >= 0)
+);
+CREATE UNIQUE INDEX ux_ws_event_outbox_event_id ON ws_event_outbox(event_id);
+CREATE INDEX idx_ws_event_outbox_due ON ws_event_outbox(next_attempt_at, id);
+
 CREATE TABLE audit_logs (
   id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   created_at  timestamptz NOT NULL DEFAULT now(),

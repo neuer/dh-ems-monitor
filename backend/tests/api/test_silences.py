@@ -117,6 +117,9 @@ class QuickSilenceSession:
         if "INSERT INTO audit_logs" in sql:
             self.events.append("audit")
             return RepositoryResult()
+        if "INSERT INTO ws_event_outbox" in sql:
+            self.events.append("ws_outbox")
+            return RepositoryResult()
         raise AssertionError(sql)
 
     async def commit(self) -> None:
@@ -250,10 +253,12 @@ class FakeSilenceRepository:
 
 @dataclass
 class FakePublisher:
-    mutations: list[AlarmMutation] = field(default_factory=list)
+    """Stands in for the outbox drain the service nudges after commit."""
 
-    async def publish(self, mutation: AlarmMutation) -> None:
-        self.mutations.append(mutation)
+    flushes: int = 0
+
+    async def flush(self) -> None:
+        self.flushes += 1
 
 
 @pytest.mark.asyncio
@@ -318,12 +323,12 @@ async def test_database_quick_silence_cancels_pending_reminders_atomically(
         "alarm-1",
         "alarm-2",
     ]
-    assert session.events[-4:] == [
-        "silence_alarms",
-        "cancel",
-        "audit",
-        "commit",
-    ]
+    # The WebSocket events are written before the commit, so they land with
+    # the silence itself rather than being published best-effort after (#62).
+    assert session.events[-3:] == ["ws_outbox", "ws_outbox", "commit"]
+    assert session.events.index("silence_alarms") < session.events.index(
+        "ws_outbox"
+    )
 
 
 @pytest.mark.asyncio
@@ -533,7 +538,7 @@ async def test_quick_silence_uses_only_presets_marks_active_alarm_and_publishes(
     assert draft.once_start == NOW
     assert draft.once_end == NOW + timedelta(minutes=120)
     assert result["affected_alarm_count"] == 1
-    assert publisher.mutations[0].action == "silence"
+    assert publisher.flushes == 1
 
     with pytest.raises(InvalidSilenceRuleError):
         await service.quick(

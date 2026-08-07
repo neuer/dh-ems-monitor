@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from app.api.alarms import AlarmEventPublisher, AlarmMutation
 from app.services.notification_state import cancel_pending_reminders
+from app.services.ws_outbox import enqueue_event
 
 LOGGER = logging.getLogger(__name__)
 
@@ -369,7 +370,6 @@ class DatabaseSilenceRepository:
                 before=None,
                 after=row,
             )
-            await session.commit()
             mutations = tuple(
                 AlarmMutation(
                     action="silence",
@@ -382,6 +382,15 @@ class DatabaseSilenceRepository:
                 )
                 for guid in guids
             )
+            for mutation in mutations:
+                await enqueue_event(
+                    session,
+                    channel="alarms",
+                    event_type="update",
+                    data=mutation.data,
+                    now=occurred_at,
+                )
+            await session.commit()
             return row, mutations
 
     async def scope_options(
@@ -947,17 +956,16 @@ class SilenceRuleService:
         self,
         mutations: Iterable[AlarmMutation],
     ) -> None:
-        if self._publisher is None:
+        """Nudge the outbox; durability comes from the in-transaction row."""
+        if self._publisher is None or not list(mutations):
             return
-        for mutation in mutations:
-            try:
-                await self._publisher.publish(mutation)
-            except Exception as exc:
-                LOGGER.warning(
-                    "committed silence update publish failed: %s",
-                    type(exc).__name__,
-                )
-                break
+        try:
+            await self._publisher.flush()
+        except Exception as exc:
+            LOGGER.warning(
+                "silence update outbox flush failed: %s",
+                type(exc).__name__,
+            )
 
 
 def silence_window_matches(

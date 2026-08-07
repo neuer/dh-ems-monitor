@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import re
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -55,7 +56,6 @@ from app.api.alarms import (
     DatabaseAlarmRepository,
     InvalidAlarmOperationError,
     InvalidAlarmQueryError,
-    RedisAlarmEventPublisher,
     parse_csv_integers,
 )
 from app.api.alarm_stats import (
@@ -118,6 +118,7 @@ from app.services.system_console import (
     SystemDataError,
 )
 from app.services.webhook_security import WebhookTargetValidator
+from app.services.ws_outbox import WsOutboxPublisher, WsOutboxScheduler
 from app.services.webhooks import (
     DatabaseWebhookEndpointService,
     DatabaseWebhookRouter,
@@ -943,6 +944,38 @@ class NotifyTestRequest(BaseModel):
         return normalized
 
 
+
+
+LOGGER = logging.getLogger("api.application")
+
+async def _noop() -> None:
+    return None
+
+
+async def _close_optional(resource: Any) -> None:
+    if resource is not None:
+        await resource.aclose()
+
+
+async def _shutdown_all(
+    *steps: Callable[[], Awaitable[None]],
+) -> None:
+    """Run every shutdown step; re-raise the first failure once all have run."""
+    first: BaseException | None = None
+    for step in steps:
+        try:
+            await step()
+        except Exception as exc:
+            LOGGER.warning(
+                "API shutdown step failed error_type=%s",
+                type(exc).__name__,
+            )
+            if first is None:
+                first = exc
+    if first is not None:
+        raise first
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -1060,13 +1093,24 @@ def create_app(
             ),
             redis=active_redis,
         )
+    outbox_publisher: WsOutboxPublisher | None = None
+
+    def ws_outbox_publisher() -> WsOutboxPublisher:
+        nonlocal outbox_publisher
+        if outbox_publisher is None:
+            outbox_publisher = WsOutboxPublisher(
+                database=resolved_database,
+                redis=active_redis,
+            )
+        return outbox_publisher
+
     if resolved_alarm_service is None:
         resolved_alarm_service = AlarmQueryService(
             repository=DatabaseAlarmRepository(
                 resolved_database,
                 webhook_router=DatabaseWebhookRouter(),
             ),
-            publisher=RedisAlarmEventPublisher(active_redis),
+            publisher=ws_outbox_publisher(),
         )
     if resolved_alarm_stats_service is None:
         resolved_alarm_stats_service = AlarmStatsService(
@@ -1094,7 +1138,7 @@ def create_app(
     if resolved_silence_service is None:
         resolved_silence_service = SilenceRuleService(
             repository=DatabaseSilenceRepository(resolved_database),
-            publisher=RedisAlarmEventPublisher(active_redis),
+            publisher=ws_outbox_publisher(),
         )
     if resolved_websocket_gateway is None:
         resolved_websocket_gateway = WebSocketGateway(
@@ -1111,27 +1155,35 @@ def create_app(
                 resolved_settings,
             )
         await resolved_websocket_gateway.start()
+        outbox_scheduler = (
+            None
+            if outbox_publisher is None
+            else WsOutboxScheduler(publisher=outbox_publisher)
+        )
+        if outbox_scheduler is not None:
+            # Replays anything a previous process committed but could not
+            # publish, before serving new mutations (issue #62).
+            await outbox_scheduler.start()
         try:
             yield
         finally:
-            try:
-                await resolved_websocket_gateway.stop()
-            finally:
-                try:
-                    sender = app.state.webhook_sender
-                    if sender is not None:
-                        await sender.aclose()
-                finally:
-                    try:
-                        adapters = app.state.notification_adapters
-                        if adapters is not None:
-                            await adapters.aclose()
-                    finally:
-                        try:
-                            if owns_redis:
-                                await active_redis.aclose()
-                        finally:
-                            await resolved_database.dispose()
+            # Sequential rather than nested: every shutdown step must run even
+            # if an earlier one raises, and a pyramid of try/finally made that
+            # hard to see and easy to break.
+            await _shutdown_all(
+                lambda: (
+                    outbox_scheduler.stop()
+                    if outbox_scheduler is not None
+                    else _noop()
+                ),
+                resolved_websocket_gateway.stop,
+                lambda: _close_optional(app.state.webhook_sender),
+                lambda: _close_optional(app.state.notification_adapters),
+                lambda: (
+                    active_redis.aclose() if owns_redis else _noop()
+                ),
+                resolved_database.dispose,
+            )
 
     docs_kwargs: dict[str, Any] = {}
     if resolved_settings.env == "prod":

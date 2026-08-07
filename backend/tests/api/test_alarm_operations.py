@@ -17,7 +17,6 @@ from app.api.alarms import (
     AlarmStateConflictError,
     DatabaseAlarmRepository,
     InvalidAlarmOperationError,
-    RedisAlarmEventPublisher,
 )
 from app.api.application import create_app
 from app.api.auth import AuthenticatedPrincipal, JwtCodec
@@ -107,11 +106,13 @@ class FakeOperationRepository:
 
 @dataclass
 class FakePublisher:
-    error: Exception | None = None
-    mutations: list[AlarmMutation] = field(default_factory=list)
+    """Stands in for the outbox drain the service nudges after commit."""
 
-    async def publish(self, mutation: AlarmMutation) -> None:
-        self.mutations.append(mutation)
+    error: Exception | None = None
+    flushes: int = 0
+
+    async def flush(self) -> None:
+        self.flushes += 1
         if self.error is not None:
             raise self.error
 
@@ -157,7 +158,7 @@ async def test_ack_normalizes_batch_is_idempotent_and_publishes_changes() -> Non
             },
         )
     ]
-    assert publisher.mutations == [mutation]
+    assert publisher.flushes == 1
 
 
 @pytest.mark.asyncio
@@ -196,7 +197,7 @@ async def test_close_requires_note_and_publishes_local_close() -> None:
         "client_ip": "192.0.2.10",
         "occurred_at": NOW,
     }
-    assert publisher.mutations == [mutation]
+    assert publisher.flushes == 1
 
 
 @pytest.mark.asyncio
@@ -259,8 +260,10 @@ async def test_committed_alarm_operation_survives_pubsub_outage() -> None:
         client_ip="192.0.2.10",
     )
 
+    # A failed nudge is not a lost event: durability is the outbox row the
+    # repository wrote inside the transaction (issue #62).
     assert result == {"ok": True, "count": 2}
-    assert publisher.mutations == [mutations[0]]
+    assert publisher.flushes == 1
 
 
 class FakeMappings:
@@ -365,6 +368,8 @@ async def test_database_ack_locks_batch_updates_only_new_and_audits_each_change(
             FakeResult([{"guid": "alarm-1"}]),
             FakeResult(),
             FakeResult(),
+            # ws_event_outbox insert, inside the same transaction (#62).
+            FakeResult(),
         ]
     )
     repository = DatabaseAlarmRepository(FakeDatabase(session))
@@ -426,6 +431,8 @@ async def test_database_ack_queues_webhook_before_commit() -> None:
             FakeResult([selected_alarm("alarm-1")]),
             FakeResult([{"guid": "alarm-1"}]),
             FakeResult(),
+            FakeResult(),
+            # ws_event_outbox insert, inside the same transaction (#62).
             FakeResult(),
         ]
     )
@@ -543,6 +550,8 @@ async def test_database_close_locks_active_alarm_and_audits_transition() -> None
             FakeResult([{"guid": "alarm-1"}]),
             FakeResult(),
             FakeResult(),
+            # ws_event_outbox insert, inside the same transaction (#62).
+            FakeResult(),
         ]
     )
     repository = DatabaseAlarmRepository(FakeDatabase(session))
@@ -614,50 +623,6 @@ async def test_database_close_rejects_non_active_state(
         )
     assert len(session.calls) == 1
     assert session.commits == 0
-
-
-@dataclass
-class FakeRedis:
-    calls: list[tuple[str, str]] = field(default_factory=list)
-
-    async def publish(self, channel: str, payload: str) -> int:
-        self.calls.append((channel, payload))
-        return 1
-
-
-@pytest.mark.asyncio
-async def test_redis_alarm_event_publisher_uses_bounded_ws_envelope() -> None:
-    redis = FakeRedis()
-    publisher = RedisAlarmEventPublisher(redis)
-    mutation = AlarmMutation(
-        action="ack",
-        guid="alarm-1",
-        data={
-            "guid": "alarm-1",
-            "acked": True,
-            "ack_by": "tong",
-            "ack_time": NOW.isoformat(),
-            "ack_note": None,
-        },
-    )
-
-    await publisher.publish(mutation)
-
-    assert len(redis.calls) == 1
-    channel, payload = redis.calls[0]
-    assert channel == "dcm:ws:events"
-    assert json.loads(payload) == {
-        "ch": "alarms",
-        "type": "update",
-        "data": {
-            "guid": "alarm-1",
-            "acked": True,
-            "ack_by": "tong",
-            "ack_time": NOW.isoformat(),
-            "ack_note": None,
-        },
-    }
-    assert len(payload.encode("utf-8")) <= 1_048_576
 
 
 @dataclass

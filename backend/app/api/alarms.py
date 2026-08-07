@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from collections.abc import Callable, Iterable, Mapping
@@ -11,6 +10,7 @@ from typing import Any, Literal, Protocol
 from sqlalchemy import text
 
 from app.services.notification_state import cancel_pending_reminders
+from app.services.ws_outbox import enqueue_event
 
 LOGGER = logging.getLogger(__name__)
 
@@ -114,7 +114,7 @@ class AlarmRepository(Protocol):
 
 
 class AlarmEventPublisher(Protocol):
-    async def publish(self, mutation: AlarmMutation) -> None: ...
+    async def flush(self) -> None: ...
 
 
 class AlarmWebhookRouter(Protocol):
@@ -512,22 +512,34 @@ class DatabaseAlarmRepository:
                         for guid in changed
                     ],
                 )
-            await session.commit()
-        timestamp = occurred_at.isoformat()
-        return tuple(
-            AlarmMutation(
-                action="ack",
-                guid=guid,
-                data={
-                    "guid": guid,
-                    "acked": True,
-                    "ack_by": username,
-                    "ack_time": timestamp,
-                    "ack_note": note,
-                },
+            timestamp = occurred_at.isoformat()
+            mutations = tuple(
+                AlarmMutation(
+                    action="ack",
+                    guid=guid,
+                    data={
+                        "guid": guid,
+                        "acked": True,
+                        "ack_by": username,
+                        "ack_time": timestamp,
+                        "ack_note": note,
+                    },
+                )
+                for guid in changed
             )
-            for guid in changed
-        )
+            # The fan-out event is part of the same transaction, so a Redis
+            # outage can no longer leave clients showing the pre-ack state
+            # while the database says otherwise (issue #62).
+            for mutation in mutations:
+                await enqueue_event(
+                    session,
+                    channel="alarms",
+                    event_type="update",
+                    data=mutation.data,
+                    now=occurred_at,
+                )
+            await session.commit()
+        return mutations
 
     async def close(
         self,
@@ -631,46 +643,27 @@ class DatabaseAlarmRepository:
                 now=occurred_at,
                 detail="alarm_closed",
             )
+            timestamp = occurred_at.isoformat()
+            mutation = AlarmMutation(
+                action="close",
+                guid=guid,
+                data={
+                    "guid": guid,
+                    "manual_closed": True,
+                    "closed_by": username,
+                    "closed_time": timestamp,
+                    "closed_note": note,
+                },
+            )
+            await enqueue_event(
+                session,
+                channel="alarms",
+                event_type="update",
+                data=mutation.data,
+                now=occurred_at,
+            )
             await session.commit()
-        timestamp = occurred_at.isoformat()
-        return AlarmMutation(
-            action="close",
-            guid=guid,
-            data={
-                "guid": guid,
-                "manual_closed": True,
-                "closed_by": username,
-                "closed_time": timestamp,
-                "closed_note": note,
-            },
-        )
-
-
-class RedisAlarmEventPublisher:
-    """Publish committed local alarm changes to the existing WS fan-out."""
-
-    def __init__(self, redis: Any, *, timeout: float = 2.0) -> None:
-        self._redis = redis
-        self._timeout = timeout
-
-    async def publish(self, mutation: AlarmMutation) -> None:
-        _validate_mutation(mutation)
-        payload = json.dumps(
-            {
-                "ch": "alarms",
-                "type": "update",
-                "data": mutation.data,
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-            allow_nan=False,
-        )
-        if len(payload.encode("utf-8")) > 1_048_576:
-            raise ValueError("alarm update is too large")
-        await asyncio.wait_for(
-            self._redis.publish("dcm:ws:events", payload),
-            timeout=self._timeout,
-        )
+        return mutation
 
 
 class AlarmQueryService:
@@ -869,17 +862,21 @@ class AlarmQueryService:
         self,
         mutations: Iterable[AlarmMutation],
     ) -> None:
-        if self._publisher is None:
+        """Nudge the outbox so the UI updates now rather than next poll.
+
+        Durability is already guaranteed by the row written inside the
+        business transaction; this call only shortens latency, so a failure
+        is logged and left to the scheduler (issue #62).
+        """
+        if self._publisher is None or not list(mutations):
             return
-        for mutation in mutations:
-            try:
-                await self._publisher.publish(mutation)
-            except Exception as exc:
-                LOGGER.warning(
-                    "committed alarm update publish failed: %s",
-                    type(exc).__name__,
-                )
-                break
+        try:
+            await self._publisher.flush()
+        except Exception as exc:
+            LOGGER.warning(
+                "alarm update outbox flush failed: %s",
+                type(exc).__name__,
+            )
 
     async def _page(
         self,

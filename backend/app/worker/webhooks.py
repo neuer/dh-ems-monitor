@@ -7,6 +7,7 @@ import ipaddress
 import json
 import logging
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -104,7 +105,13 @@ def sign_webhook(
     secret: SecretStr,
     timestamp: int,
     body: bytes,
+    delivery_id: str = "",
 ) -> str:
+    """Sign timestamp, delivery id and body together (issues #43, #58).
+
+    Covering the delivery id stops a header from being swapped independently of
+    the payload it is supposed to identify.
+    """
     if (
         not isinstance(secret, SecretStr)
         or isinstance(timestamp, bool)
@@ -112,16 +119,19 @@ def sign_webhook(
         or timestamp < 0
         or not isinstance(body, bytes)
         or not body
+        or not isinstance(delivery_id, str)
+        or len(delivery_id) > 64
+        or any(ord(char) < 32 for char in delivery_id)
     ):
         raise ValueError("invalid webhook signature input")
     key = secret.get_secret_value().encode("utf-8")
     if not key:
         raise ValueError("invalid webhook signature input")
-    return hmac.new(
-        key,
-        str(timestamp).encode("ascii") + b"." + body,
-        hashlib.sha256,
-    ).hexdigest()
+    signed = str(timestamp).encode("ascii") + b"."
+    if delivery_id:
+        signed += delivery_id.encode("ascii") + b"."
+    signed += body
+    return hmac.new(key, signed, hashlib.sha256).hexdigest()
 
 
 class WebhookHttpSender:
@@ -159,6 +169,8 @@ class WebhookHttpSender:
         body: bytes,
         timestamp: int,
         policy: WebhookNetworkPolicy,
+        delivery_id: str = "",
+        attempt: int = 0,
     ) -> WebhookSendResult:
         started = time.monotonic()
         if (
@@ -182,10 +194,15 @@ class WebhookHttpSender:
                     "content-type": "application/json",
                     "host": target.host_header,
                     "x-dcm-timestamp": str(timestamp),
+                    "x-dcm-delivery-id": delivery_id,
+                    # Diagnostic only: receivers must deduplicate on the
+                    # delivery id, never on the attempt counter (issue #58).
+                    "x-dcm-attempt": str(attempt),
                     "x-dcm-signature": sign_webhook(
                         secret,
                         timestamp,
                         body,
+                        delivery_id,
                     ),
                 },
                 content=body,
@@ -462,7 +479,8 @@ class WebhookDeliveryPipeline:
                 text(
                     """
                     SELECT
-                      d.id, d.endpoint_id, d.alarm_guid, d.event, d.body,
+                      d.id, d.delivery_id, d.endpoint_id, d.alarm_guid,
+                      d.event, d.body,
                       d.status, d.attempt, d.next_attempt_at,
                       d.http_code, d.cost_ms, d.error, d.created_at,
                       e.name AS endpoint_name, e.url, e.secret_enc,
@@ -622,6 +640,8 @@ class WebhookDeliveryPipeline:
             body=row["body"].encode("utf-8"),
             timestamp=int(current.timestamp()),
             policy=policy,
+            delivery_id=row["external_id"],
+            attempt=row["attempt"] + 1,
         )
         async with self._database.session() as session:
             if send_result.ok:
@@ -1005,6 +1025,7 @@ def _delivery_row(row: Mapping[str, Any]) -> dict[str, Any]:
         row.get("endpoint_id"),
         field="endpoint id",
     )
+    external_id = _external_delivery_id(row.get("delivery_id"))
     status = row.get("status")
     event = row.get("event")
     attempt = row.get("attempt")
@@ -1045,9 +1066,14 @@ def _delivery_row(row: Mapping[str, Any]) -> dict[str, Any]:
         raise RuntimeError("invalid webhook delivery body") from exc
     if not isinstance(decoded, dict):
         raise RuntimeError("invalid webhook delivery body")
+    if decoded.get("delivery_id") != external_id:
+        # Header and payload must name the same delivery, or a receiver
+        # deduplicating on one of them is deduplicating on a lie.
+        raise RuntimeError("webhook delivery id mismatch")
     return {
         **dict(row),
         "id": delivery_id,
+        "external_id": external_id,
         "endpoint_id": endpoint_id,
         "status": status,
         "event": event,
@@ -1059,6 +1085,19 @@ def _delivery_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "endpoint_enabled": endpoint_enabled,
         "deleted_at": deleted_at,
     }
+
+
+def _external_delivery_id(value: object) -> str:
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 64
+        or any(ord(char) < 32 for char in value)
+    ):
+        raise RuntimeError("invalid webhook delivery id")
+    return value
 
 
 def _delivery_response(row: Mapping[str, Any]) -> dict[str, Any]:

@@ -387,6 +387,9 @@ CREATE TABLE webhook_endpoints (
 CREATE TABLE webhook_deliveries (
   id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   dedupe_key     text NOT NULL,
+  -- Immutable external id; every retry of this row reuses it so receivers can
+  -- deduplicate without guessing from business fields (issue #58).
+  delivery_id    uuid NOT NULL DEFAULT gen_random_uuid(),
   endpoint_id    bigint NOT NULL REFERENCES webhook_endpoints(id),
   alarm_guid     text,
   event          text NOT NULL,                  -- occur|recover|ack|test

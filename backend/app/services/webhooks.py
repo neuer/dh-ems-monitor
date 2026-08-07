@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Literal, Protocol
@@ -136,16 +137,17 @@ class DatabaseWebhookRouter:
             for event in events:
                 if event not in endpoint_events:
                     continue
-                body = _event_body(event, alarm)
+                external_id = str(uuid.uuid4())
                 intents.append(
                     {
                         "dedupe_key": (
                             f"webhook:{endpoint_id}:{guid}:{event}"
                         ),
+                        "delivery_id": external_id,
                         "endpoint_id": endpoint_id,
                         "alarm_guid": guid,
                         "event": event,
-                        "body": body,
+                        "body": _event_body(event, alarm, external_id),
                     }
                 )
         if not intents:
@@ -154,10 +156,12 @@ class DatabaseWebhookRouter:
             text(
                 """
                 INSERT INTO webhook_deliveries (
-                  dedupe_key, endpoint_id, alarm_guid, event, body
+                  dedupe_key, delivery_id, endpoint_id, alarm_guid,
+                  event, body
                 )
                 VALUES (
-                  :dedupe_key, :endpoint_id, :alarm_guid, :event, :body
+                  :dedupe_key, CAST(:delivery_id AS uuid), :endpoint_id,
+                  :alarm_guid, :event, :body
                 )
                 ON CONFLICT (dedupe_key) DO NOTHING
                 """
@@ -540,8 +544,10 @@ class DatabaseWebhookEndpointService:
                 ),
                 policy,
             )
+            external_id = str(uuid.uuid4())
             body = json.dumps(
                 {
+                    "delivery_id": external_id,
                     "event": "test",
                     "ts": current.isoformat(),
                     "alarm": None,
@@ -562,11 +568,13 @@ class DatabaseWebhookEndpointService:
                 text(
                     """
                     INSERT INTO webhook_deliveries (
-                      dedupe_key, endpoint_id, alarm_guid, event, body,
+                      dedupe_key, delivery_id, endpoint_id, alarm_guid,
+                      event, body,
                       next_attempt_at, created_at, updated_at
                     )
                     VALUES (
-                      :dedupe_key, :endpoint_id, NULL, 'test', :body,
+                      :dedupe_key, CAST(:external_id AS uuid),
+                      :endpoint_id, NULL, 'test', :body,
                       :fallback_at, :now, :now
                     )
                     RETURNING id
@@ -577,6 +585,7 @@ class DatabaseWebhookEndpointService:
                         f"webhook:{normalized_id}:test:"
                         f"{secrets.token_urlsafe(18)}"
                     ),
+                    "external_id": external_id,
                     "endpoint_id": normalized_id,
                     "body": body,
                     "fallback_at": current + timedelta(seconds=30),
@@ -738,6 +747,7 @@ class DatabaseWebhookEndpointService:
 def _event_body(
     event: WebhookEvent,
     alarm: Mapping[str, Any],
+    delivery_id: str,
 ) -> str:
     timestamp_field = {
         "occur": "event_time",
@@ -753,6 +763,7 @@ def _event_body(
     try:
         payload = json.dumps(
             {
+                "delivery_id": delivery_id,
                 "event": event,
                 "ts": timestamp,
                 "alarm": dict(alarm),

@@ -96,7 +96,15 @@ MOCK_AD_USERS=tong:admin:devpass,viewer1:viewer:devpass   # 格式 user:role:pas
 
 - `app_settings.webhook` 必须严格为 `{"allowed_cidrs":[...],"allowed_ports":[...]}`；种子只含 RFC1918 三段及 80 / 443。loopback、link-local、multicast、unspecified 与 `169.254.169.254/32` 即使被宽泛 `0.0.0.0/0` / `::/0` 覆盖也仍拒绝，只有把所属精确敏感子网显式加入才放行。A10 的本机接收器临时加入 `127.0.0.0/8` 和验收端口，结束后原样恢复。
 - 端点 URL / 过滤条件 / HMAC secret 的新增和修改仅限 admin；secret 为 16–1024 UTF-8 bytes，Fernet 密文落库，API 永不返回明文或密文。保存、test 与每次实际投递都重新解析全部 A / AAAA；任一地址越界即拒绝。HTTP 固定 10s、禁环境代理和重定向、响应读取上限 64KiB；连接使用本轮已验证 IP，同时保留原 Host / TLS SNI，并核对实际 peer 属于本轮解析集。
-- occur / recover / 平台本地 ack 不经过通知矩阵、静默、防抖或风暴抑制，按端点级别 / 事件过滤全量建立流水；初始化历史不建立。恢复先于发生时骨架不投递，发生报文补齐后以同一事务依次建立 occur / recover。canonical JSON body 最大 64KiB 并在所有重试原字节复用；请求头 `X-DCM-Timestamp` 为本次尝试 Unix 秒，`X-DCM-Signature=hex(HMAC_SHA256(secret,"{timestamp}.{raw_body}"))`。
+- occur / recover / 平台本地 ack 不经过通知矩阵、静默、防抖或风暴抑制，按端点级别 / 事件过滤全量建立流水；初始化历史不建立。恢复先于发生时骨架不投递，发生报文补齐后以同一事务依次建立 occur / recover。canonical JSON body 最大 64KiB 并在所有重试原字节复用。
+
+  **交付语义与去重（issue #58）**：每条 `webhook_deliveries` 建行时生成不可变 `delivery_id`（UUIDv4），同时写入数据库列与 canonical body 的顶层字段，所有重试复用同一值。请求头：
+  - `X-DCM-Timestamp`：本次尝试的 Unix 秒；
+  - `X-DCM-Delivery-ID`：该条投递的稳定 ID；
+  - `X-DCM-Attempt`：第几次尝试，**仅供诊断，接收方不得据此去重**；
+  - `X-DCM-Signature`：`hex(HMAC_SHA256(secret, "{timestamp}.{delivery_id}.{raw_body}"))`。
+
+  签名覆盖 delivery ID，因此无法在不破坏签名的前提下单独替换头或体；发送端读取投递行时也会校验头体 ID 一致，不一致按 `invalid_delivery` 终态失败。平台提供的是 **at-least-once**：对方已受理但本进程写回 `sent` 前崩溃时会重投同一 `delivery_id`。接收方必须按该 ID 去重，建议保留窗口 ≥90 天（与流水保留期一致）。手动测试投递同样携带唯一且稳定的 ID。
 - 流水初次发送失败后分别在 1 / 5 / 15min 重试，总尝试上限 4；3xx 一律失败。每次实际失败令端点 `fail_count+1`，任意成功归零；连续第 20 次失败自动停用端点、终止其余 pending / retrying 流水、写 system 配置审计并产生 `webhook_endpoint_<id>` 1 级平台自监控告警。CRUD 删除为软删除且外键不级联，流水保留 90 天；外部没有幂等协议时投递保持至少一次语义。
 
 ## 7. Mock 控制面报文（`POST /mock/<cmd>`，均返回 `{"ok":true}`）

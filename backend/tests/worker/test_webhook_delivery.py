@@ -125,16 +125,23 @@ def cipher() -> CredentialCipher:
     )
 
 
+DELIVERY_ID = "9f1d2c4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+
+
 def delivery_row(
     credential_cipher: CredentialCipher,
     **overrides: Any,
 ) -> dict[str, Any]:
     row: dict[str, Any] = {
         "id": 19,
+        "delivery_id": DELIVERY_ID,
         "endpoint_id": 7,
         "alarm_guid": "alarm-1",
         "event": "occur",
-        "body": '{"event":"occur","ts":"2026-07-26T07:00:00+00:00"}',
+        "body": (
+            '{"delivery_id":"' + DELIVERY_ID + '",'
+            '"event":"occur","ts":"2026-07-26T07:00:00+00:00"}'
+        ),
         "status": "pending",
         "attempt": 0,
         "next_attempt_at": NOW,
@@ -214,8 +221,12 @@ async def test_delivery_signs_stored_body_and_resets_endpoint_failures() -> None
     assert session.committed is True
     assert len(sender.calls) == 1
     assert sender.calls[0]["body"] == (
-        b'{"event":"occur","ts":"2026-07-26T07:00:00+00:00"}'
+        b'{"delivery_id":"' + DELIVERY_ID.encode() + b'",'
+        b'"event":"occur","ts":"2026-07-26T07:00:00+00:00"}'
     )
+    # Every retry of this row reuses the same external id (issue #58).
+    assert sender.calls[0]["delivery_id"] == DELIVERY_ID
+    assert sender.calls[0]["attempt"] == 1
     assert sender.calls[0]["timestamp"] == int(NOW.timestamp())
     assert (
         sender.calls[0]["secret"].get_secret_value()

@@ -12,7 +12,7 @@ from sqlalchemy import text
 from app.services.pagination import bounded_offset
 from sqlalchemy.exc import IntegrityError
 
-from app.worker.notification_pipeline import (
+from app.worker.notification_rendering import (
     render_alarm_notification,
     render_storm_notification,
 )
@@ -509,30 +509,38 @@ class DatabaseNotificationConfigService:
             "event_location": "园区A / 1号楼 / 3层机房",
             "recover_time": occurred_at + timedelta(minutes=8),
         }
+        recovered_at = occurred_at + timedelta(minutes=8)
         return {
             "level": normalized_level,
             "alarm": render_alarm_notification(
                 sample,
                 kind="alarm",
+                level=normalized_level,
+                occurred_at=occurred_at,
             ),
             "remind": render_alarm_notification(
                 sample,
                 kind="remind",
+                level=normalized_level,
+                occurred_at=occurred_at,
             ),
             "recover": render_alarm_notification(
                 sample,
                 kind="recover",
+                level=normalized_level,
+                occurred_at=occurred_at,
+                recovered_at=recovered_at,
             ),
             "storm_summary": render_storm_notification(
                 {
-                    "alarm_count": 52,
-                    "window_start": occurred_at,
-                    "window_end": occurred_at + timedelta(minutes=5),
                     "level_counts": {
                         str(normalized_level): 52,
                     },
                     "device_counts": {"1#UPS": 31, "2#UPS": 21},
-                }
+                },
+                alarm_count=52,
+                window_start=occurred_at,
+                window_end=occurred_at + timedelta(minutes=5),
             ),
         }
 

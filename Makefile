@@ -75,5 +75,6 @@ ci: backend-test frontend-lint frontend-test frontend-build e2e perf-smoke
 	$(VENV)/bin/ruff check backend mock-ems/mock_ems mock-ems/tests scripts \
 		tests/spec tests/e2e tests/perf
 	$(PYTHON) scripts/verify_spec.py
+	$(PYTHON) scripts/check_module_size.py
 
 release-ci: ci prod-verify security-scan supply-chain-scan

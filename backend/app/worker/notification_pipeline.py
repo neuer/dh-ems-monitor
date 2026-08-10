@@ -15,6 +15,11 @@ from sqlalchemy import text
 
 from app.schemas.ems_alarm import AlarmMessage
 from app.services.notification_state import cancel_pending_reminders
+from app.worker.notification_rendering import (
+    render_alarm_notification,
+    render_storm_notification,
+    summary_level,
+)
 from app.worker.notifications import (
     NotificationAdapter,
     NotificationInputError,
@@ -151,7 +156,7 @@ class DatabaseNotificationPipeline:
                 kind=kind,
                 source_key=f"alarm:{message.guid}:{kind}",
                 channels=None,
-                body=render_alarm_notification(row, kind=kind),
+                body=_render_alarm(row, kind=kind),
             )
         # recover-before-occur: skeleton recovery suppressed notify; when
         # occurrence completes a already-recovered row, emit recover_notice
@@ -181,7 +186,7 @@ class DatabaseNotificationPipeline:
             kind="recover",
             source_key=f"alarm:{row['guid']}:recover",
             channels=channels,
-            body=render_alarm_notification(row, kind="recover"),
+            body=_render_alarm(row, kind="recover"),
         )
 
     async def route_due_reminders(
@@ -252,7 +257,7 @@ class DatabaseNotificationPipeline:
                         f"alarm:{guid}:remind:{sequence}"
                     ),
                     channels=None,
-                    body=render_alarm_notification(row, kind="remind"),
+                    body=_render_alarm(row, kind="remind"),
                 )
                 await session.execute(
                     text(
@@ -314,7 +319,7 @@ class DatabaseNotificationPipeline:
                     summary.get("id"),
                     "storm summary id",
                 )
-                level = _summary_level(summary.get("level_counts"))
+                level = summary_level(summary.get("level_counts"))
                 row = {
                     "guid": None,
                     "level": level,
@@ -325,7 +330,7 @@ class DatabaseNotificationPipeline:
                     kind="storm_summary",
                     source_key=f"storm:{summary_id}",
                     channels=None,
-                    body=render_storm_notification(summary),
+                    body=_render_storm(summary),
                 )
                 await session.execute(
                     text(
@@ -1133,6 +1138,42 @@ class NotificationPipelineScheduler:
             await self._sleep(self._poll_interval_s)
 
 
+def _render_alarm(row: Mapping[str, Any], *, kind: str) -> str:
+    """Validate stored values here, format in the template module (#71)."""
+    return render_alarm_notification(
+        row,
+        kind=kind,
+        level=_alarm_level(row),
+        occurred_at=_stored_utc(
+            row.get("event_time"),
+            "alarm event_time",
+        ),
+        recovered_at=(
+            _stored_utc(row.get("recover_time"), "alarm recover_time")
+            if kind == "recover"
+            else None
+        ),
+    )
+
+
+def _render_storm(summary: Mapping[str, Any]) -> str:
+    return render_storm_notification(
+        summary,
+        alarm_count=_positive_integer(
+            summary.get("alarm_count"),
+            "storm alarm_count",
+        ),
+        window_start=_stored_utc(
+            summary.get("window_start"),
+            "storm window_start",
+        ),
+        window_end=_stored_utc(
+            summary.get("window_end"),
+            "storm window_end",
+        ),
+    )
+
+
 def failure_transition(
     completed_attempt: int,
     now: datetime,
@@ -1436,145 +1477,6 @@ def _eligible_recovery(row: Mapping[str, Any]) -> bool:
         and row.get("storm_merged") is False
         and row.get("dedup_parent_guid") is None
     )
-
-
-def render_alarm_notification(
-    row: Mapping[str, Any],
-    *,
-    kind: str,
-) -> str:
-    level = _alarm_level(row)
-    occurred_at = _stored_utc(
-        row.get("event_time"),
-        "alarm event_time",
-    )
-    labels = {
-        "alarm": "告警",
-        "selfmon": "平台自监控告警",
-        "remind": "未确认重复提醒",
-        "recover": "告警已恢复",
-    }
-    label = labels.get(kind)
-    if label is None:
-        raise NotificationPipelineConfigError(
-            "notification kind is invalid"
-        )
-    lines = [
-        f"[动环监控] {level}级{label}",
-        f"位置：{_template_value(row.get('event_location'))}",
-        f"对象：{_template_value(row.get('resource_id'))}",
-        f"内容：{_template_value(row.get('content'))}",
-        f"快照：{_template_value(row.get('snapshot'))}",
-        f"时间：{_display_time(occurred_at)}",
-    ]
-    if kind == "recover":
-        recovered_at = _stored_utc(
-            row.get("recover_time"),
-            "alarm recover_time",
-        )
-        lines.append(f"恢复：{_display_time(recovered_at)}")
-    return _bounded_template("\n".join(lines))
-
-
-def render_storm_notification(summary: Mapping[str, Any]) -> str:
-    alarm_count = _positive_integer(
-        summary.get("alarm_count"),
-        "storm alarm_count",
-    )
-    window_start = _stored_utc(
-        summary.get("window_start"),
-        "storm window_start",
-    )
-    window_end = _stored_utc(
-        summary.get("window_end"),
-        "storm window_end",
-    )
-    level_counts = _count_mapping(
-        summary.get("level_counts"),
-        "storm level_counts",
-    )
-    device_counts = _count_mapping(
-        summary.get("device_counts"),
-        "storm device_counts",
-    )
-    level_text = "、".join(
-        f"{key}级 {value}"
-        for key, value in sorted(
-            level_counts.items(),
-            key=lambda item: int(item[0]),
-        )
-    )
-    device_text = "、".join(
-        f"{_template_value(key)} {value}"
-        for key, value in sorted(
-            device_counts.items(),
-            key=lambda item: (-item[1], item[0]),
-        )[:10]
-    )
-    return _bounded_template(
-        "\n".join(
-            (
-                f"[动环监控] 风暴汇总（{alarm_count} 条）",
-                (
-                    "窗口："
-                    f"{_display_time(window_start)} 至 "
-                    f"{_display_time(window_end)}"
-                ),
-                f"级别：{level_text}",
-                f"设备：{device_text or '无'}",
-            )
-        )
-    )
-
-
-def _bounded_template(value: str) -> str:
-    cleaned = value.replace("\x00", "").replace("\r", "")
-    cleaned = _LINK.sub("[链接已移除]", cleaned)
-    return cleaned[:4096]
-
-
-def _template_value(value: object) -> str:
-    if value is None or value == "":
-        return "无"
-    if not isinstance(value, str):
-        raise NotificationPipelineConfigError(
-            "notification template value is invalid"
-        )
-    return _LINK.sub("[链接已移除]", value.replace("\x00", ""))[:512]
-
-
-def _summary_level(value: object) -> int:
-    counts = _count_mapping(value, "storm level_counts")
-    levels: list[int] = []
-    for key in counts:
-        if not key.isdecimal() or int(key) not in {1, 2, 3, 4, 5}:
-            raise NotificationPipelineConfigError(
-                "storm level_counts is invalid"
-            )
-        levels.append(int(key))
-    return min(levels)
-
-
-def _count_mapping(
-    value: object,
-    name: str,
-) -> dict[str, int]:
-    if not isinstance(value, Mapping) or not value:
-        raise NotificationPipelineConfigError(f"{name} is invalid")
-    result: dict[str, int] = {}
-    for key, count in value.items():
-        if (
-            not isinstance(key, str)
-            or not key
-            or isinstance(count, bool)
-            or not isinstance(count, int)
-            or count <= 0
-        ):
-            raise NotificationPipelineConfigError(
-                f"{name} is invalid"
-            )
-        result[key] = count
-    return result
 
 
 def _safe_send_result(value: object) -> SendResult:

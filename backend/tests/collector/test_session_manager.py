@@ -918,9 +918,12 @@ async def test_collector_health_fails_when_session_task_is_not_running() -> None
             response = await client.get("/healthz")
 
     assert response.status_code == 503
+    # role distinguishes "correctly idle standby" from "should be running"
+    # (issue #68); still no session detail on the public push port (#28).
     assert response.json() == {
         "status": "error",
         "service": "collector",
+        "role": "leader",
     }
 
 

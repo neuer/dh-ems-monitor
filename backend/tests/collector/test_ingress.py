@@ -84,7 +84,10 @@ class FakeRedis:
         _script: str,
         numkeys: int,
         *values: str,
-    ) -> list[int]:
+    ) -> list[int] | int:
+        if "dcm:leader:" in str(values[0]):
+            # Leader lease acquire/renew/release share the eval entry point.
+            return 1
         self.eval_calls += 1
         keys = values[:numkeys]
         arguments = values[numkeys:]

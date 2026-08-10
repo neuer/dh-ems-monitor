@@ -17,6 +17,10 @@ def execute_session_script(
     key: str,
     args: tuple[Any, ...],
 ) -> int:
+    if key.startswith("dcm:leader:"):
+        # The leader lease shares the eval entry point; a single-instance
+        # test always wins it (issue #68).
+        return 1
     fields = hashes.setdefault(key, {})
     generation = int(fields.get("generation", "0"))
     if "'token', ARGV[1]" in script:

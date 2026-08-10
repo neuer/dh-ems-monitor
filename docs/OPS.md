@@ -194,6 +194,36 @@ PRD 要求的 30 天可检索留存。轮转文件数不是“必然 30 天”�
 - **磁盘空间不足**：优先检查时序保留策略、导出文件、基线和 WAL；
   不得直接删除 PGDATA 或当前恢复链所需 WAL。
 
+## 单实例契约、leader 选举与接管（issue #68）
+
+collector 与 worker 都是**单活**服务：collector 与 EMS 共用一个北向账号，
+EMS 对同账号第二次登录会踢掉前一个会话，因此两个 collector 会无限互踢——
+现象像 EMS 在抖，实际是部署错误。
+
+- 两者各自持有 Redis 租约 `dcm:leader:{collector,worker}`（TTL 30s、每 10s 续租）。
+  抢不到租约的实例**启动即失败**并退出，交给 Compose / systemd 重启，而不是带着
+  半个会话继续跑。
+- 租约附带单调递增的 `dcm:leader:{role}:generation`。关键 Redis 写入同时校验
+  「令牌仍是我」和「代次仍是我的」：一个长 GC 暂停后恢复的旧 leader 两项都不成立，
+  因此无法再造成外部副作用。EMS 会话哈希自身的 `generation`（DEC-066）是同一机制。
+- 续租失败只重试；只有 key 真的不属于自己了才让位并退出。释放在关闭 Redis 之前
+  执行，使备机不必等满 TTL。
+- `GET /healthz` 返回 `role`：`leader` / `standby` / `lease-lost`。备机的 503 带
+  `role=standby`，与「本该运行却挂了」可区分；探针不要只看状态码。
+
+**双机接管（人工，RTO 目标 ≤2 分钟）**
+
+1. 备机常驻但 collector / worker 处于停止状态（`docker compose stop collector worker`）。
+2. 主机故障时，先确认主机 collector 确已停止或不可达——**不要在主机仍可能恢复时
+   直接启动备机**：租约会挡住重复启动，但 EMS 侧会先经历一次互踢。
+3. 在备机执行 `docker compose up -d collector worker`；租约在旧 TTL 到期后（≤30s）
+   被接管，代次自动 +1。
+4. 用 `curl -s localhost:28800/healthz | jq .role` 确认新主机为 `leader`。
+5. 旧主机恢复后**先不要**直接启动；确认其为 standby 再纳入。
+
+演练：每季度按上述步骤执行一次，记录实际 RTO 与补数窗口（断线期 10s 原始数据
+不可恢复，仅 5min 粒度可补，见铁律 5）。
+
 ## 数据库连接预算与超时（issue #63）
 
 每个服务进程持有自己的连接池，`max_overflow` 一律为 0——溢出连接是不入预算的连接，

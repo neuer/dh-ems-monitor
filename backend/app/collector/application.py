@@ -45,6 +45,7 @@ from app.collector.session import EmsSessionManager
 from app.collector.token_store import RedisTokenStore
 from app.core.config import Settings, get_settings
 from app.core.credentials import CredentialCipher
+from app.core.leader import LeaderLease
 from app.core.database import Database
 
 
@@ -107,6 +108,7 @@ def create_collector_app(
         active_config_sync_runtime = config_sync_runtime
         active_drift_monitor = configuration_drift_monitor
         active_ingress = ingress
+        leader_lease: LeaderLease | None = None
         ingress_self_monitor = None
         manager_started = False
         sync_started = False
@@ -242,6 +244,14 @@ def create_collector_app(
                     known_resources=known_resources,
                     self_monitor=ingress_self_monitor,
                 )
+            if redis is not None and leader_lease is None:
+                # A second collector must fail fast: both would log into the
+                # same EMS account, and EMS kicks the previous session off, so
+                # the pair would knock each other offline forever (#68).
+                leader_lease = LeaderLease(redis, role="collector")
+                await leader_lease.acquire()
+                await leader_lease.start_renewing()
+            app.state.leader_lease = leader_lease
             app.state.session_manager = active_manager
             app.state.config_sync_runtime = (
                 active_config_sync_runtime
@@ -277,10 +287,16 @@ def create_collector_app(
                                 await active_ems_client.aclose()
                         finally:
                             try:
-                                if redis is not None:
-                                    await redis.aclose()
+                                # Released before Redis closes, so a standby
+                                # can take over without waiting out the TTL.
+                                if leader_lease is not None:
+                                    await leader_lease.release()
                             finally:
-                                await resolved_database.dispose()
+                                try:
+                                    if redis is not None:
+                                        await redis.aclose()
+                                finally:
+                                    await resolved_database.dispose()
 
     app = FastAPI(
         title="动环监控平台采集服务",
@@ -299,7 +315,11 @@ def create_collector_app(
     async def healthz() -> dict[str, str] | JSONResponse:
         active_manager = app.state.session_manager
         sync_runtime = app.state.config_sync_runtime
-        if not active_manager.is_running or (
+        lease = getattr(app.state, "leader_lease", None)
+        # leader / standby / lease-lost are distinguishable, so an operator
+        # can tell "correctly idle" from "should be running" (issue #68).
+        role = "leader" if lease is None else lease.status.state.value
+        if role == "lease-lost" or not active_manager.is_running or (
             sync_runtime is not None
             and not sync_runtime.is_running
         ):
@@ -309,6 +329,7 @@ def create_collector_app(
                 content={
                     "status": "error",
                     "service": "collector",
+                    "role": role,
                 },
             )
         return {"status": "ok", "service": "collector"}

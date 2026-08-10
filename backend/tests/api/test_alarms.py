@@ -824,6 +824,7 @@ async def test_alarm_routes_require_jwt_accept_csv_filters_and_allow_viewer() ->
             "page_size": 20,
             "sort": "level",
             "order": "asc",
+            "cursor": None,
         },
     )
     assert service.calls[2] == ("detail", {"guid": "alarm-1"})

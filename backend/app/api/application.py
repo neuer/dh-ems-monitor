@@ -118,6 +118,7 @@ from app.services.system_console import (
     SystemDataError,
 )
 from app.services.webhook_security import WebhookTargetValidator
+from app.services.pagination import MAX_PAGE, OffsetTooDeepError
 from app.services.ws_outbox import WsOutboxPublisher, WsOutboxScheduler
 from app.services.webhooks import (
     DatabaseWebhookEndpointService,
@@ -1250,6 +1251,18 @@ def create_app(
             content={"detail": errors},
         )
 
+    @app.exception_handler(OffsetTooDeepError)
+    async def deep_pagination_rejected(
+        _request: Request,
+        exc: OffsetTooDeepError,
+    ) -> JSONResponse:
+        # A defence in depth behind the query bound: any service reached by
+        # another path still refuses to scan its way to a deep page (#64).
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content={"detail": str(exc)},
+        )
+
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, str]:
         return {"status": "ok", "service": service_name}
@@ -1362,7 +1375,7 @@ def create_app(
             max_length=128,
         ),
         comm_status: CommunicationStatus | None = Query(default=None),
-        page: int = Query(default=1, ge=1, le=1_000_000),
+        page: int = Query(default=1, ge=1, le=MAX_PAGE),
         page_size: int = Query(default=20, ge=1, le=200),
         _principal: AuthenticatedPrincipal = Depends(
             require_authenticated
@@ -1434,7 +1447,7 @@ def create_app(
         levels: str | None = Query(default=None, max_length=64),
         acked: bool | None = Query(default=None),
         q: str | None = Query(default=None, max_length=256),
-        page: int = Query(default=1, ge=1, le=1_000_000),
+        page: int = Query(default=1, ge=1, le=MAX_PAGE),
         page_size: int = Query(default=20, ge=1, le=200),
         sort: Literal["level", "time", "status"] = Query(default="level"),
         order: Literal["asc", "desc"] = Query(default="asc"),
@@ -1468,10 +1481,11 @@ def create_app(
         acked: bool | None = Query(default=None),
         include_silenced: bool = Query(default=True),
         q: str | None = Query(default=None, max_length=256),
-        page: int = Query(default=1, ge=1, le=1_000_000),
+        page: int = Query(default=1, ge=1, le=MAX_PAGE),
         page_size: int = Query(default=20, ge=1, le=200),
         sort: Literal["level", "time"] = Query(default="time"),
         order: Literal["asc", "desc"] = Query(default="desc"),
+        cursor: str | None = Query(default=None, max_length=512),
         _principal: AuthenticatedPrincipal = Depends(require_authenticated),
     ) -> dict[str, Any]:
         parsed_levels = _alarm_csv(
@@ -1500,6 +1514,7 @@ def create_app(
                 page_size=page_size,
                 sort=sort,
                 order=order,
+                cursor=cursor,
             )
         )
 
@@ -1841,7 +1856,7 @@ def create_app(
         ]
         | None = Query(default=None),
         q: str = Query(default="", max_length=128),
-        page: int = Query(default=1, ge=1, le=1_000_000),
+        page: int = Query(default=1, ge=1, le=MAX_PAGE),
         page_size: int = Query(default=20, ge=1, le=200),
         _principal: AuthenticatedPrincipal = Depends(
             require_authenticated
@@ -1958,7 +1973,7 @@ def create_app(
     @app.get("/api/v1/webhooks/{endpoint_id}/deliveries")
     async def webhook_deliveries(
         endpoint_id: int = Path(ge=1),
-        page: int = Query(default=1, ge=1, le=1_000_000),
+        page: int = Query(default=1, ge=1, le=MAX_PAGE),
         page_size: int = Query(default=20, ge=1, le=200),
         _principal: AuthenticatedPrincipal = Depends(require_admin),
     ) -> dict[str, Any]:
@@ -2046,7 +2061,7 @@ def create_app(
         action: str | None = Query(default=None, max_length=64),
         begin: datetime | None = Query(default=None),
         end: datetime | None = Query(default=None),
-        page: int = Query(default=1, ge=1, le=1_000_000),
+        page: int = Query(default=1, ge=1, le=MAX_PAGE),
         page_size: int = Query(default=20, ge=1, le=100),
         _principal: AuthenticatedPrincipal = Depends(require_admin),
     ) -> dict[str, Any]:

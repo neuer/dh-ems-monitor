@@ -8,6 +8,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Literal, Protocol
 
 from sqlalchemy import text
+
+from app.services.pagination import bounded_offset
 from sqlalchemy.exc import IntegrityError
 
 from app.worker.notification_pipeline import (
@@ -473,10 +475,10 @@ class DatabaseNotificationConfigService:
                 {
                     **params,
                     "limit": normalized_page_size,
-                    "offset": (
-                        normalized_page - 1
-                    )
-                    * normalized_page_size,
+                    "offset": bounded_offset(
+                        normalized_page,
+                        normalized_page_size,
+                    ),
                 },
             )
         return {

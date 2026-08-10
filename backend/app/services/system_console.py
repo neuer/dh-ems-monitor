@@ -20,6 +20,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 
 from app.collector.token_store import SESSION_KEY, decode_snapshot
+from app.services.pagination import bounded_offset
 
 from app.core.credentials import CredentialCipher, CredentialError
 
@@ -367,7 +368,7 @@ class DatabaseSystemConsoleRepository:
             "begin": begin,
             "end": end,
             "limit": page_size,
-            "offset": (page - 1) * page_size,
+            "offset": bounded_offset(page, page_size),
         }
         if username is not None:
             where.append("lower(username) = lower(:username)")

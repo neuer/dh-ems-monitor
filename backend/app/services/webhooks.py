@@ -10,6 +10,8 @@ from typing import Any, Callable, Literal, Protocol
 from pydantic import SecretStr
 from sqlalchemy import text
 
+from app.services.pagination import bounded_offset
+
 from app.core.credentials import CredentialCipher, CredentialError
 from app.schemas.ems_alarm import AlarmMessage
 from app.services.webhook_security import (
@@ -703,10 +705,10 @@ class DatabaseWebhookEndpointService:
                 {
                     "endpoint_id": normalized_id,
                     "limit": normalized_page_size,
-                    "offset": (
-                        normalized_page - 1
-                    )
-                    * normalized_page_size,
+                    "offset": bounded_offset(
+                        normalized_page,
+                        normalized_page_size,
+                    ),
                 },
             )
         return {

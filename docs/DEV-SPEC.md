@@ -251,6 +251,19 @@ vite proxy：`/api` 与 `/api/v1/ws`(ws:true) → `http://api:8000`。UI 唯一�
   不要直接记 request / response 对象；诊断字段（guid、channel、attempt、cost_ms、
   error 分类）必须保留——过度脱敏会让日志失去用处，同样是失败模式。
 
+### 12.1.2 历史分页边界（issue #64）
+
+- 页码分页保留但**有界**：`page ≤ 1000` 且 `page × page_size` 的偏移上限 10000。
+  超出以 422 拒绝，而不是让 PostgreSQL 扫描并丢弃两千万行。告警历史、审计、
+  通知记录、Webhook 投递四处共用 `app.services.pagination.bounded_offset()`。
+- 告警历史额外支持 **keyset 游标**：`GET /api/v1/alarms?cursor=...`，要求
+  `sort=time&order=desc`（游标只描述该默认降序遍历中的位置，换排序会静默返回错行）。
+  游标是 `(event_time, guid)` 的 base64url 不透明编码，服务端严格结构校验；
+  响应返回 `next_cursor`，并**不返回** `total` / `page`——遍历途中的总数没有意义，
+  且省掉每页一次 count。`next_cursor=null` 表示遍历结束。
+- 游标遍历在并发插入下不重不漏：新告警落在降序遍历的头部，而 OFFSET 会因此把
+  后续每一页整体位移。全量取数一律走导出任务，不要用深分页拼。
+
 ### 12.2 Webhook SSRF
 
 - URL 只允许 `http` / `https`，禁止用户名密码、非白名单端口和空 hostname。保存、测试和每次重试前解析全部 A / AAAA；所有解析结果都必须落在 `app_settings.webhook.allowed_cidrs`，任一地址越界即拒绝。

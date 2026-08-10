@@ -10,6 +10,13 @@ from typing import Any, Literal, Protocol
 from sqlalchemy import text
 
 from app.services.notification_state import cancel_pending_reminders
+from app.services.pagination import (
+    InvalidCursorError,
+    KeysetCursor,
+    bounded_offset,
+    decode_cursor,
+    next_cursor,
+)
 from app.services.ws_outbox import enqueue_event
 
 LOGGER = logging.getLogger(__name__)
@@ -60,6 +67,9 @@ class AlarmHistoryQuery:
     page_size: int = 20
     sort: Literal["level", "time"] = "time"
     order: Literal["asc", "desc"] = "desc"
+    # Keyset position for a stable walk; mutually exclusive with page, and
+    # only valid on the default (event_time DESC, guid) traversal (#64).
+    cursor: KeysetCursor | None = None
 
 
 AlarmListQuery = ActiveAlarmQuery | AlarmHistoryQuery
@@ -195,10 +205,21 @@ class DatabaseAlarmRepository:
         query: AlarmListQuery,
     ) -> tuple[int, tuple[dict[str, Any], ...]]:
         conditions = ["a.occurred"]
-        params: dict[str, Any] = {
-            "limit": query.page_size,
-            "offset": (query.page - 1) * query.page_size,
-        }
+        cursor = getattr(query, "cursor", None)
+        params: dict[str, Any] = {"limit": query.page_size}
+        if cursor is None:
+            params["offset"] = bounded_offset(
+                query.page,
+                query.page_size,
+            )
+        else:
+            # Keyset traversal is stable under concurrent inserts, which is
+            # what deep OFFSET could never be (issue #64).
+            conditions.append(
+                "(a.event_time, a.guid) < (:cursor_time, :cursor_guid)"
+            )
+            params["cursor_time"] = cursor.timestamp
+            params["cursor_guid"] = cursor.tiebreak
         if isinstance(query, ActiveAlarmQuery):
             conditions.append("a.group_rank = 1")
             source = _ACTIVE_ALARM_SOURCE
@@ -280,17 +301,23 @@ class DatabaseAlarmRepository:
             conditions.append(f"({' OR '.join(search_terms)})")
             params["query"] = f"%{escape_alarm_query(query.q)}%"
         where = " AND ".join(conditions)
+        offset_clause = "" if cursor is not None else " OFFSET :offset"
         async with self._database.session() as session:
-            count_result = await session.execute(
-                text(
-                    f"""
-                    SELECT count(*)::bigint
-                    {source}
-                    WHERE {where}
-                    """
-                ),
-                params,
-            )
+            total = -1
+            if cursor is None:
+                # A cursor walk has no page numbers to size, so it skips the
+                # count entirely rather than paying for it every page.
+                count_result = await session.execute(
+                    text(
+                        f"""
+                        SELECT count(*)::bigint
+                        {source}
+                        WHERE {where}
+                        """
+                    ),
+                    params,
+                )
+                total = int(count_result.scalar_one())
             rows_result = await session.execute(
                 text(
                     f"""
@@ -298,14 +325,13 @@ class DatabaseAlarmRepository:
                     {source}
                     WHERE {where}
                     ORDER BY {order}
-                    LIMIT :limit OFFSET :offset
+                    LIMIT :limit{offset_clause}
                     """
                 ),
                 params,
             )
-        total = count_result.scalar_one()
         return (
-            int(total),
+            total,
             tuple(dict(row) for row in rows_result.mappings().all()),
         )
 
@@ -733,11 +759,24 @@ class AlarmQueryService:
         page_size: int = 20,
         sort: str = "time",
         order: str = "desc",
+        cursor: str | None = None,
     ) -> dict[str, Any]:
         begin_utc = _aware_utc(begin, field="time window")
         end_utc = _aware_utc(end, field="time window")
         if end_utc <= begin_utc:
             raise InvalidAlarmQueryError("invalid time window")
+        parsed_cursor: KeysetCursor | None = None
+        if cursor is not None:
+            # A cursor only describes a position in the default descending
+            # walk, so any other sort would silently return the wrong rows.
+            if sort != "time" or order != "desc":
+                raise InvalidAlarmQueryError(
+                    "cursor requires sort=time and order=desc"
+                )
+            try:
+                parsed_cursor = decode_cursor(cursor)
+            except InvalidCursorError as exc:
+                raise InvalidAlarmQueryError("invalid cursor") from exc
         query = AlarmHistoryQuery(
             begin=begin_utc,
             end=end_utc,
@@ -780,6 +819,7 @@ class AlarmQueryService:
                 field="order",
                 values={"asc", "desc"},
             ),
+            cursor=parsed_cursor,
         )
         return await self._page(query)
 
@@ -882,20 +922,32 @@ class AlarmQueryService:
         self,
         query: AlarmListQuery,
     ) -> dict[str, Any]:
+        cursor = getattr(query, "cursor", None)
         total, rows = await self._repository.list_alarms(query)
         if (
             isinstance(total, bool)
             or not isinstance(total, int)
-            or total < 0
+            or (total < 0 and cursor is None)
             or len(rows) > query.page_size
         ):
             raise AlarmDataError("invalid alarm page")
-        return {
+        page = {
             "total": total,
             "page": query.page,
             "page_size": query.page_size,
             "items": [_serialize_alarm(row) for row in rows],
         }
+        if cursor is not None:
+            # total is meaningless mid-walk, so it is not advertised.
+            page.pop("total")
+            page.pop("page")
+            page["next_cursor"] = next_cursor(
+                [dict(row) for row in rows],
+                page_size=query.page_size,
+                timestamp_field="event_time",
+                tiebreak_field="guid",
+            )
+        return page
 
 
 @dataclass(frozen=True, slots=True)

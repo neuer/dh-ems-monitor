@@ -252,6 +252,7 @@ paths:
         - { name: order, in: query, schema: { type: string, enum: [asc, desc], default: desc } }
         - { $ref: '#/components/parameters/Page' }
         - { $ref: '#/components/parameters/PageSize' }
+        - { $ref: '#/components/parameters/HistoryCursor' }
       responses:
         '200':
           content:
@@ -265,6 +266,10 @@ paths:
                       items:
                         type: array
                         items: { $ref: '#/components/schemas/Alarm' }
+                      next_cursor:
+                        type: string
+                        nullable: true
+                        description: 仅在请求携带 cursor 时返回；null 表示遍历结束。此时响应不含 total / page。
           description: OK
         '401': { $ref: '#/components/responses/Err' }
         '422': { $ref: '#/components/responses/Err' }
@@ -974,7 +979,8 @@ components:
     emsToken: { type: apiKey, in: header, name: token }
 
   parameters:
-    Page: { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 } }
+    Page: { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 1 }, description: '有界深度分页；page × page_size 的偏移上限为 10000，更深的遍历请改用 cursor 或导出任务（issue #64）。' }
+    HistoryCursor: { name: cursor, in: query, schema: { type: string, maxLength: 512 }, description: '不透明 keyset 游标，来自上一页响应的 next_cursor；要求 sort=time 且 order=desc。给出 cursor 时忽略 page，响应改为返回 next_cursor 而不返回 total / page。' }
     PageSize: { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 20 } }
     ResId: { name: id, in: path, required: true, schema: { type: string }, description: EMS resource_id }
     NumId: { name: id, in: path, required: true, schema: { type: integer, format: int64 } }

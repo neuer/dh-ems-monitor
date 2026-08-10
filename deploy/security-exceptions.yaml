@@ -1,0 +1,16 @@
+# Issue #70: every suppression in the release gate lives here, and every entry
+# expires. An exception without an owner, a reason and an expiry is how a
+# temporary waiver becomes permanent.
+#
+# schema (all fields required):
+#   - id:      scanner-specific identifier (CVE, rule id, check id)
+#     scope:   which gate it suppresses (secrets|python|npm|iac|license)
+#     owner:   a person, not a team alias
+#     reason:  why this is accepted, not what the finding is
+#     expires: YYYY-MM-DD, at most 90 days out
+#
+# scripts/check_security_exceptions.py fails the build on an expired or
+# malformed entry, and runs before any scanner so a stale waiver cannot
+# silently keep suppressing.
+
+exceptions: []

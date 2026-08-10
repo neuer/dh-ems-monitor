@@ -1,0 +1,37 @@
+# Issue #70: secret scanning config. Extends the upstream rule set rather than
+# replacing it, so new rule releases apply without editing this file.
+title = "DH-EMS secret scanning"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = """
+False positives only. Each entry is scoped as narrowly as the rule allows, so
+a real credential added to the same file still trips the gate. A genuine
+credential being retired belongs in deploy/security-exceptions.yaml with an
+owner and an expiry, not here.
+"""
+
+paths = [
+  # Placeholder values, kept obviously fake on purpose.
+  '''^\.env\.example$''',
+  # SHA-256 integrity pins for the UI handoff originals. 64-hex constants that
+  # are checksums, not keys -- the whole point is that they are public.
+  '''^scripts/preflight\.py$''',
+  # Protocol documentation assertions such as {"token":"<JWT>"}.
+  '''^tests/spec/test_spec_closure\.py$''',
+]
+
+regexes = [
+  # Deterministic test credentials. They authenticate nothing, and without
+  # them the suite cannot assert on credential handling at all.
+  '''test-jwt-secret[a-z-]*''',
+  '''devpass''',
+  '''viewpass''',
+  '''mockpass''',
+  '''0123456789abcdef''',
+  '''push-secret-with-at-least-32-bytes''',
+  # Fernet keys are generated per test run, never committed.
+  '''Fernet\.generate_key\(\)''',
+]

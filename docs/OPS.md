@@ -194,6 +194,34 @@ PRD 要求的 30 天可检索留存。轮转文件数不是“必然 30 天”�
 - **磁盘空间不足**：优先检查时序保留策略、导出文件、基线和 WAL；
   不得直接删除 PGDATA 或当前恢复链所需 WAL。
 
+## 发布安全门禁（issue #70）
+
+`make release-ci` = `ci` + `prod-verify` + `security-scan`（镜像 CVE）+
+`supply-chain-scan`（本节）。工具一律按 digest 钉死，门禁改变什么必须是显式提交。
+
+`make supply-chain-scan` 依次执行，任一失败即阻断发布：
+
+1. **例外策略**（`scripts/check_security_exceptions.py`）——最先跑。
+   `deploy/security-exceptions.yaml` 每条例外必须有 id / scope / owner（具体的人，
+   不接受团队别名）/ reason / expires（≤90 天）。过期或缺字段直接失败，
+   使临时豁免无法沉淀成永久豁免。
+2. **秘密扫描**（Gitleaks，**全历史**）——后续提交删掉的凭据，在仓库公开后依然是
+   泄露过的。误报走 `.gitleaks.toml` 按路径+规则窄放行；真实凭据下线走例外文件。
+3. **Python 依赖**（Trivy 扫 `requirements.lock`，HIGH/CRITICAL 阻断）。
+   Trivy 按 `requirements.txt` 文件名识别 pip 锁文件，脚本会先按该名暂存一份。
+4. **npm 依赖**（`npm audit --omit=dev --audit-level=high`）。安装用的
+   `npm ci --no-audit` 是为了可复现与速度，所以 advisory 检查必须是独立一步，
+   否则它根本不会跑。
+5. **IaC / Dockerfile 误配**（Trivy config，HIGH/CRITICAL 阻断）。
+6. **SBOM**（CycloneDX）——随 release 归档，供应链事件时从制品回答，而不是重新构建。
+
+报告（SARIF / JSON / SBOM）落在 `tmp/supply-chain/`，CI 以 artifact 保留 90 天，
+失败时也上传——SARIF 正是用来定位的。`.github/dependabot.yml` 提供受控更新 PR，
+让 advisory 以可评审的变更到达，而不是以一次红色发布门禁到达。
+
+**未覆盖**：镜像 provenance / Cosign 签名。当前 CI 只在本地构建镜像、不推送到
+registry，对一个不发布的镜像签名没有意义；确定 registry 后再补，属于发布拓扑决策。
+
 ## 单实例契约、leader 选举与接管（issue #68）
 
 collector 与 worker 都是**单活**服务：collector 与 EMS 共用一个北向账号，

@@ -21,3 +21,8 @@ FROM nginx:1.30.4-alpine@sha256:97d490c12ba55b4946b01546d1c3ed324e8d41ab1c9fcb2a
 COPY deploy/nginx/nginx.conf /etc/nginx/nginx.conf
 COPY --from=frontend-build /build/frontend/dist /usr/share/nginx/html
 COPY --from=frontend-build /font-licenses /usr/share/licenses/dcm-fonts
+
+# 生产编排已以 101:101 运行（read_only + tmpfs /var/cache/nginx、/var/run），
+# 这里把该事实写进镜像本身：默认即非 root，而不是依赖编排记得覆盖（issue #70）。
+# nginx.conf 监听 8443，不需要特权端口。
+USER 101:101

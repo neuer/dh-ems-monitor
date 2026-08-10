@@ -1,0 +1,3 @@
+# Issue #70: IaC findings intentionally accepted. Each line must have a
+# matching entry in deploy/security-exceptions.yaml with an owner and expiry.
+# Empty by design: an unexplained suppression is what this gate exists to stop.

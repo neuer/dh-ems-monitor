@@ -5,7 +5,7 @@ VENV ?= $(CURDIR)/.venv
 UV_CACHE_DIR ?= $(CURDIR)/tmp/uv-cache
 NPM_CONFIG_CACHE ?= $(CURDIR)/tmp/npm-cache
 
-.PHONY: dev backend-sync backend-test mock-selftest frontend-install frontend-lint frontend-test frontend-build e2e perf-smoke perf-soak prod-verify security-scan restore-drill test ci release-ci
+.PHONY: dev backend-sync backend-test mock-selftest frontend-install frontend-lint frontend-test frontend-build e2e perf-smoke perf-soak prod-verify security-scan supply-chain-scan restore-drill test ci release-ci
 
 .env: .env.example
 	cp .env.example .env
@@ -60,6 +60,11 @@ prod-verify: backend-sync frontend-install
 security-scan:
 	tests/prod/security-scan.sh
 
+# Issue #70: secrets, dependencies, IaC and SBOM. Separate from the image CVE
+# scan because these fail for different reasons and are fixed by different people.
+supply-chain-scan: backend-sync frontend-install
+	PYTHON=$(VENV)/bin/python tests/prod/supply-chain-scan.sh
+
 restore-drill:
 	tests/prod/restore-drill.sh
 
@@ -71,4 +76,4 @@ ci: backend-test frontend-lint frontend-test frontend-build e2e perf-smoke
 		tests/spec tests/e2e tests/perf
 	$(PYTHON) scripts/verify_spec.py
 
-release-ci: ci prod-verify security-scan
+release-ci: ci prod-verify security-scan supply-chain-scan

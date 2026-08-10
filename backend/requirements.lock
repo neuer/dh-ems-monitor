@@ -26,7 +26,7 @@ colorama==0.4.6 ; sys_platform == 'win32'
     #   click
     #   loguru
     #   pytest
-cryptography==49.0.0
+cryptography==50.0.0
     # via -r backend/requirements.txt
 et-xmlfile==2.0.0
     # via openpyxl

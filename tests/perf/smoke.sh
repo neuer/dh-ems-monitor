@@ -35,8 +35,14 @@ trap cleanup EXIT INT TERM
 wait_http() {
   url=$1
   attempts=$2
+  header=${3:-}
   while [ "$attempts" -gt 0 ]; do
-    if curl --fail --silent --show-error --max-time 3 "$url" >/dev/null; then
+    if [ -n "$header" ]; then
+      ok=$(curl --fail --silent --show-error --max-time 3 -H "$header" "$url" >/dev/null && echo 1 || true)
+    else
+      ok=$(curl --fail --silent --show-error --max-time 3 "$url" >/dev/null && echo 1 || true)
+    fi
+    if [ "$ok" = "1" ]; then
       return 0
     fi
     attempts=$((attempts - 1))
@@ -47,7 +53,9 @@ wait_http() {
 
 compose up -d --build timescaledb redis mock-ems api collector worker
 wait_http "http://127.0.0.1:${API_PORT}/healthz" 300
-wait_http "http://127.0.0.1:${MOCK_EMS_PORT}/mock/state" 180
+# dev compose 默认给 /mock/* 启用 MOCK_CONTROL_TOKEN（issue #41），等待需带令牌
+wait_http "http://127.0.0.1:${MOCK_EMS_PORT}/mock/state" 180 \
+  "X-Mock-Token: ${MOCK_CONTROL_TOKEN:-dev-mock-control-token}"
 
 "${ROOT_DIR}/.venv/bin/python" \
   "${ROOT_DIR}/tests/perf/collect_metrics.py" \

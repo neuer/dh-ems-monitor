@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import math
+import os
 import threading
 import time
 import uuid
@@ -122,6 +123,13 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
         base_url=args.mock,
         timeout=15,
         trust_env=False,
+        # dev compose 默认给 /mock/* 启用 MOCK_CONTROL_TOKEN（issue #41），
+        # 与 tests/e2e/run.sh 同一约定默认值。
+        headers={
+            "X-Mock-Token": os.environ.get(
+                "MOCK_CONTROL_TOKEN", "dev-mock-control-token"
+            )
+        },
     )
     collector = httpx.Client(
         base_url=args.collector,
@@ -223,11 +231,10 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
             "/api/v1/settings",
             headers=admin,
             json={
+                # 覆盖 Docker 网段且满足 min_prefixlen≥9(issue #12),
+                # 使宿主机探针推送的 X-Forwarded-For 被信任。
                 "ems": {
                     "trusted_proxies": [
-                        "0.0.0.0/8",
-                        "10.0.0.0/8",
-                        "127.0.0.0/8",
                         "172.16.0.0/12",
                         "192.168.0.0/16",
                     ]
@@ -426,6 +433,11 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
         ]
 
         allowed_source = settings["ems"]["allowed_sources"][0]
+        # 推送认证(#55/#12):活动会话存在时推送必须出示会话 token,
+        # 由 Redis 单 Hash `dcm:ems:session` 读取(DEC-066)。
+        session_token = redis.hget("dcm:ems:session", "token")
+        if not session_token:
+            raise RuntimeError("EMS session token is missing")
         ack_latencies: list[float] = []
         for index in range(20):
             payload = {
@@ -440,7 +452,10 @@ def collect(args: argparse.Namespace) -> dict[str, Any]:
             started = time.perf_counter()
             response = collector.post(
                 "/north/online_data_push",
-                headers={"X-Forwarded-For": allowed_source},
+                headers={
+                    "X-Forwarded-For": allowed_source,
+                    "token": session_token,
+                },
                 json=payload,
             )
             ack_latencies.append((time.perf_counter() - started) * 1_000)

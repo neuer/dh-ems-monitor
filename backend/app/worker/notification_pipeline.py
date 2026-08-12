@@ -663,7 +663,7 @@ class DatabaseNotificationPipeline:
                     WHERE notification.status IN ('pending', 'retrying')
                       AND notification.next_attempt_at <= :now
                       AND (
-                        :channel_filter IS NULL
+                        CAST(:channel_filter AS text) IS NULL
                         OR notification.channel = :channel_filter
                       )
                     ORDER BY

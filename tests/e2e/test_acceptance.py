@@ -221,32 +221,34 @@ def test_a3_storm_keeps_details_and_routes_a_summary(
     assert response.status_code == 200
     started = datetime.now(UTC) - timedelta(seconds=1)
     try:
-        response = mock.post(
-            "/mock/storm",
-            json={"per_min": 3_600, "duration_s": 1},
-        )
-        assert response.status_code == 200
+        # worker 的降噪设置为 30s TTL 缓存(DEC-075),设置变更跨进程最终收敛;
+        # 首轮风暴可能仍按旧阈值处理,因此每个轮询周期补一轮风暴,
+        # 缓存收敛后的新一轮即产生 storm_merged 明细。
+        def storm_and_check() -> dict[str, Any] | None:
+            burst = mock.post(
+                "/mock/storm",
+                json={"per_min": 3_600, "duration_s": 1},
+            )
+            assert burst.status_code == 200
+            row = db_fetch(
+                """
+                SELECT count(*)::int AS total,
+                       count(*) FILTER (
+                         WHERE storm_merged
+                       )::int AS merged
+                FROM alarms
+                WHERE occurred AND created_at >= $1
+                """,
+                started,
+            )[0]
+            if row["total"] >= 60 and row["merged"] > 0:
+                return row
+            return None
+
         facts = eventually(
-            lambda: (
-                row
-                if (
-                    row := db_fetch(
-                        """
-                        SELECT count(*)::int AS total,
-                               count(*) FILTER (
-                                 WHERE storm_merged
-                               )::int AS merged
-                        FROM alarms
-                        WHERE occurred AND created_at >= $1
-                        """,
-                        started,
-                    )[0]
-                )["total"]
-                >= 60
-                and row["merged"] > 0
-                else None
-            ),
-            timeout=25,
+            storm_and_check,
+            timeout=90,
+            interval=10,
             description="A3 complete storm details",
         )
         assert facts["total"] >= 60
@@ -640,6 +642,7 @@ class _WebhookReceiver(BaseHTTPRequestHandler):
             {
                 "body": body,
                 "timestamp": self.headers.get("X-DCM-Timestamp"),
+                "delivery_id": self.headers.get("X-DCM-Delivery-ID"),
                 "signature": self.headers.get("X-DCM-Signature"),
                 "received_at": time.monotonic(),
             }
@@ -772,12 +775,22 @@ def test_a10_webhook_hmac_retry_and_delivery_history(
             request["body"] for request in _WebhookReceiver.requests
         }
         assert len(bodies) == 1
+        # DEC-067: 重试复用同一 delivery_id,签名覆盖 timestamp.delivery_id.body
+        delivery_ids = {
+            request["delivery_id"] for request in _WebhookReceiver.requests
+        }
+        assert len(delivery_ids) == 1
         for request in _WebhookReceiver.requests:
             timestamp = request["timestamp"]
             assert timestamp is not None
+            assert request["delivery_id"] is not None
             expected_hmac = hmac.new(
                 secret.encode(),
-                timestamp.encode() + b"." + request["body"],
+                timestamp.encode()
+                + b"."
+                + request["delivery_id"].encode()
+                + b"."
+                + request["body"],
                 hashlib.sha256,
             ).hexdigest()
             assert hmac.compare_digest(

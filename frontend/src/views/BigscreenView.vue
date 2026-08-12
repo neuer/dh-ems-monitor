@@ -219,27 +219,30 @@ function alarmTime(alarm) {
     : "—";
 }
 
+// 平台一期只有 acked/silenced 两个处置字段（无 EMS 受理语义），
+// 状态字典取 未确认 / 已确认 / 已静默 三态，与 AlarmView 口径一致。
 function alarmStatus(alarm) {
   if (alarm.silenced) return "已静默";
-  if (alarm.acked) return "已受理";
-  return "未受理";
+  if (alarm.acked) return "已确认";
+  return "未确认";
 }
 
 function alarmStatusStyle(alarm) {
   if (alarm.silenced) {
     return {
-      color: "#8aa6bd",
+      color: "var(--color-on-dark-text)",
       background: "rgba(138, 166, 189, .12)",
     };
   }
   if (alarm.acked) {
+    // 已确认 = 原型 ST 表的青绿态。
     return {
-      color: "#2f8fed",
-      background: "rgba(47, 143, 237, .12)",
+      color: "var(--color-success)",
+      background: "rgba(15, 157, 143, .12)",
     };
   }
   return {
-    color: "#e5322f",
+    color: "var(--color-danger)",
     background: "rgba(229, 50, 47, .12)",
   };
 }
@@ -309,7 +312,7 @@ onBeforeUnmount(() => {
             机房热力总览 · 冷通道温度分布
             <small>{{ snapshot?.room?.name ?? "暂无可用房间" }}</small>
           </strong>
-          <span>20℃ <i :style="{ background: heatScaleGradient }" /> 32℃</span>
+          <span>20℃ <i :style="{ background: heatScaleGradient }" /> 33℃</span>
         </header>
         <div>
           <span
@@ -361,7 +364,6 @@ onBeforeUnmount(() => {
             <time>{{ alarmTime(alarm) }}</time>
           </header>
           <strong>{{ alarm.event_source || alarm.resource_id }}</strong>
-          <p>{{ alarm.content }}</p>
           <footer>
             <span>{{ alarm.event_location || "位置未提供" }}</span>
             <em>{{ alarm.snapshot || "—" }}</em>
@@ -397,7 +399,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 9px;
   border: 1px solid rgba(240, 165, 40, 0.42);
-  border-radius: 20px;
+  border-radius: var(--radius-pill);
   padding: 6px 15px;
   background: rgba(18, 25, 38, 0.94);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
@@ -453,7 +455,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   justify-content: center;
   gap: 9px;
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   padding: 0 16px;
 }
 
@@ -469,9 +471,9 @@ onBeforeUnmount(() => {
   height: 36px;
   place-items: center;
   border: 1px solid rgba(40, 224, 200, 0.28);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: rgba(40, 224, 200, 0.1);
-  color: #28e0c8;
+  color: var(--color-primary-bright);
   font-family: var(--font-display);
   font-size: 11px;
   font-weight: 700;
@@ -484,7 +486,7 @@ onBeforeUnmount(() => {
 
 .bigscreen-foundation__subsystem-head strong {
   display: block;
-  color: #eaf4ff;
+  color: var(--color-sidebar-strong);
   font-size: 16px;
 }
 
@@ -503,9 +505,16 @@ onBeforeUnmount(() => {
   line-height: 1;
 }
 
-.bigscreen-foundation__subsystem-head i,
-.bigscreen-foundation__kpis i {
+.bigscreen-foundation__subsystem-head i {
   font-size: 13px;
+  font-style: normal;
+}
+
+/* 原型 KPI 大数字单位：18px 灰蓝，明显小于数字又可辨（子系统 % 保持 13px）。 */
+.bigscreen-foundation__kpis i {
+  margin-left: 2px;
+  color: #7d97ae;
+  font-size: 18px;
   font-style: normal;
 }
 
@@ -525,12 +534,12 @@ onBeforeUnmount(() => {
 .bigscreen-foundation__subsystems article > footer {
   display: flex;
   justify-content: space-between;
-  color: #8aa6bd;
+  color: var(--color-on-dark-text);
   font-size: 12px;
 }
 
 .bigscreen-foundation__subsystems footer b {
-  color: #cfe0ee;
+  color: var(--color-on-dark-bright);
   font-family: var(--font-mono);
 }
 
@@ -548,7 +557,7 @@ onBeforeUnmount(() => {
   flex: 1;
   flex-direction: column;
   gap: 14px;
-  border-radius: 14px;
+  border-radius: var(--radius-card);
   padding: 18px 20px;
 }
 
@@ -559,8 +568,9 @@ onBeforeUnmount(() => {
 }
 
 .bigscreen-foundation__heat > header strong {
-  color: #eaf4ff;
+  color: var(--color-sidebar-strong);
   font-size: 17px;
+  font-weight: 600;
 }
 
 .bigscreen-foundation__heat > header strong small {
@@ -574,7 +584,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 9px;
-  color: #8aa6bd;
+  color: var(--color-on-dark-text);
   font-family: var(--font-mono);
   font-size: 11px;
 }
@@ -622,18 +632,18 @@ onBeforeUnmount(() => {
 }
 
 .bigscreen-foundation__kpis article {
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   padding: 14px 18px;
 }
 
 .bigscreen-foundation__kpis article > span {
-  color: #8aa6bd;
+  color: var(--color-on-dark-text);
   font-size: 13px;
 }
 
 .bigscreen-foundation__kpis strong {
   display: block;
-  color: #eaf4ff;
+  color: var(--color-sidebar-strong);
   font-family: var(--font-display);
   font-size: 42px;
   line-height: 1.1;
@@ -645,7 +655,7 @@ onBeforeUnmount(() => {
 }
 
 .bigscreen-view__kpi--stale strong {
-  color: #8aa6bd;
+  color: var(--color-on-dark-text);
 }
 
 .bigscreen-foundation__alarms {
@@ -664,8 +674,9 @@ onBeforeUnmount(() => {
 }
 
 .bigscreen-foundation__alarms > header strong {
-  color: #eaf4ff;
+  color: var(--color-sidebar-strong);
   font-size: 15px;
+  font-weight: 600;
 }
 
 .bigscreen-foundation__alarms > header strong span {
@@ -675,7 +686,7 @@ onBeforeUnmount(() => {
 }
 
 .bigscreen-foundation__alarms > header > span {
-  color: #8aa6bd;
+  color: var(--color-on-dark-text);
   font-size: 13px;
 }
 
@@ -689,15 +700,14 @@ onBeforeUnmount(() => {
   display: flex;
   flex: 1;
   flex-direction: column;
+  justify-content: space-between;
   gap: 12px;
 }
 
 .bigscreen-foundation__alarms article {
   display: flex;
-  flex: 1;
   flex-direction: column;
-  justify-content: center;
-  gap: 8px;
+  gap: 6px;
   border: 1px solid rgba(120, 180, 220, 0.12);
   border-radius: 10px;
   padding: 11px 14px;
@@ -714,7 +724,7 @@ onBeforeUnmount(() => {
 .bigscreen-foundation__alarms article header span {
   border-radius: 5px;
   padding: 2px 8px;
-  background: #e69a00;
+  background: var(--color-warning);
   color: #0a0e17;
   font-size: 11px;
   font-weight: 700;
@@ -727,27 +737,18 @@ onBeforeUnmount(() => {
 
 .bigscreen-foundation__alarms article time {
   margin-left: auto;
-  color: #8aa6bd;
+  color: var(--color-on-dark-text);
   font-family: var(--font-mono);
   font-size: 12px;
 }
 
 .bigscreen-foundation__alarms article > strong {
-  color: #eaf4ff;
+  color: var(--color-sidebar-strong);
   font-size: 15px;
 }
 
-.bigscreen-foundation__alarms article > p {
-  overflow: hidden;
-  margin: -3px 0 0;
-  color: #b8cad9;
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .bigscreen-foundation__alarms article footer {
-  color: #8aa6bd;
+  color: var(--color-on-dark-text);
   font-size: 12px;
 }
 
@@ -759,7 +760,7 @@ onBeforeUnmount(() => {
 }
 
 .bigscreen-foundation__alarms article footer em {
-  color: #cfe0ee;
+  color: var(--color-on-dark-bright);
   font-family: var(--font-mono);
   font-size: 11px;
   font-style: normal;
@@ -769,8 +770,6 @@ onBeforeUnmount(() => {
   margin-left: auto;
   border-radius: var(--radius-pill);
   padding: 2px 9px;
-  background: rgba(15, 157, 143, 0.12);
-  color: #37c98f;
   font-size: 11px;
 }
 
@@ -780,7 +779,7 @@ onBeforeUnmount(() => {
   margin: 0;
   place-items: center;
   border: 1px dashed rgba(120, 180, 220, 0.16);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   color: #6a86a0;
   font-size: 14px;
 }

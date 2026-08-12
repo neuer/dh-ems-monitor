@@ -61,6 +61,11 @@ function devicePath(device) {
   return findSpace(store.tree, device.parent_id)?.path || "所属空间未知";
 }
 
+// 卡片 meta 行只展示直接所属空间（路径末段），全路径放 title。
+function deviceSpaceName(device) {
+  return devicePath(device).split(" / ").at(-1);
+}
+
 function openDevice(device) {
   void router.push({
     name: "realtime",
@@ -164,7 +169,9 @@ onBeforeUnmount(() => {
         <div class="asset-breadcrumb">{{ selectedPath || "空间根节点" }}</div>
         <div class="asset-title">
           <h1>{{ store.selectedNode.name }}</h1>
-          <span>{{ store.selectedNode.spaceTypeName }}</span>
+          <span :style="store.selectedNode.typeStyle">
+            {{ store.selectedNode.spaceTypeName }}
+          </span>
         </div>
 
         <section class="asset-summary" aria-label="空间设备摘要">
@@ -258,14 +265,18 @@ onBeforeUnmount(() => {
               <b v-if="device.active_alarms">{{ device.active_alarms }}</b>
             </span>
             <span class="asset-device__meta">
-              {{ device.device_type || "未分类设备" }}
-            </span>
-            <span class="asset-device__path">{{ devicePath(device) }}</span>
-            <span
-              class="asset-device__status"
-              :class="{ 'asset-device__status--offline': device.comm_status === 0 }"
-            >
-              {{ statusDetail(device) }}
+              <span class="asset-device__meta-text" :title="devicePath(device)">
+                {{ device.device_type || "未分类设备" }} ·
+                {{ deviceSpaceName(device) }}
+              </span>
+              <span
+                class="asset-device__status"
+                :class="{
+                  'asset-device__status--offline': device.comm_status === 0,
+                }"
+              >
+                {{ statusDetail(device) }}
+              </span>
             </span>
             <span class="asset-device__footer">
               <span>测点 <b>{{ device.point_count }}</b></span>
@@ -300,9 +311,9 @@ onBeforeUnmount(() => {
           <div class="asset-heatmap__heading">
             <h2 id="asset-heatmap-title">机房冷通道温度热力图</h2>
             <span>
-              20℃
+              20°C
               <i aria-hidden="true" />
-              32℃
+              33°C
             </span>
           </div>
           <div class="asset-heatmap__empty">
@@ -325,7 +336,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .asset-view {
   display: flex;
-  min-width: 900px;
+  min-width: 920px;
   height: 100%;
   min-height: 0;
   animation: asset-fade 300ms ease;
@@ -368,11 +379,11 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 9px;
   margin-bottom: 14px;
-  border: 1px solid rgba(229, 50, 47, 0.18);
-  border-radius: var(--radius-control);
+  border: 1px solid var(--color-danger-soft-border);
+  border-radius: var(--radius-button);
   padding: 8px 10px 8px 12px;
-  background: var(--level-1-soft);
-  color: var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
   font-size: 13px;
 }
 
@@ -384,7 +395,7 @@ onBeforeUnmount(() => {
   min-height: 18px;
   margin-bottom: 6px;
   color: var(--color-faint);
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 12px;
 }
 
@@ -403,8 +414,8 @@ onBeforeUnmount(() => {
 .asset-title span {
   border-radius: var(--radius-tag);
   padding: 3px 10px;
-  background: #fff2e8;
-  color: var(--color-value-warning);
+  background: var(--space-type-bg, var(--space-type-unknown-bg));
+  color: var(--space-type-color, var(--space-type-unknown-color));
   font-size: 12px;
   font-weight: 600;
 }
@@ -470,7 +481,7 @@ onBeforeUnmount(() => {
 .asset-filters select {
   width: 100%;
   min-height: 40px;
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-input-border);
   border-radius: var(--radius-control);
   padding: 0 11px;
   background: var(--color-surface);
@@ -482,7 +493,8 @@ onBeforeUnmount(() => {
 .asset-filters input:focus,
 .asset-filters select:focus {
   border-color: var(--color-primary);
-  outline: 3px solid rgba(15, 157, 143, 0.12);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--color-primary-ring);
 }
 
 .asset-section-heading,
@@ -518,11 +530,11 @@ onBeforeUnmount(() => {
 .asset-device {
   display: flex;
   min-width: 0;
-  min-height: 174px;
+  min-height: 130px;
   flex-direction: column;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
-  padding: 15px 16px;
+  padding: 14px 16px;
   background: var(--color-surface);
   color: var(--color-ink);
   cursor: pointer;
@@ -537,14 +549,14 @@ onBeforeUnmount(() => {
 .asset-device:hover,
 .asset-device:focus-visible {
   border-color: var(--color-primary-border);
-  box-shadow: 0 4px 14px rgba(15, 157, 143, 0.12);
+  box-shadow: var(--shadow-hover);
   transform: translateY(-1px);
 }
 
 .asset-device--offline {
   border-color: rgba(229, 50, 47, 0.45);
   background:
-    linear-gradient(90deg, rgba(229, 50, 47, 0.08), transparent 12px),
+    linear-gradient(90deg, var(--level-1-soft), transparent 12px),
     var(--color-surface);
 }
 
@@ -575,30 +587,31 @@ onBeforeUnmount(() => {
   font-size: 10px;
 }
 
-.asset-device__meta,
-.asset-device__path {
-  overflow: hidden;
+.asset-device__meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   color: var(--color-faint);
   font-size: 12px;
+}
+
+.asset-device__meta-text {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.asset-device__path {
-  margin-top: 3px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-}
-
 .asset-device__status {
-  align-self: flex-start;
-  margin-top: 10px;
+  flex: none;
   border-radius: var(--radius-pill);
-  padding: 3px 9px;
-  background: rgba(15, 157, 143, 0.1);
+  padding: 2px 8px;
+  background: var(--color-primary-soft);
   color: var(--color-primary-hover);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .asset-device__status--offline {
@@ -661,9 +674,10 @@ onBeforeUnmount(() => {
 }
 
 .asset-heatmap__heading i {
-  width: 140px;
+  width: 190px;
   height: 8px;
   border-radius: 4px;
+  /* 一次性热力色带（20°C→33°C 蓝→红），无对应 token，有意保留字面值 */
   background: linear-gradient(
     90deg,
     rgb(24, 86, 104),
@@ -707,7 +721,7 @@ onBeforeUnmount(() => {
   z-index: 1;
   border-radius: 6px;
   padding: 3px 8px;
-  background: rgba(255, 255, 255, 0.88);
+  background: var(--color-surface);
 }
 
 .asset-heatmap__empty small {

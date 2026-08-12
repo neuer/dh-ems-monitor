@@ -374,7 +374,7 @@ onBeforeUnmount(() => {
   border: 0;
   padding: 0;
   background: transparent;
-  color: #9fb8cc;
+  color: var(--color-sidebar-text);
   cursor: pointer;
   font-size: 30px;
   line-height: 1;
@@ -397,7 +397,7 @@ onBeforeUnmount(() => {
 
 .mobile-shell__title span {
   margin-top: 2px;
-  color: #6f8ba3;
+  color: var(--color-on-dark-faint);
   font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: 1px;
@@ -410,7 +410,7 @@ onBeforeUnmount(() => {
   min-height: 44px;
   flex: none;
   place-items: center;
-  color: #cfe0ee;
+  color: var(--color-on-dark-bright);
 }
 
 .mobile-shell__alarm-badge,
@@ -424,7 +424,7 @@ onBeforeUnmount(() => {
   border-radius: 8px;
   padding: 0 4px;
   background: var(--color-danger);
-  color: #fff;
+  color: var(--color-on-primary);
   font-family: var(--font-mono);
   font-size: 9px;
   font-weight: 700;
@@ -455,7 +455,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
   padding: 7px 15px;
-  background: #fff;
+  background: var(--color-surface);
   box-shadow: 0 4px 14px rgba(20, 32, 50, 0.12);
   color: var(--color-ink-secondary);
   pointer-events: none;
@@ -477,7 +477,7 @@ onBeforeUnmount(() => {
 .mobile-shell__pull-spinner {
   width: 15px;
   height: 15px;
-  border: 2px solid #d4dae2;
+  border: 2px solid var(--color-input-border-strong);
   border-top-color: var(--color-primary);
   border-radius: 50%;
   animation: mobile-pull-spin 0.8s linear infinite;
@@ -533,13 +533,13 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  color: #95a1b2;
+  color: var(--color-faint);
   font-size: 11px;
   font-weight: 600;
 }
 
 .mobile-shell__tab:hover {
-  color: #95a1b2;
+  color: var(--color-faint);
 }
 
 .mobile-shell__tab--active,

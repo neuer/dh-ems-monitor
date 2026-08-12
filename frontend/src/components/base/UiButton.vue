@@ -61,7 +61,7 @@ defineProps({
 
 .ui-button--primary {
   background: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-primary);
 }
 
 .ui-button--primary:hover:not(:disabled) {
@@ -80,7 +80,7 @@ defineProps({
 
 .ui-button--dark {
   background: var(--color-sidebar);
-  color: #7defe0;
+  color: var(--color-on-dark-accent);
 }
 
 .ui-button--dark:hover:not(:disabled) {
@@ -88,13 +88,13 @@ defineProps({
 }
 
 .ui-button--danger {
-  border-color: #f0b7b5;
-  background: rgba(229, 50, 47, 0.06);
-  color: #c02f2c;
+  border-color: var(--color-danger-soft-border);
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
 }
 
 .ui-button--danger:hover:not(:disabled) {
-  background: rgba(229, 50, 47, 0.12);
+  background: var(--level-1-soft);
 }
 
 .ui-button--ghost {

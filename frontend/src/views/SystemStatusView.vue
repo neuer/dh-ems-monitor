@@ -60,12 +60,15 @@ const combinedJobs = computed(() => [
 ].sort((left, right) =>
   Date.parse(right.createdAt) - Date.parse(left.createdAt)));
 
-// heartbeat_streak 是连续成功心跳次数；心跳 15s、连续 2 次失败即断线
-// （fail_threshold 锁定为 2）。进度条以 streak/2 饱和：0 次→0%、1 次→50%、
-// ≥2 次→100%，表示心跳链路已恢复稳定。
+// 进度条与原型同语义：距上次心跳的消耗比例
+// (now - last_heartbeat_at)/15s（心跳间隔契约锁定 15s，见铁律 6），
+// 随时间增长、心跳到达即归零，超间隔后截断为 100%。heartbeat_streak
+// 是连续成功心跳次数，仅在下方文案展示，不驱动进度条。
 const heartbeatProgress = computed(() => {
-  const streak = health.value?.ems_session.heartbeat_streak ?? 0;
-  return Math.min(streak / 2, 1) * 100;
+  const last = health.value?.ems_session.last_heartbeat_at;
+  if (!last) return 0;
+  const elapsed = (Date.now() - Date.parse(last)) / 15_000;
+  return Number.isFinite(elapsed) ? Math.min(Math.max(elapsed, 0), 1) * 100 : 0;
 });
 
 onMounted(() => {
@@ -357,12 +360,12 @@ function fullTime(value) {
             <span>error_code</span>
           </header>
           <div class="error-code-grid">
-            <span><b>0</b>访问成功</span>
-            <span><b>2</b>TOKEN 异常 · 自动重登</span>
-            <span><b>3</b>version 异常 · 停止重试</span>
-            <span><b>100</b>凭据错误 · 停止重试</span>
-            <span><b>106</b>心跳超时 · 自动重连</span>
-            <span><b>1/4/5</b>参数或服务异常</span>
+            <span><b class="error-code--ok">0</b>访问成功</span>
+            <span><b class="error-code--fatal">2</b>TOKEN 异常 · 自动重登</span>
+            <span><b class="error-code--minor">3</b>version 异常 · 停止重试</span>
+            <span><b class="error-code--fatal">100</b>凭据错误 · 停止重试</span>
+            <span><b class="error-code--fatal">106</b>心跳超时 · 自动重连</span>
+            <span><b class="error-code--major">1/4/5</b>参数或服务异常</span>
           </div>
         </article>
       </div>
@@ -473,18 +476,19 @@ function fullTime(value) {
 .system-status {
   min-width: 920px;
   padding: 24px 26px 48px;
-  color: var(--color-text);
+  color: var(--color-ink);
 }
 
 .system-status__hero {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  margin-bottom: 20px;
-  padding: 20px 22px;
-  border: 1px solid #dfe5ec;
-  border-radius: 16px;
-  background: linear-gradient(115deg, #fff 0%, #f6fbfa 64%, #eef8f6 100%);
+  gap: 16px;
+  margin-bottom: 16px;
+  padding: 14px 20px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-modal);
+  background: var(--gradient-hero);
 }
 
 .system-status__hero span,
@@ -495,9 +499,8 @@ function fullTime(value) {
   letter-spacing: 1.25px;
 }
 
-.system-status__hero h1,
-.system-jobs h2 {
-  margin: 4px 0 5px;
+.system-status__hero h1 {
+  margin: 3px 0 4px;
   font-size: 24px;
 }
 
@@ -526,10 +529,10 @@ function fullTime(value) {
 .system-jobs__feedback {
   margin-bottom: 14px;
   padding: 10px 13px;
-  border: 1px solid #f1c6c4;
-  border-radius: 9px;
-  background: #fff5f4;
-  color: #b6312e;
+  border: 1px solid var(--color-danger-soft-border);
+  border-radius: var(--radius-button);
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
   font-size: 13px;
 }
 
@@ -544,8 +547,8 @@ function fullTime(value) {
   display: grid;
   min-height: 240px;
   place-items: center;
-  border: 1px dashed #dfe5ec;
-  border-radius: 14px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-card);
   color: var(--color-faint);
   font-size: 13px;
 }
@@ -560,9 +563,9 @@ function fullTime(value) {
 .system-jobs,
 .metric-grid article {
   border: 1px solid var(--color-border);
-  border-radius: 14px;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(20, 32, 50, 0.04);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .status-card {
@@ -694,15 +697,30 @@ function fullTime(value) {
   display: flex;
   gap: 10px;
   padding: 9px 0;
-  border-bottom: 1px solid #f3f5f7;
+  border-bottom: 1px solid var(--color-surface-subtle);
   color: var(--color-muted);
   font-size: 12px;
 }
 
 .error-code-grid b {
   min-width: 32px;
-  color: var(--color-primary);
   font-family: var(--font-mono);
+}
+
+.error-code--ok {
+  color: var(--color-primary);
+}
+
+.error-code--fatal {
+  color: var(--level-1);
+}
+
+.error-code--major {
+  color: var(--level-2);
+}
+
+.error-code--minor {
+  color: var(--level-3);
 }
 
 .system-jobs {
@@ -727,8 +745,8 @@ function fullTime(value) {
 
 .system-jobs__feedback {
   margin: 12px 20px 0;
-  border-color: #b8ded8;
-  background: #f1faf8;
+  border-color: var(--color-primary-border);
+  background: var(--color-primary-soft);
   color: var(--color-primary-hover);
 }
 
@@ -743,8 +761,8 @@ function fullTime(value) {
 
 .job-table__head {
   padding: 10px 20px;
-  background: #f7f8fa;
-  color: #7b8799;
+  background: var(--color-surface-muted);
+  color: var(--color-recovered);
   font-size: 11px;
   font-weight: 700;
 }
@@ -752,7 +770,7 @@ function fullTime(value) {
 .job-table__row {
   min-height: 54px;
   padding: 8px 20px;
-  border-top: 1px solid #f1f3f6;
+  border-top: 1px solid var(--color-divider);
   font-size: 12px;
 }
 
@@ -769,7 +787,7 @@ function fullTime(value) {
 .job-status {
   width: fit-content;
   padding: 3px 8px;
-  border-radius: 20px;
+  border-radius: var(--radius-pill);
   font-size: 11px;
 }
 
@@ -780,12 +798,12 @@ function fullTime(value) {
 
 .job-status--running,
 .job-status--queued {
-  background: rgba(47, 143, 237, 0.12);
+  background: var(--level-5-soft);
   color: #2f6fb2;
 }
 
 .job-status--failed {
-  background: rgba(229, 50, 47, 0.12);
+  background: var(--level-1-soft);
   color: var(--color-error-text);
 }
 
@@ -811,8 +829,8 @@ function fullTime(value) {
 .backfill-form select {
   min-height: 42px;
   border: 1px solid var(--color-input-border);
-  border-radius: 9px;
-  background: #fff;
+  border-radius: var(--radius-button);
+  background: var(--color-surface);
   padding: 0 11px;
   color: var(--color-ink);
   font: inherit;

@@ -16,10 +16,7 @@ import {
   LEVEL_META,
   levelMeta,
 } from "../utils/alarmMeta.js";
-import {
-  formatShanghaiDateTime,
-  formatShanghaiTick,
-} from "../utils/time.js";
+import { formatShanghaiDateTime } from "../utils/time.js";
 
 defineOptions({ name: "HistoryView" });
 
@@ -30,8 +27,6 @@ const EVENT_TYPES = EVENT_TYPE_ORDER.map((value) => ({
   value,
   name: EVENT_TYPE_NAMES[value],
 }));
-// 移动端列表的紧凑时间复用图表长跨距刻度格式（MM-DD HH:mm）
-const COMPACT_SPAN_MS = 24 * 60 * 60 * 1_000;
 const RANGE_OPTIONS = [
   { value: "24h", name: "近 24 小时" },
   { value: "7d", name: "近 7 天" },
@@ -401,17 +396,20 @@ async function queueExport() {
           <span class="history-level-tag">
             {{ levelMeta(alarm.level).label }}
           </span>
+          <span class="history-type-mobile">
+            {{ typeName(alarm.event_type) }}
+          </span>
           <time :datetime="alarm.event_time">
-            <span class="history-time--desktop">
-              {{ formatShanghaiDateTime(alarm.event_time) }}
-            </span>
-            <span class="history-time--mobile">
-              {{ formatShanghaiTick(alarm.event_time, COMPACT_SPAN_MS) }}
-            </span>
+            {{ formatShanghaiDateTime(alarm.event_time) }}
           </time>
           <div class="history-copy">
             <strong>{{ alarm.content || "未命名告警" }}</strong>
-            <small>{{ deviceName(alarm) }} · {{ typeName(alarm.event_type) }}</small>
+            <small class="history-copy__desktop">
+              {{ deviceName(alarm) }} · {{ typeName(alarm.event_type) }}
+            </small>
+            <small class="history-copy__mobile">
+              {{ deviceName(alarm) }} · {{ locationName(alarm) }}
+            </small>
           </div>
           <span class="history-location">{{ locationName(alarm) }}</span>
           <span class="history-snapshot">{{ triggerValue(alarm) }}</span>
@@ -442,7 +440,11 @@ async function queueExport() {
       </div>
     </section>
 
-    <nav class="history-pagination" aria-label="历史告警分页">
+    <nav
+      v-if="store.total > 0"
+      class="history-pagination"
+      aria-label="历史告警分页"
+    >
       <span>
         第 <b>{{ store.page }}</b> / {{ store.pageCount }} 页
       </span>
@@ -458,6 +460,7 @@ async function queueExport() {
         :key="page"
         type="button"
         :disabled="store.loading"
+        class="history-pagination__number"
         :class="{ active: page === store.page }"
         :aria-current="page === store.page ? 'page' : undefined"
         @click="store.goToPage(page)"
@@ -478,7 +481,7 @@ async function queueExport() {
 <style scoped>
 .history-view {
   display: flex;
-  min-width: 900px;
+  min-width: 920px;
   height: 100%;
   min-height: 0;
   flex-direction: column;
@@ -585,7 +588,7 @@ async function queueExport() {
 
 .history-query input:focus {
   border-color: var(--color-primary);
-  box-shadow: 0 0 0 3px rgba(15, 157, 143, 0.12);
+  box-shadow: 0 0 0 3px var(--color-primary-ring);
 }
 
 .history-query button,
@@ -595,7 +598,7 @@ async function queueExport() {
   border-radius: 0 var(--radius-control) var(--radius-control) 0;
   padding: 0 13px;
   background: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-primary);
   cursor: pointer;
   font-size: 12px;
 }
@@ -696,8 +699,8 @@ async function queueExport() {
   flex: none;
   margin: 0;
   padding: 8px 24px;
-  border-bottom: 1px solid #f0b7b5;
-  background: rgba(229, 50, 47, 0.06);
+  border-bottom: 1px solid var(--color-danger-soft-border);
+  background: var(--color-danger-soft);
   color: var(--color-error-text);
   font-size: 12px;
 }
@@ -761,7 +764,7 @@ async function queueExport() {
 
 .history-row--silenced {
   background: var(--color-surface-subtle);
-  color: #7b8491;
+  color: var(--color-recovered);
   filter: saturate(0.45);
 }
 
@@ -781,7 +784,8 @@ async function queueExport() {
   font-size: 12px;
 }
 
-.history-time--mobile {
+.history-type-mobile,
+.history-copy small.history-copy__mobile {
   display: none;
 }
 
@@ -823,6 +827,7 @@ async function queueExport() {
 .history-snapshot {
   font-family: var(--font-mono);
   font-size: 13px;
+  font-weight: 700;
 }
 
 .history-recovery,
@@ -901,9 +906,9 @@ async function queueExport() {
 }
 
 .history-pagination button.active {
-  border-color: var(--color-primary);
-  background: var(--color-primary);
-  color: #fff;
+  border-color: var(--color-sidebar);
+  background: var(--color-sidebar);
+  color: var(--color-on-primary);
 }
 
 @media (max-width: 639px) {
@@ -926,9 +931,10 @@ async function queueExport() {
     gap: 6px;
   }
 
-  .history-filter-label {
-    width: auto;
-    font-size: 12px;
+  /* 移动端筛芯片自明，隐藏组内小标题（原型无标签）以保首屏密度 */
+  .history-filter-label,
+  .history-state-group > span {
+    display: none;
   }
 
   .history-segments,
@@ -1056,17 +1062,22 @@ async function queueExport() {
     padding-inline: 8px;
   }
 
+  .history-type-mobile {
+    display: block;
+    grid-area: 1 / 2;
+    align-self: center;
+    overflow: hidden;
+    color: var(--color-faint);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .history-row time {
     grid-area: 1 / 3;
     align-self: center;
-  }
-
-  .history-time--desktop {
-    display: none;
-  }
-
-  .history-time--mobile {
-    display: inline;
+    color: var(--color-faint);
+    font-size: 11px;
   }
 
   .history-copy {
@@ -1077,28 +1088,39 @@ async function queueExport() {
     font-size: 15px;
   }
 
+  .history-copy small.history-copy__desktop {
+    display: none;
+  }
+
+  .history-copy small.history-copy__mobile {
+    display: block;
+  }
+
   .history-location {
-    grid-area: 3 / 1 / 3 / 4;
+    display: none;
   }
 
   .history-snapshot {
-    grid-area: 4 / 1;
-    color: var(--color-danger);
-    font-weight: 700;
+    grid-area: 3 / 1;
+    align-self: center;
+    color: var(--color-ink-secondary);
   }
 
   .history-recovery {
-    grid-area: 4 / 2;
+    grid-area: 3 / 2;
+    align-self: center;
     justify-self: end;
   }
 
   .history-ack {
-    grid-area: 4 / 3;
+    grid-area: 3 / 3;
+    align-self: center;
   }
 
   .history-silenced-tag {
     display: block;
     grid-area: 1 / 2;
+    align-self: center;
     justify-self: end;
     color: var(--color-faint);
     font-size: 11px;
@@ -1117,6 +1139,11 @@ async function queueExport() {
     margin: 0;
     text-align: center;
   }
+
+  .history-pagination__number {
+    display: none;
+  }
+
 
   .history-pagination button {
     min-width: 44px;

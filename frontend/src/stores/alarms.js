@@ -21,8 +21,9 @@ export const useAlarmStore = defineStore("alarms", {
     levels: [],
     acked: null,
     q: "",
-    sort: "level",
-    order: "asc",
+    // 默认按时间倒序（原型表头「时间 ↓」），与历史告警一致
+    sort: "time",
+    order: "desc",
     counts: emptyCounts(),
     countsError: "",
     selectedGuid: null,

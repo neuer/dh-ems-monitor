@@ -200,7 +200,7 @@ onUpdated(syncTabStop);
 }
 
 .space-tree__row:hover {
-  background: #f4f6f9;
+  background: var(--color-surface-muted);
 }
 
 .space-tree__row--selected {
@@ -239,7 +239,7 @@ onUpdated(syncTabStop);
   border-radius: var(--radius-pill);
   padding: 0 6px;
   background: var(--color-danger);
-  color: #fff;
+  color: var(--color-on-primary);
   font-family: var(--font-mono);
   font-size: 10px;
 }

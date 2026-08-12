@@ -323,10 +323,41 @@ describe("prototype-preserving bigscreen", () => {
     expect(wrapper.find("[data-point-id='temp-1']").text()).toContain("23.4");
     expect(wrapper.findAll("[data-kpi]")).toHaveLength(4);
     expect(wrapper.text()).toContain("1.32");
+    expect(wrapper.text()).toContain("33℃");
     expect(wrapper.findAll("[data-alarm]")).toHaveLength(1);
-    expect(wrapper.text()).toContain("回风温度过高");
+    // 告警卡严格三行：chip+类型+时间 / 设备名 / 位置·快照·状态，无内容行。
+    expect(wrapper.text()).toContain("1#精密空调");
+    expect(wrapper.text()).not.toContain("回风温度过高");
     expect(wrapper.findAll("button")).toHaveLength(0);
-    expect(wrapper.text()).not.toMatch(/确认|静默|规则编辑|设备控制/);
+    expect(wrapper.text()).not.toMatch(/确认告警|快速静默|规则编辑|设备控制/);
+    wrapper.unmount();
+  });
+
+  it("maps acked/silenced to the three platform status pills", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const overview = useOverviewStore();
+    const snapshot = structuredClone(overviewSnapshot);
+    const base = snapshot.recent_alarms[0];
+    snapshot.recent_alarms = [
+      { ...base, guid: "alarm-open", acked: false, silenced: false },
+      { ...base, guid: "alarm-acked", acked: true, silenced: false },
+      { ...base, guid: "alarm-silenced", acked: false, silenced: true },
+    ];
+    overview.snapshot = snapshot;
+    overview.realtime = "live";
+    const bigscreen = useBigscreenStore();
+    bigscreen.snapshot = structuredClone(bigscreenSnapshot);
+    vi.spyOn(bigscreen, "start").mockResolvedValue();
+    const wrapper = mount(BigscreenView, {
+      global: { plugins: [pinia] },
+    });
+    await nextTick();
+
+    const statuses = wrapper
+      .findAll("[data-alarm] footer b")
+      .map((pill) => pill.text());
+    expect(statuses).toEqual(["未确认", "已确认", "已静默"]);
     wrapper.unmount();
   });
 

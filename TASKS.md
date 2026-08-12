@@ -116,6 +116,17 @@
 - [x] CR-11 前端测试基线转绿（overview DesktopShell 用例动态占位路由+unmount、logout mock 不再穿透真实 XHR）；新增 auth/login/app-router 测试补登录页、路由守卫与认证链路覆盖
 - [x] CR-12 Webhook 管理页补齐（端点 CRUD、secret 只写、级别/事件过滤、测试发送、投递流水分页，admin-only，复用桌面 shell 与 tokens）
 - [x] CR-13 openapi.yaml 对齐实现：补 POST /api/v1/auth/logout、Alarm.level 去 nullable、remind.levels 加 uniqueItems
+- [x] CR-14 通知认领查询参数类型回归修复：`#59` 并行 drain 的 claim SQL 中 `:channel_filter IS NULL OR channel = :channel_filter` 在 asyncpg 扩展查询协议下无法推断参数类型（AmbiguousParameterError)，全部渠道 drain 失败、A1/A3/A10–A12 超时；`:channel_filter IS NULL` 加 `CAST(... AS text)` 修复，e2e 复跑验证；A10 验签同步 DEC-067 方案（`timestamp.delivery_id.body`，receiver 捕获 `X-DCM-Delivery-ID` 并断言重试复用同一 ID);A3 适配 DEC-075 的 30s 降噪设置缓存——每轮询周期补一轮风暴直至缓存收敛后产生合并明细（原单次风暴在缓存窗口内按旧阈值处理必超时）
+- [x] CR-15 perf 脚本补齐 mock 控制面令牌：issue #41 给 `/mock/*` 默认启用 `MOCK_CONTROL_TOKEN` 后,`tests/perf/smoke.sh` / `soak.sh` 的就绪等待与 `collect_metrics.py` 的 `/mock/*` 调用未带 `X-Mock-Token`,perf-smoke 全 401 失败；两个脚本 wait_http 补可选令牌头（与 run.sh 同款约定),collect_metrics 的 mock client 统一携带 `MOCK_CONTROL_TOKEN` 环境变量（默认 dev 令牌）;另将 collect_metrics 的 ACK 探针适配推送认证加固：可信代理改 `172.16.0.0/12` + `192.168.0.0/16`（满足 d847009 的 min_prefixlen≥9，替换 T6-05 遗留的广域 /8 段），推送头携带 Redis `dcm:ems:session` 的会话 token(#55 要求活动会话期间推送必须出示）
+
+---
+
+## 前端精细打磨
+
+- [x] PL-01 原型对照基线：原型静态预览(自适应预览副本,原件只读)+ 双端同视口截图(桌面 1440×900 / 移动 393×852 / 大屏 1920×1080),22 份逐页偏差清单(`frontend/.polish/out/DIFFS.md` 索引)
+- [x] PL-02 全局基础:tokens 补 on-primary / on-dark-bright / primary-ring / primary-focus / danger-soft(-border) / warning-soft(-border,-text) / recovered-soft / gradient-hero / shadow-sticky;修复 3 处引用未定义 CSS 变量的渲染缺陷(--color-bg / --color-text / --color-border-soft ×5);ECharts 字面值抽 `charts/chartTokens.js` 单源;UiCard 副标题右置同基线;侧栏告警徽标 0 值隐藏;大屏 ticker 去中点、间距 46px
+- [x] PL-03 逐页打磨(18 视图,desktop+mobile+bigscreen):筛选/分段激活态统一深藏青+亮青(原型采样)、分页激活深藏青+白字、告警默认排序时间降序、趋势卡无轴纯净面积图+系列调色板三处联动+AI 平滑、触发值字重、实时值 display 字体、拓扑设备卡密度、系统页 hero 紧凑化+心跳条改消耗比例+错误码分色、大屏 KPI 单位/告警卡三行/图例 33℃;PRD 新增页统一 hero/指标卡/表头/行 hover/输入框/错误横幅/反馈条/复选框/分页器/空态文字,原生 confirm 换 UiModal 确认弹层;移动端补更多页告警 badge、分页隐藏数字页码
+- [x] PL-04 门禁:eslint + vitest 全绿;e2e 七项目视觉基线按打磨后形态重生成;`make e2e` / `make ci` 验收
 
 ---
 

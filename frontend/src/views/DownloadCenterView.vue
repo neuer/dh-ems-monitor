@@ -48,6 +48,18 @@ function canDownload(job) {
   return job.status === "success" && !isExportExpired(job);
 }
 
+// disabled 按钮不触发 hover 提示的浏览器差异较大，title 同时供无障碍朗读。
+function downloadTitle(job) {
+  if (store.downloadingId === job.id) return "正在下载该文件";
+  if (canDownload(job) && anyDownloading.value) {
+    return "另一任务正在下载，请稍候";
+  }
+  if (job.status === "failed") return "任务生成失败，无法下载";
+  if (job.status !== "success") return "文件生成中，完成后可下载";
+  if (isExportExpired(job)) return "文件已过期，完成后仅保留 7 天";
+  return "下载 Excel 文件";
+}
+
 function rangeLabel(job) {
   const begin = job.kind === "point_data"
     ? job.params.start
@@ -111,7 +123,10 @@ function formatTime(value) {
         :key="item.label"
         :class="`download-summary--${item.tone}`"
       >
-        <span>{{ item.label }}</span>
+        <span class="download-summary__label">
+          {{ item.label }}
+          <i aria-hidden="true" />
+        </span>
         <strong>{{ item.value }}</strong>
       </article>
     </section>
@@ -171,6 +186,7 @@ function formatTime(value) {
             type="button"
             data-testid="export-download"
             :disabled="!canDownload(job) || anyDownloading"
+            :title="downloadTitle(job)"
             @click="store.download(job)"
           >
             {{ store.downloadingId === job.id ? "下载中…" : "下载 XLSX" }}
@@ -193,12 +209,12 @@ function formatTime(value) {
 
 <style scoped>
 .download-view {
-  min-width: 900px;
+  min-width: 920px;
   min-height: 100%;
   padding: 24px;
   background:
     linear-gradient(135deg, rgb(15 157 143 / 4%), transparent 42%),
-    var(--color-bg);
+    var(--color-canvas);
   color: var(--color-ink);
 }
 
@@ -213,8 +229,10 @@ function formatTime(value) {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  border-bottom: 1px solid var(--color-border);
-  padding: 2px 2px 20px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-modal);
+  padding: 20px 22px;
+  background: var(--gradient-hero);
 }
 
 .download-hero p,
@@ -229,8 +247,7 @@ function formatTime(value) {
 
 .download-hero h1 {
   margin: 0 0 6px;
-  font-size: 27px;
-  letter-spacing: -0.03em;
+  font-size: 24px;
 }
 
 .download-hero span,
@@ -245,7 +262,7 @@ function formatTime(value) {
 }
 
 .download-retention strong {
-  color: var(--color-sidebar);
+  color: var(--color-ink);
   font-family: var(--font-mono);
   font-size: 22px;
 }
@@ -258,33 +275,51 @@ function formatTime(value) {
 }
 
 .download-summary article {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 72px;
+  display: grid;
+  align-content: center;
+  gap: 2px;
+  min-height: 88px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
-  padding: 0 18px;
+  padding: 16px 18px;
   background: var(--color-surface);
   box-shadow: var(--shadow-card);
 }
 
-.download-summary span {
+.download-summary__label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   color: var(--color-muted);
   font-size: 12px;
 }
 
-.download-summary strong {
-  font-family: var(--font-mono);
-  font-size: 25px;
+.download-summary__label i {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--color-faint);
 }
+
+.download-summary strong {
+  font-family: var(--font-display);
+  font-size: 30px;
+  line-height: 1.2;
+}
+
+.download-summary--active i { background: var(--color-info); }
+.download-summary--success i { background: var(--color-primary); }
+.download-summary--danger i { background: var(--color-danger); }
 
 .download-summary--active strong { color: var(--color-info); }
 .download-summary--success strong { color: var(--color-primary); }
 .download-summary--danger strong { color: var(--color-danger); }
 
 .download-card {
+  /* overflow: clip 不产生滚动容器，sticky 表头相对页面滚动生效 */
   overflow: hidden;
+  overflow: clip;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
   background: var(--color-surface);
@@ -307,9 +342,8 @@ function formatTime(value) {
 }
 
 .download-card > header > div > span {
-  color: #c0c7d2;
-  font-family: var(--font-mono);
-  font-size: 18px;
+  color: var(--color-faint);
+  font: 700 10px/20px var(--font-mono);
 }
 
 .download-card h2 {
@@ -333,20 +367,27 @@ function formatTime(value) {
 }
 
 .download-grid--head {
+  position: sticky;
+  z-index: 1;
+  top: 0;
   min-height: 38px;
   border-bottom: 1px solid var(--color-border);
   padding: 0 18px;
   background: var(--color-surface-muted);
-  color: var(--color-muted);
-  font-size: 11px;
+  color: var(--color-recovered);
+  font-size: 12px;
   font-weight: 600;
 }
 
 .download-row {
   min-height: 74px;
-  border-bottom: 1px solid #edf0f4;
+  border-bottom: 1px solid var(--color-divider);
   padding: 8px 18px;
   font-size: 12px;
+}
+
+.download-row:hover {
+  background: var(--color-row-hover);
 }
 
 .download-row:last-child { border-bottom: 0; }
@@ -376,36 +417,45 @@ function formatTime(value) {
 
 .download-status {
   width: fit-content;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   padding: 4px 8px;
-  background: #eef2f7;
+  background: var(--color-divider);
+  color: var(--color-muted);
   font-size: 11px;
   font-weight: 700;
 }
 
 .download-status--running,
 .download-status--queued {
-  background: #e9f2ff;
-  color: #246ab3;
+  background: var(--level-5-soft);
+  color: var(--color-info);
 }
 
 .download-status--success {
-  background: #e5f7f2;
-  color: #08766b;
+  background: var(--color-primary-soft);
+  color: var(--color-primary-hover);
 }
 
 .download-status--failed {
-  background: #fff0ef;
+  background: var(--color-danger-soft);
   color: var(--color-danger);
 }
 
 .download-status--expired {
-  background: var(--color-divider);
-  color: #747e8c;
+  background: var(--color-recovered-soft);
+  color: var(--color-recovered);
+}
+
+.download-status + small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .download-row button {
+  min-width: 92px;
   min-height: 32px;
+  padding: 0 12px;
   border: 1px solid var(--color-primary);
   border-radius: var(--radius-control);
   background: var(--color-surface);
@@ -416,20 +466,20 @@ function formatTime(value) {
 }
 
 .download-row button:disabled {
-  border-color: #d8dee7;
-  color: #a0a9b7;
+  border-color: var(--color-input-border-strong);
+  color: var(--color-disabled);
   cursor: not-allowed;
 }
 
 .download-error {
   max-width: 1440px;
   margin: 0 auto 12px;
-  border: 1px solid #f2c9c6;
-  border-radius: var(--radius-control);
+  border: 1px solid var(--color-danger-soft-border);
+  border-radius: var(--radius-button);
   padding: 10px 12px;
-  background: #fff4f3;
-  color: var(--color-danger);
-  font-size: 12px;
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
+  font-size: 13px;
 }
 
 .download-empty {

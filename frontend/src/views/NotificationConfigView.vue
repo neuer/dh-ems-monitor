@@ -45,6 +45,10 @@ const groupOpen = ref(false);
 const editingGroupId = ref(null);
 const groupError = ref("");
 const feedback = ref("");
+// 反馈条色调：success 成功 / warning 部分失败或提示 / error 失败
+const feedbackTone = ref("success");
+// 待确认删除的通知组：非空时打开 UiModal 确认弹层（替代原生 confirm）
+const pendingRemoveGroup = ref(null);
 const activeTemplate = ref("alarm");
 const testDraft = reactive({
   channel: "wecom",
@@ -115,6 +119,8 @@ onMounted(() => {
 onBeforeUnmount(() => store.stopConfig());
 
 function toggleChannel(row, channel) {
+  // 保存请求飞行中禁止继续改开关，避免草稿与在途请求互相覆盖
+  if (store.mutating) return;
   row[channel] = !row[channel];
   matrixDirty.value = true;
 }
@@ -128,8 +134,16 @@ async function saveMatrix() {
   try {
     await store.saveMatrix(matrixDraft.value);
     matrixDirty.value = false;
-    feedback.value = store.actionError || "通知矩阵已保存";
+    if (store.actionError) {
+      // 已保存但刷新失败：按警示而非成功展示
+      feedbackTone.value = "warning";
+      feedback.value = store.actionError;
+    } else {
+      feedbackTone.value = "success";
+      feedback.value = "通知矩阵已保存";
+    }
   } catch {
+    feedbackTone.value = "error";
     feedback.value = store.actionError;
   }
 }
@@ -218,24 +232,42 @@ async function submitGroup() {
       },
       editingGroupId.value,
     );
-    feedback.value = store.actionError || (
-      editingGroupId.value === null
+    if (store.actionError) {
+      feedbackTone.value = "warning";
+      feedback.value = store.actionError;
+    } else {
+      feedbackTone.value = "success";
+      feedback.value = editingGroupId.value === null
         ? `已创建通知组“${result.name}”`
-        : `已更新通知组“${result.name}”`
-    );
+        : `已更新通知组“${result.name}”`;
+    }
     groupOpen.value = false;
   } catch {
     groupError.value = store.actionError;
   }
 }
 
-async function removeGroup(group) {
-  if (!window.confirm(`删除通知组“${group.name}”？`)) return;
+function askRemoveGroup(group) {
+  pendingRemoveGroup.value = group;
+}
+
+async function confirmRemoveGroup() {
+  const group = pendingRemoveGroup.value;
+  if (!group) return;
   try {
     await store.removeGroup(group.id);
-    feedback.value = store.actionError || "通知组已删除";
+    if (store.actionError) {
+      feedbackTone.value = "warning";
+      feedback.value = store.actionError;
+    } else {
+      feedbackTone.value = "success";
+      feedback.value = "通知组已删除";
+    }
   } catch {
+    feedbackTone.value = "error";
     feedback.value = store.actionError;
+  } finally {
+    pendingRemoveGroup.value = null;
   }
 }
 
@@ -246,6 +278,7 @@ async function selectPreviewLevel(level) {
 async function sendTest() {
   feedback.value = "";
   if (!testEnabled.value) {
+    feedbackTone.value = "warning";
     feedback.value = selectedContact.value;
     return;
   }
@@ -255,10 +288,15 @@ async function sendTest() {
       memberId: testDraft.memberId,
       text: testDraft.text,
     });
-    feedback.value = result.status === "sent"
-      ? `测试发送成功 · ${result.cost_ms ?? 0}ms`
-      : `测试流水已记录 · ${statusName(result.status)}`;
+    if (result.status === "sent") {
+      feedbackTone.value = "success";
+      feedback.value = `测试发送成功 · ${result.cost_ms ?? 0}ms`;
+    } else {
+      feedbackTone.value = "warning";
+      feedback.value = `测试流水已记录 · ${statusName(result.status)}`;
+    }
   } catch {
+    feedbackTone.value = "error";
     feedback.value = store.actionError;
   }
 }
@@ -308,7 +346,12 @@ function statusName(status) {
       </div>
     </div>
 
-    <div v-if="feedback" class="notify-config__feedback" role="status">
+    <div
+      v-if="feedback"
+      class="notify-config__feedback"
+      :class="`notify-config__feedback--${feedbackTone}`"
+      role="status"
+    >
       {{ feedback }}
     </div>
     <div v-if="store.error" class="notify-config__error" role="alert">
@@ -344,6 +387,7 @@ function statusName(status) {
         class="notify-empty"
       >
         通知矩阵暂不可用
+        <UiButton size="small" @click="store.loadConfig()">重新加载</UiButton>
       </div>
       <div v-else class="matrix-table">
         <div class="matrix-table__head">
@@ -373,6 +417,7 @@ function statusName(status) {
             :class="{ 'matrix-toggle--on': row[channel.value] }"
             :aria-pressed="row[channel.value]"
             :aria-label="`${LEVELS[row.level - 1].label}${channel.name}`"
+            :disabled="store.mutating"
             @click="toggleChannel(row, channel.value)"
           >
             <span />
@@ -380,6 +425,7 @@ function statusName(status) {
           <select
             v-model.number="row.group_id"
             aria-label="通知组"
+            :disabled="store.mutating"
             @change="markMatrixDirty"
           >
             <option
@@ -432,7 +478,7 @@ function statusName(status) {
               </div>
               <div class="group-card__actions">
                 <button type="button" @click="openGroup(group)">编辑</button>
-                <button type="button" @click="removeGroup(group)">删除</button>
+                <button type="button" @click="askRemoveGroup(group)">删除</button>
               </div>
             </header>
             <div v-if="group.members.length" class="group-card__members">
@@ -648,6 +694,38 @@ function statusName(status) {
       </UiButton>
     </template>
   </UiModal>
+
+  <UiModal
+    v-if="isAdmin"
+    :open="pendingRemoveGroup !== null"
+    title="删除通知组"
+    width="460px"
+    :dismissible="!store.mutating"
+    @close="pendingRemoveGroup = null"
+  >
+    <div v-if="pendingRemoveGroup" class="group-remove">
+      <p class="group-remove__target">
+        <strong>{{ pendingRemoveGroup.name }}</strong>
+        <span>{{ pendingRemoveGroup.members.length }} 位成员</span>
+      </p>
+      <p class="group-remove__note">
+        删除后不可恢复；仍被通知矩阵引用的通知组需先改派级别，否则删除会被拒绝。
+      </p>
+    </div>
+    <template #footer>
+      <UiButton :disabled="store.mutating" @click="pendingRemoveGroup = null">
+        取消
+      </UiButton>
+      <UiButton
+        variant="danger"
+        :loading="store.mutating"
+        data-testid="notify-group-remove-confirm"
+        @click="confirmRemoveGroup"
+      >
+        确认删除
+      </UiButton>
+    </template>
+  </UiModal>
 </template>
 
 <style scoped>
@@ -718,8 +796,8 @@ function statusName(status) {
 
 .notify-config__safe {
   padding: 5px 10px;
-  border-radius: 20px;
-  background: rgba(15, 157, 143, 0.1);
+  border-radius: var(--radius-pill);
+  background: var(--color-primary-soft);
   color: var(--color-primary);
   font-size: 11px;
   font-weight: 700;
@@ -729,17 +807,24 @@ function statusName(status) {
 .notify-config__error {
   margin-bottom: 14px;
   padding: 10px 14px;
-  border: 1px solid rgba(15, 157, 143, 0.24);
-  border-radius: 9px;
-  background: rgba(15, 157, 143, 0.07);
-  color: #08786e;
+  border: 1px solid var(--color-primary-border);
+  border-radius: var(--radius-button);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-hover);
   font-size: 12px;
 }
 
+.notify-config__feedback--warning {
+  border-color: var(--color-warning-soft-border);
+  background: var(--color-warning-soft);
+  color: var(--color-warning-soft-text);
+}
+
+.notify-config__feedback--error,
 .notify-config__error {
-  border-color: rgba(229, 50, 47, 0.24);
-  background: rgba(229, 50, 47, 0.06);
-  color: var(--color-danger);
+  border-color: var(--color-danger-soft-border);
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
 }
 
 .notify-card {
@@ -779,7 +864,7 @@ function statusName(status) {
 }
 
 .notify-card__index {
-  color: #c5ccd5;
+  color: var(--color-disabled);
   font-family: var(--font-display);
   font-size: 26px;
   font-weight: 700;
@@ -797,8 +882,8 @@ function statusName(status) {
   padding: 0 20px;
   background: var(--color-surface-muted);
   color: var(--color-recovered);
-  font-size: 11px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   text-align: center;
 }
 
@@ -812,7 +897,7 @@ function statusName(status) {
   margin-top: 2px;
   color: var(--color-disabled);
   font-family: var(--font-mono);
-  font-size: 8px;
+  font-size: 10px;
   letter-spacing: 0.5px;
 }
 
@@ -827,13 +912,26 @@ function statusName(status) {
 .notify-test input,
 .group-editor input {
   min-height: 38px;
-  border: 1px solid var(--color-border);
-  border-radius: 9px;
+  border: 1px solid var(--color-input-border);
+  border-radius: var(--radius-control);
   outline: none;
-  background: #f9fafb;
+  background: var(--color-surface-muted);
   color: var(--color-ink);
   font: inherit;
   font-size: 12px;
+}
+
+.matrix-table__row select:focus,
+.notify-test select:focus,
+.notify-test input:focus,
+.group-editor input:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-ring);
+}
+
+.matrix-table__row select:disabled {
+  color: var(--color-disabled);
+  cursor: not-allowed;
 }
 
 .matrix-table__row select {
@@ -871,10 +969,10 @@ function statusName(status) {
   justify-self: center;
   padding: 2px;
   border: 0;
-  border-radius: 20px;
-  background: #d8dde4;
+  border-radius: var(--radius-pill);
+  background: var(--color-input-border);
   cursor: pointer;
-  transition: background 0.15s ease;
+  transition: background var(--transition-fast);
 }
 
 .matrix-toggle span {
@@ -883,7 +981,12 @@ function statusName(status) {
   border-radius: 50%;
   background: var(--color-surface);
   box-shadow: 0 1px 3px rgba(20, 32, 50, 0.18);
-  transition: transform 0.15s ease;
+  transition: transform var(--transition-fast);
+}
+
+.matrix-toggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .matrix-toggle--on {
@@ -905,8 +1008,13 @@ function statusName(status) {
 }
 
 .notify-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 10px;
   padding: 32px 20px;
-  color: var(--color-muted);
+  color: var(--color-faint);
   font-size: 12px;
   text-align: center;
 }
@@ -914,8 +1022,8 @@ function statusName(status) {
 .group-card {
   overflow: hidden;
   border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: #fbfcfd;
+  border-radius: var(--radius-panel);
+  background: var(--color-surface-muted);
 }
 
 .group-card + .group-card {
@@ -938,7 +1046,7 @@ function statusName(status) {
 
 .group-card > header span {
   color: var(--color-muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .group-card__actions {
@@ -951,11 +1059,21 @@ function statusName(status) {
 .group-editor__remove {
   border: 0;
   background: transparent;
-  color: var(--color-info);
+  color: var(--color-primary-hover);
   cursor: pointer;
   font: inherit;
   font-size: 11px;
   font-weight: 700;
+}
+
+.group-card__actions button {
+  min-height: 34px;
+  border-radius: var(--radius-tag);
+  padding: 0 8px;
+}
+
+.group-card__actions button:hover {
+  background: var(--color-primary-soft);
 }
 
 .group-card__actions button:last-child,
@@ -970,7 +1088,7 @@ function statusName(status) {
   gap: 8px;
   min-height: 38px;
   padding: 0 12px;
-  border-top: 1px solid #f1f3f6;
+  border-top: 1px solid var(--color-divider);
   font-size: 11px;
 }
 
@@ -1021,18 +1139,18 @@ function statusName(status) {
   min-height: 30px;
   padding: 0 10px;
   border: 1px solid var(--color-border);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: var(--color-surface);
   color: var(--color-muted);
   cursor: pointer;
   font: inherit;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .template-levels button.active,
 .template-kinds button.active {
   border-color: var(--color-primary);
-  background: rgba(15, 157, 143, 0.08);
+  background: var(--color-primary-soft);
   color: var(--color-primary);
   font-weight: 700;
 }
@@ -1042,7 +1160,7 @@ function statusName(status) {
   margin: 12px 16px;
   padding: 16px;
   border: 1px solid #26374c;
-  border-radius: 10px;
+  border-radius: var(--radius-panel);
   overflow-x: auto;
   background: var(--color-sidebar);
   color: #dce8f3;
@@ -1056,7 +1174,7 @@ function statusName(status) {
   margin: 0;
   padding: 0 16px 16px;
   color: var(--color-muted);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.6;
 }
 
@@ -1088,7 +1206,7 @@ function statusName(status) {
   padding: 0 20px 16px;
   color: var(--color-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .group-editor {
@@ -1116,7 +1234,7 @@ function statusName(status) {
   display: block;
   margin-top: 3px;
   color: var(--color-muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .group-editor__members-head .group-editor__limit {
@@ -1136,8 +1254,8 @@ function statusName(status) {
   gap: 7px;
   padding: 8px;
   border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: #f9fafb;
+  border-radius: var(--radius-panel);
+  background: var(--color-surface-muted);
 }
 
 .group-editor__member + .group-editor__member {
@@ -1155,7 +1273,7 @@ function statusName(status) {
   align-items: center;
   gap: 4px;
   color: var(--color-muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .group-editor__enabled input {
@@ -1170,6 +1288,42 @@ function statusName(status) {
   margin: 0;
   color: var(--color-danger);
   font-size: 11px;
+}
+
+.group-remove {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.group-remove__target {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  padding: 12px 14px;
+  background: var(--color-surface-muted);
+}
+
+.group-remove__target strong {
+  font-size: 14px;
+}
+
+.group-remove__target span {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.group-remove__note {
+  margin: 0;
+  border: 1px solid var(--color-danger-soft-border);
+  border-radius: var(--radius-control);
+  padding: 8px 12px;
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
+  font-size: 12px;
 }
 
 @media (max-width: 1180px) {

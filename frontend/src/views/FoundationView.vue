@@ -1,13 +1,16 @@
 <script setup>
+import { storeToRefs } from "pinia";
 import { computed, onBeforeUnmount, ref } from "vue";
 
 import { StatusDot, UiTag } from "../components/base/index.js";
 import { moreNavigation } from "../components/shell/navigation.js";
 import { useAuthStore } from "../stores/auth.js";
+import { useInterfaceStore } from "../stores/interface.js";
 
 defineOptions({ name: "FoundationView" });
 
 const authStore = useAuthStore();
+const { activeAlarmCount } = storeToRefs(useInterfaceStore());
 const desktopToast = ref("");
 let desktopToastTimer = null;
 
@@ -44,6 +47,10 @@ onBeforeUnmount(() => window.clearTimeout(desktopToastTimer));
             <strong>{{ item.label }}</strong>
             <small>{{ item.titleEn }}</small>
           </span>
+          <b
+            v-if="item.name === 'alarms' && activeAlarmCount"
+            class="more-view__badge"
+          >{{ activeAlarmCount }}</b>
           <i>›</i>
         </RouterLink>
       </div>
@@ -154,16 +161,31 @@ onBeforeUnmount(() => window.clearTimeout(desktopToastTimer));
 }
 
 .more-view__item i {
-  color: #c4ccd6;
+  color: var(--color-disabled);
   font-size: 18px;
   font-style: normal;
+}
+
+.more-view__badge {
+  display: flex;
+  min-width: 20px;
+  height: 20px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  padding: 0 6px;
+  background: var(--color-danger);
+  color: var(--color-on-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .more-view__item--desktop {
   width: 100%;
   border: 0;
   background: transparent;
-  color: var(--color-muted);
   cursor: pointer;
   text-align: left;
 }
@@ -209,7 +231,7 @@ onBeforeUnmount(() => window.clearTimeout(desktopToastTimer));
 
 .more-view__toast {
   position: fixed;
-  z-index: 50;
+  z-index: var(--z-toast);
   right: 16px;
   bottom: 84px;
   left: 16px;

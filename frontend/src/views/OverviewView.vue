@@ -2,13 +2,14 @@
 import { computed } from "vue";
 import { useRouter } from "vue-router";
 
+import { CHART_COLORS } from "../charts/chartTokens.js";
 import StatusDot from "../components/base/StatusDot.vue";
 import TrendChart from "../components/base/TrendChart.vue";
 import UiButton from "../components/base/UiButton.vue";
 import UiCard from "../components/base/UiCard.vue";
 import UiTag from "../components/base/UiTag.vue";
 import { useOverviewStore } from "../stores/overview.js";
-import { healthColor, LEVEL_META } from "../utils/alarmMeta.js";
+import { LEVEL_META } from "../utils/alarmMeta.js";
 import { useMobileRefresh } from "../utils/mobileGestures.js";
 import { formatShanghaiTime } from "../utils/time.js";
 
@@ -91,11 +92,13 @@ const desktopKpis = computed(() => {
       unit: "%",
       sub: `正常 ${data.devices.online} · 中断 ${data.devices.offline}`,
       color: "var(--color-ink)",
-      dot: healthColor(deviceOnlineRate.value),
+      dot: healthTone(deviceOnlineRate.value),
     },
   ];
 });
-const mobileKpis = computed(() => desktopKpis.value.slice(1, 5));
+// 移动端与桌面同 5 卡(2-2-1 网格):首卡"活动告警"红卡是移动端唯一的
+// 告警入口卡,对齐原型密度(desktopKpis[0] 自带跳转告警中心)。
+const mobileKpis = computed(() => desktopKpis.value);
 const deviceOnlineRate = computed(() => {
   const devices = snapshot.value?.devices;
   return devices?.total
@@ -111,15 +114,15 @@ const trendOption = computed(() => {
     legend: {
       right: 0,
       top: 0,
-      textStyle: { color: "#64708a", fontSize: 10 },
+      textStyle: { color: CHART_COLORS.muted, fontSize: 10 },
     },
     xAxis: {
       type: "category",
       boundaryGap: false,
       data: rows.map(({ ts }) => formatShanghaiTime(new Date(ts * 1_000))),
-      axisLine: { lineStyle: { color: "#e4e8ee" } },
+      axisLine: { lineStyle: { color: CHART_COLORS.border } },
       axisLabel: {
-        color: "#9aa4b2",
+        color: CHART_COLORS.faint,
         fontFamily: "JetBrains Mono",
         fontSize: 10,
         interval: 5,
@@ -129,11 +132,11 @@ const trendOption = computed(() => {
       type: "value",
       minInterval: 1,
       axisLabel: {
-        color: "#9aa4b2",
+        color: CHART_COLORS.faint,
         fontFamily: "JetBrains Mono",
         fontSize: 10,
       },
-      splitLine: { lineStyle: { color: "#f0f2f5" } },
+      splitLine: { lineStyle: { color: CHART_COLORS.divider } },
     },
     series: levelDefinitions.map((item) => ({
       name: item.name,
@@ -154,18 +157,26 @@ const trendLabel = computed(() => {
   return `近 24 小时告警趋势，共 ${total ?? 0} 条`;
 });
 
+// healthColor 的 DOM var() 形态(alarmMeta 双形态约定;阈值与 hex 版一致:
+// >=95 绿 / >=85 黄 / 其余红)。本视图全部消费方都是 DOM 内联样式。
+function healthTone(status) {
+  if (status >= 95) return "var(--color-success)";
+  if (status >= 85) return "var(--color-warning)";
+  return "var(--color-danger)";
+}
+
 function subsystemStyle(subsystem) {
   return {
     "--health": `${subsystem.health * 3.6}deg`,
-    "--health-color": healthColor(subsystem.health),
+    "--health-color": healthTone(subsystem.health),
   };
 }
 
 function alarmStatus(alarm) {
   if (alarm.manual_closed) return "已关闭";
   if (alarm.recovered) return "已恢复";
-  if (alarm.acked) return "已受理";
-  return "未受理";
+  if (alarm.acked) return "已确认";
+  return "未确认";
 }
 
 function alarmStatusTone(alarm) {
@@ -376,11 +387,19 @@ useMobileRefresh(() => store.manualRefresh());
       </section>
 
       <section class="overview-mobile__kpis">
-        <article v-for="kpi in mobileKpis" :key="kpi.label">
+        <component
+          v-for="kpi in mobileKpis"
+          :key="kpi.label"
+          :is="kpi.action ? 'button' : 'article'"
+          :type="kpi.action ? 'button' : undefined"
+          class="overview-mobile__kpi"
+          :class="{ 'overview-mobile__kpi--passive': !kpi.action }"
+          @click="kpi.action?.()"
+        >
           <span>{{ kpi.label }}<i :style="{ background: kpi.dot }" /></span>
           <strong :style="{ color: kpi.color }">{{ kpi.value }}<small>{{ kpi.unit }}</small></strong>
           <p>{{ kpi.sub }}</p>
-        </article>
+        </component>
       </section>
 
       <UiCard title="子系统健康度">
@@ -393,9 +412,9 @@ useMobileRefresh(() => store.manualRefresh());
             <p>
               <strong>{{ subsystem.name }}</strong>
               <span>告警 {{ subsystem.active_alarms }}</span>
-              <b :style="{ color: healthColor(subsystem.health) }">{{ subsystem.health }}%</b>
+              <b :style="{ color: healthTone(subsystem.health) }">{{ subsystem.health }}%</b>
             </p>
-            <i><b :style="{ width: `${subsystem.health}%`, background: healthColor(subsystem.health) }" /></i>
+            <i><b :style="{ width: `${subsystem.health}%`, background: healthTone(subsystem.health) }" /></i>
           </article>
         </div>
       </UiCard>
@@ -431,7 +450,7 @@ useMobileRefresh(() => store.manualRefresh());
 <style scoped>
 .overview-desktop {
   display: flex;
-  min-width: 900px;
+  min-width: 920px;
   flex-direction: column;
   gap: 20px;
   padding: 24px 26px;
@@ -457,6 +476,19 @@ useMobileRefresh(() => store.manualRefresh());
 
 .overview-kpi--passive {
   cursor: default;
+}
+
+/* 可点击 KPI 卡(活动告警/在线设备):交互反馈与 UiCard--interactive 一致;
+   键盘焦点由 base.css 全局 :focus-visible outline 承载 */
+.overview-kpi:not(.overview-kpi--passive) {
+  transition:
+    border-color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.overview-kpi:not(.overview-kpi--passive):hover {
+  border-color: var(--color-primary-border);
+  box-shadow: var(--shadow-hover);
 }
 
 .overview-kpi__label {
@@ -510,8 +542,8 @@ useMobileRefresh(() => store.manualRefresh());
 .overview-subsystem__ring {
   position: relative;
   display: grid;
-  width: 84px;
-  height: 84px;
+  width: 90px;
+  height: 90px;
   place-items: center;
   margin: 0 auto;
   border-radius: 50%;
@@ -562,9 +594,14 @@ useMobileRefresh(() => store.manualRefresh());
   align-items: center;
   gap: 12px;
   border: 0;
+  border-radius: var(--radius-control);
   padding: 0;
   background: transparent;
   cursor: pointer;
+}
+
+.overview-level:hover {
+  background: var(--color-row-hover);
 }
 
 .overview-level > span {
@@ -590,7 +627,7 @@ useMobileRefresh(() => store.manualRefresh());
   justify-content: flex-end;
   border-radius: 6px;
   padding-right: 8px;
-  color: #fff;
+  color: var(--color-on-primary);
   font-family: var(--font-mono);
   font-size: 12px;
   font-style: normal;
@@ -651,7 +688,7 @@ useMobileRefresh(() => store.manualRefresh());
 }
 
 .overview-alarm:hover {
-  background: var(--color-surface-muted);
+  background: var(--color-row-hover);
 }
 
 .overview-alarm__copy {
@@ -707,10 +744,10 @@ useMobileRefresh(() => store.manualRefresh());
   align-items: center;
   justify-content: center;
   gap: 8px;
-  border-bottom: 1px solid rgba(230, 154, 0, 0.24);
+  border-bottom: 1px solid var(--color-warning-soft-border);
   padding: 8px 16px;
-  background: #fff8e8;
-  color: #8a6200;
+  background: var(--color-warning-soft);
+  color: var(--color-warning-soft-text);
   font-size: 12px;
 }
 
@@ -750,7 +787,7 @@ useMobileRefresh(() => store.manualRefresh());
   .overview-mobile__hero {
     border-radius: 18px;
     padding: 18px 20px;
-    background: linear-gradient(135deg, #0d1526, #17263f);
+    background: linear-gradient(135deg, var(--color-sidebar), var(--color-sidebar-raised));
     color: var(--color-sidebar-strong);
   }
 
@@ -815,14 +852,19 @@ useMobileRefresh(() => store.manualRefresh());
     gap: 10px;
   }
 
-  .overview-mobile__kpis article {
+  .overview-mobile__kpi {
     border: 1px solid var(--color-border);
     border-radius: var(--radius-card);
     padding: 13px 15px;
     background: var(--color-surface);
+    text-align: left;
   }
 
-  .overview-mobile__kpis article > span {
+  .overview-mobile__kpi:not(.overview-mobile__kpi--passive) {
+    cursor: pointer;
+  }
+
+  .overview-mobile__kpi > span {
     display: flex;
     align-items: center;
     justify-content: space-between;

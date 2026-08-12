@@ -125,21 +125,19 @@ onBeforeUnmount(() => {
         <strong>实时事件</strong>
         <div>
           <div class="bigscreen-shell__ticker-track">
-            <span>
-              <template
+            <span class="bigscreen-shell__ticker-group">
+              <span
                 v-for="(item, index) in tickerItems"
                 :key="`primary-${index}`"
+                >{{ item }}</span
               >
-                {{ item }}<i aria-hidden="true">·</i>
-              </template>
             </span>
-            <span aria-hidden="true">
-              <template
+            <span class="bigscreen-shell__ticker-group" aria-hidden="true">
+              <span
                 v-for="(item, index) in tickerItems"
                 :key="`copy-${index}`"
+                >{{ item }}</span
               >
-                {{ item }}<i>·</i>
-              </template>
             </span>
           </div>
         </div>
@@ -199,7 +197,7 @@ onBeforeUnmount(() => {
 
 .bigscreen-shell__brand h1 {
   margin: 0;
-  color: #eaf4ff;
+  color: var(--color-sidebar-strong);
   font-size: 23px;
   font-weight: 700;
   letter-spacing: 0.5px;
@@ -207,7 +205,7 @@ onBeforeUnmount(() => {
 
 .bigscreen-shell__brand p {
   margin: 3px 0 0;
-  color: #6f8ba3;
+  color: var(--color-on-dark-faint);
   font-family: var(--font-mono);
   font-size: 12px;
   letter-spacing: 1.5px;
@@ -232,7 +230,7 @@ onBeforeUnmount(() => {
 }
 
 .bigscreen-shell__connections strong {
-  color: #eaf4ff;
+  color: var(--color-sidebar-strong);
   font-family: var(--font-mono);
   font-size: 13px;
   font-weight: 500;
@@ -271,7 +269,7 @@ onBeforeUnmount(() => {
 }
 
 .bigscreen-shell__clock strong {
-  color: #eaf4ff;
+  color: var(--color-sidebar-strong);
   font-family: var(--font-display);
   font-size: 27px;
   letter-spacing: 1px;
@@ -280,7 +278,7 @@ onBeforeUnmount(() => {
 
 .bigscreen-shell__clock span {
   margin-top: 3px;
-  color: #8aa6bd;
+  color: var(--color-on-dark-text);
   font-size: 12px;
 }
 
@@ -342,12 +340,9 @@ onBeforeUnmount(() => {
   animation: dv-ticker 34s linear infinite;
 }
 
-.bigscreen-shell__ticker-track > span {
+.bigscreen-shell__ticker-group {
+  display: inline-flex;
+  gap: 46px;
   padding-right: 46px;
-}
-
-.bigscreen-shell__ticker i {
-  margin: 0 46px;
-  font-style: normal;
 }
 </style>

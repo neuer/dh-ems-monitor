@@ -6,6 +6,7 @@ import {
   formatPointValue,
   seriesStatistics,
 } from "../api/device.js";
+import { seriesColor } from "../charts/chartTokens.js";
 import { buildPointChartOption } from "../charts/pointChart.js";
 import StatusDot from "../components/base/StatusDot.vue";
 import TrendChart from "../components/base/TrendChart.vue";
@@ -121,10 +122,26 @@ function statistics(point) {
     : { min: "—", max: "—", average: "—" };
 }
 
-function chartOption(point) {
+// 系列调色板按 selectedPointIds 索引取色:chip 圆点、卡片大值、
+// 曲线/面积三处同色联动(原型 trend 屏形态)。ECharts 用 seriesColor
+// hex;DOM 用同序 var() 形态,跟随 tokens 主题(双形态约定同 alarmMeta)。
+const SERIES_VARS = [
+  "var(--color-primary)",
+  "var(--color-orange)",
+  "var(--color-info)",
+  "var(--color-danger)",
+  "var(--point-type-di-color)",
+  "var(--level-4)",
+];
+
+function seriesVar(index) {
+  return SERIES_VARS[index % SERIES_VARS.length];
+}
+
+function chartOption(point, index) {
   const series = store.seriesByPoint[point.resource_id];
   return series
-    ? buildPointChartOption(point, series)
+    ? buildPointChartOption(point, series, { color: seriesColor(index) })
     : {
         xAxis: { type: "time", show: false },
         yAxis: { type: "value", show: false },
@@ -132,10 +149,10 @@ function chartOption(point) {
       };
 }
 
-function pointColor(point) {
-  if (point.spot_type === 2) return "var(--point-type-di-color)";
-  if (point.spot_type === 3) return "var(--color-info)";
-  return "var(--color-primary)";
+// 未选中的 chip 没有系列序号,圆点用中性色;选中后即得调色板色。
+function chipDotColor(point) {
+  const index = store.selectedPointIds.indexOf(point.resource_id);
+  return index === -1 ? "var(--color-faint)" : seriesVar(index);
 }
 
 async function queueExport() {
@@ -309,7 +326,7 @@ onBeforeUnmount(() => {
             "
             @click="togglePoint(point.resource_id)"
           >
-            <i :style="{ background: pointColor(point) }" />
+            <i :style="{ background: chipDotColor(point) }" />
             {{ point.name }}
           </button>
         </div>
@@ -344,7 +361,7 @@ onBeforeUnmount(() => {
       </div>
       <div v-else class="trend-grid">
         <article
-          v-for="point in selectedPoints"
+          v-for="(point, index) in selectedPoints"
           :key="point.resource_id"
           class="trend-card"
         >
@@ -355,14 +372,14 @@ onBeforeUnmount(() => {
             </div>
             <div
               class="trend-card__value"
-              :class="`point-value--${pointValue(point).tone}`"
+              :style="{ color: seriesVar(index) }"
             >
               {{ pointValue(point).display }}
               <small>{{ pointValue(point).unit }}</small>
             </div>
           </div>
           <TrendChart
-            :option="chartOption(point)"
+            :option="chartOption(point, index)"
             :loading="store.loading"
             :empty="
               !store.seriesByPoint[point.resource_id]?.points.length
@@ -371,8 +388,8 @@ onBeforeUnmount(() => {
             :height="150"
           />
           <div class="trend-card__legend">
-            <span><i :style="{ borderColor: pointColor(point) }" />实时 / 聚合</span>
-            <span><i class="dashed" :style="{ borderColor: pointColor(point) }" />补数 / 初始化</span>
+            <span><i :style="{ borderColor: seriesVar(index) }" />实时 / 聚合</span>
+            <span><i class="dashed" :style="{ borderColor: seriesVar(index) }" />补数 / 初始化</span>
           </div>
           <div class="trend-card__stats">
             <span>最高 <b>{{ statistics(point).max }}</b></span>
@@ -433,7 +450,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-control);
   padding: 0 32px 0 10px;
-  background: #fff;
+  background: var(--color-surface);
   color: var(--color-ink-secondary);
   font-size: 13px;
 }
@@ -451,7 +468,7 @@ onBeforeUnmount(() => {
   min-height: 34px;
   flex: none;
   border: 1px solid var(--color-border);
-  background: #fff;
+  background: var(--color-surface);
   color: var(--color-ink-secondary);
   cursor: pointer;
   font-size: 13px;
@@ -486,7 +503,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--color-primary);
   border-radius: var(--radius-control);
   padding: 0 12px;
-  background: #fff;
+  background: var(--color-surface);
   color: var(--color-primary);
   cursor: pointer;
   font-size: 12px;
@@ -562,7 +579,7 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-control);
   padding: 0 16px;
   background: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-primary);
   cursor: pointer;
   font-size: 13px;
   font-weight: 600;
@@ -591,10 +608,10 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   margin-bottom: 14px;
-  border: 1px solid rgba(229, 50, 47, 0.24);
-  border-radius: var(--radius-control);
+  border: 1px solid var(--color-danger-soft-border);
+  border-radius: var(--radius-button);
   padding: 10px 12px;
-  background: rgba(229, 50, 47, 0.06);
+  background: var(--color-danger-soft);
   color: var(--color-error-text);
   font-size: 13px;
 }
@@ -666,14 +683,12 @@ onBeforeUnmount(() => {
 .trend-card__stats {
   display: flex;
   gap: 20px;
-  color: var(--color-muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
 }
 
 .trend-card__legend {
   margin-top: 4px;
   color: var(--color-faint);
+  font-family: var(--font-mono);
   font-size: 10px;
 }
 
@@ -691,10 +706,13 @@ onBeforeUnmount(() => {
 
 .trend-card__stats {
   margin-top: 8px;
+  color: var(--color-muted);
+  font-size: 13px;
 }
 
 .trend-card__stats b {
   color: var(--color-ink);
+  font-weight: 600;
 }
 
 @media (max-width: 920px) {
@@ -804,10 +822,6 @@ onBeforeUnmount(() => {
 
   .trend-card__heading {
     align-items: flex-start;
-  }
-
-  .trend-card__value {
-    font-size: 26px;
   }
 
   .trend-card :deep(.trend-chart) {

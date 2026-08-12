@@ -934,14 +934,16 @@ describe("prototype-preserving realtime and trend views", () => {
       "/trends?device=dev-1&point=point-ai",
     );
 
+    const trendChartStub = {
+      name: "TrendChart",
+      props: ["ariaLabel", "option"],
+      template: "<div data-chart>{{ ariaLabel }}</div>",
+    };
     const wrapper = mount(TrendView, {
       global: {
         plugins: [pinia, router],
         stubs: {
-          TrendChart: {
-            props: ["ariaLabel"],
-            template: "<div data-chart>{{ ariaLabel }}</div>",
-          },
+          TrendChart: trendChartStub,
         },
       },
     });
@@ -958,6 +960,28 @@ describe("prototype-preserving realtime and trend views", () => {
     expect(wrapper.text()).toContain("最高");
     expect(wrapper.text()).toContain("最低");
     expect(wrapper.text()).toContain("均值");
+
+    // 系列调色板按 selectedPointIds 索引取色:chip 圆点、卡大值、
+    // 曲线三处同色;未选中的 chip 圆点为中性色。
+    const chips = wrapper.findAll(".trend-chips button");
+    const aiChip = chips.find((chip) => chip.text().includes("输出负载率"));
+    const diChip = chips.find((chip) => chip.text().includes("旁路状态"));
+    const aoChip = chips.find((chip) => chip.text().includes("设定温度"));
+    expect(aiChip.find("i").attributes("style")).toContain(
+      "var(--color-primary)",
+    );
+    expect(diChip.find("i").attributes("style")).toContain(
+      "var(--color-orange)",
+    );
+    expect(aoChip.find("i").attributes("style")).toContain(
+      "var(--color-faint)",
+    );
+    const values = wrapper.findAll(".trend-card__value");
+    expect(values[0].attributes("style")).toContain("var(--color-primary)");
+    expect(values[1].attributes("style")).toContain("var(--color-orange)");
+    const charts = wrapper.findAllComponents(trendChartStub);
+    expect(charts[0].props("option").color).toEqual(["#0f9d8f"]);
+    expect(charts[1].props("option").color).toEqual(["#f5701a"]);
 
     wrapper.unmount();
     expect(stop).toHaveBeenCalledOnce();

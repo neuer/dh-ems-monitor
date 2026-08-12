@@ -72,7 +72,10 @@ async function logout() {
           >
             <NavIcon :name="item.icon" :size="17" />
             <span>{{ item.label }}</span>
-            <span v-if="item.badge === 'alarms'" class="desktop-shell__badge">
+            <span
+              v-if="item.badge === 'alarms' && activeAlarmCount"
+              class="desktop-shell__badge"
+            >
               {{ activeAlarmCount }}
             </span>
           </RouterLink>
@@ -223,7 +226,7 @@ async function logout() {
   border-radius: var(--radius-pill);
   padding: 1px 7px;
   background: var(--color-danger);
-  color: #fff;
+  color: var(--color-on-primary);
   font-family: var(--font-mono);
   font-size: 11px;
   text-align: center;
@@ -247,7 +250,7 @@ async function logout() {
   justify-content: center;
   border-radius: 50%;
   background: linear-gradient(135deg, var(--color-primary), var(--color-info));
-  color: #fff;
+  color: var(--color-on-primary);
   font-size: 12px;
   font-weight: 700;
 }

@@ -379,6 +379,14 @@ function statusName(alarm) {
   if (alarm.silenced) return "已静默";
   return alarm.acked ? "已确认" : "未确认";
 }
+
+// 移动告警卡时间含秒（原型 HH:mm:ss）；跨天保留日期（MM-DD HH:mm:ss）
+function mobileCardTime(value) {
+  const full = formatShanghaiDateTime(value);
+  if (full === "—") return full;
+  const today = formatShanghaiDateTime(Date.now()).slice(0, 10);
+  return full.slice(0, 10) === today ? full.slice(11) : full.slice(5);
+}
 </script>
 
 <template>
@@ -437,10 +445,8 @@ function statusName(alarm) {
           type="button"
           class="level-filter"
           :class="{ 'level-filter--active': levelActive(level.value) }"
-          :style="{ '--level-color': level.colorVar }"
           @click="selectLevel(level.value)"
         >
-          <i aria-hidden="true" />
           {{ level.label }}
           <span>{{ store.countsError ? "–" : store.counts.level[level.value] }}</span>
         </button>
@@ -568,7 +574,12 @@ function statusName(alarm) {
               {{ eventTypeName(alarm.event_type) }}
             </span>
             <time :datetime="alarm.last_occur_at || alarm.event_time">
-              {{ formatShanghaiTick(alarm.last_occur_at || alarm.event_time, COMPACT_SPAN_MS) }}
+              <span class="alarm-time--desktop">
+                {{ formatShanghaiTick(alarm.last_occur_at || alarm.event_time, COMPACT_SPAN_MS) }}
+              </span>
+              <span class="alarm-time--mobile">
+                {{ mobileCardTime(alarm.last_occur_at || alarm.event_time) }}
+              </span>
             </time>
             <span class="alarm-copy">
               <strong>{{ alarmContent(alarm) }}</strong>
@@ -659,7 +670,11 @@ function statusName(alarm) {
         </div>
       </section>
 
-      <nav class="alarm-pagination" aria-label="活动告警分页">
+      <nav
+        v-if="store.total > 0"
+        class="alarm-pagination"
+        aria-label="活动告警分页"
+      >
         <span>
           第 <b>{{ store.page }}</b> / {{ store.pageCount }} 页
           · 共 {{ store.total }} 条
@@ -1089,7 +1104,7 @@ function statusName(alarm) {
   display: flex;
   height: 100%;
   min-height: 0;
-  min-width: 900px;
+  min-width: 920px;
   animation: dv-fade 300ms ease;
 }
 
@@ -1105,7 +1120,7 @@ function statusName(alarm) {
 .alarm-mobile-search,
 .alarm-mobile-sheet,
 .alarm-mobile-type,
-.alarm-copy__mobile {
+.alarm-time--mobile {
   display: none;
 }
 
@@ -1137,16 +1152,9 @@ function statusName(alarm) {
 }
 
 .level-filter--active {
-  border-color: var(--color-primary-border);
-  background: var(--color-primary-soft);
-  color: var(--color-primary-hover);
-}
-
-.level-filter i {
-  width: 3px;
-  height: 15px;
-  border-radius: 2px;
-  background: var(--level-color);
+  border-color: var(--color-sidebar);
+  background: var(--color-sidebar);
+  color: var(--color-on-dark-accent);
 }
 
 .level-filter span,
@@ -1178,10 +1186,7 @@ function statusName(alarm) {
   flex: 1;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-card);
   background: var(--color-surface);
-  box-shadow: var(--shadow-card);
 }
 
 .alarm-grid {
@@ -1274,8 +1279,7 @@ function statusName(alarm) {
   background: var(--color-border-light);
 }
 
-.alarm-level-tag,
-.alarm-status {
+.alarm-level-tag {
   border-radius: var(--radius-tag);
   padding: 3px 0;
   font-size: 11px;
@@ -1301,6 +1305,11 @@ function statusName(alarm) {
   white-space: nowrap;
 }
 
+/* 须压过 .alarm-copy small 的 display:block，否则移动端副行会在桌面漏出 */
+.alarm-copy small.alarm-copy__mobile {
+  display: none;
+}
+
 .alarm-copy strong {
   font-size: 14px;
 }
@@ -1316,25 +1325,29 @@ function statusName(alarm) {
   color: var(--color-ink);
   font-family: var(--font-mono);
   font-size: 13px;
+  font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .alarm-status {
   border-radius: var(--radius-pill);
+  padding: 3px 0;
   background: var(--level-1-soft);
   color: var(--color-danger);
+  font-size: 11px;
   font-weight: 600;
+  text-align: center;
 }
 
 .alarm-status--acked {
-  background: rgba(15, 157, 143, 0.12);
+  background: var(--color-primary-soft);
   color: var(--color-primary);
 }
 
 .alarm-status--silenced {
-  background: rgba(138, 148, 163, 0.14);
-  color: #7b8491;
+  background: var(--color-recovered-soft);
+  color: var(--color-recovered);
 }
 
 .alarm-actions {
@@ -1445,9 +1458,9 @@ function statusName(alarm) {
 }
 
 .alarm-pagination button.alarm-pagination__page--active {
-  border-color: var(--color-primary);
-  background: var(--color-primary);
-  color: #fff;
+  border-color: var(--color-sidebar);
+  background: var(--color-sidebar);
+  color: var(--color-on-primary);
 }
 
 .alarm-detail {
@@ -1628,7 +1641,7 @@ function statusName(alarm) {
 
 .alarm-detail__silence {
   min-height: 40px;
-  border: 1px solid #a8ded8;
+  border: 1px solid var(--color-primary-border);
   border-radius: var(--radius-button);
   background: var(--color-primary-soft);
   color: var(--color-primary-hover);
@@ -1666,7 +1679,7 @@ function statusName(alarm) {
 
 .ack-note textarea:focus {
   border-color: var(--color-primary);
-  box-shadow: 0 0 0 3px rgba(15, 157, 143, 0.14);
+  box-shadow: 0 0 0 3px var(--color-primary-ring);
 }
 
 .ack-note small {
@@ -1782,7 +1795,7 @@ function statusName(alarm) {
   .alarm-mobile-search:focus-within {
     border-color: var(--color-primary-border);
     background: var(--color-surface);
-    box-shadow: 0 0 0 3px rgba(15, 157, 143, 0.1);
+    box-shadow: 0 0 0 3px var(--color-primary-ring);
   }
 
   .alarm-mobile-search svg {
@@ -1818,6 +1831,7 @@ function statusName(alarm) {
     font-size: 20px;
   }
 
+  /* 移动端有意保持 状态行上、级别行下（原型移动屏顺序），与桌面模板相反 */
   .alarm-status-toolbar {
     order: 1;
   }
@@ -1856,6 +1870,7 @@ function statusName(alarm) {
     flex: none;
   }
 
+  .alarm-status-toolbar__label,
   .alarm-status-toolbar__spacer {
     display: none;
   }
@@ -1896,7 +1911,7 @@ function statusName(alarm) {
     border-radius: var(--radius-panel);
     padding: 13px 14px;
     background: var(--color-surface);
-    box-shadow: 0 1px 2px rgba(20, 32, 50, 0.04);
+    box-shadow: var(--shadow-card);
   }
 
   .alarm-row::before {
@@ -1916,6 +1931,15 @@ function statusName(alarm) {
   .alarm-row time {
     grid-area: 1 / 3;
     align-self: center;
+    color: var(--color-faint);
+  }
+
+  .alarm-time--desktop {
+    display: none;
+  }
+
+  .alarm-time--mobile {
+    display: inline;
   }
 
   .alarm-copy {
@@ -1937,11 +1961,11 @@ function statusName(alarm) {
     font-size: 15px;
   }
 
-  .alarm-copy__desktop {
+  .alarm-copy small.alarm-copy__desktop {
     display: none;
   }
 
-  .alarm-copy .alarm-copy__mobile {
+  .alarm-copy small.alarm-copy__mobile {
     display: block;
     color: var(--color-muted);
   }
@@ -1976,13 +2000,13 @@ function statusName(alarm) {
     text-align: center;
   }
 
+  .alarm-pagination__number {
+    display: none;
+  }
+
   .alarm-pagination button {
     min-width: 44px;
     min-height: 44px;
-  }
-
-  .alarm-pagination__number {
-    display: none;
   }
 
   .alarm-detail {
@@ -2012,7 +2036,7 @@ function statusName(alarm) {
     gap: 8px;
     padding: env(safe-area-inset-top) 14px 10px 8px;
     background: var(--color-sidebar);
-    color: #fff;
+    color: var(--color-on-primary);
   }
 
   .alarm-mobile-sheet__header button {
@@ -2020,7 +2044,7 @@ function statusName(alarm) {
     height: 44px;
     border: 0;
     background: transparent;
-    color: #fff;
+    color: var(--color-on-primary);
     cursor: pointer;
     font-size: 36px;
     line-height: 1;

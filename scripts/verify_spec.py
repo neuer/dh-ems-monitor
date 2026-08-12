@@ -73,7 +73,10 @@ def ensure_read_only_scope() -> None:
         if not source_root.exists():
             continue
         for path in source_root.rglob("*"):
-            if not path.is_file() or any(part in {".venv", "node_modules", "dist"} for part in path.parts):
+            if not path.is_file() or any(
+                part in {".venv", "node_modules", "dist", ".polish"}
+                for part in path.parts
+            ):
                 continue
             try:
                 text = path.read_text(encoding="utf-8")

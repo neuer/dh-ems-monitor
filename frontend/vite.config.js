@@ -15,7 +15,9 @@ export default defineConfig({
   server: {
     proxy: {
       "/api": {
-        target: "http://api:8000",
+        // 容器内 dev 默认指向 compose 服务名;宿主机直跑 `npm run dev` 时
+        // 用 VITE_API_TARGET 指向暴露的 API 端口(如 http://127.0.0.1:38000)。
+        target: process.env.VITE_API_TARGET || "http://api:8000",
         changeOrigin: true,
         ws: true,
       },

@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
 
 import { getSessionToken } from "../api/session.js";
+import UiButton from "../components/base/UiButton.vue";
 import BrandMark from "../components/shell/BrandMark.vue";
 import { useAuthStore } from "../stores/auth.js";
 
@@ -86,9 +87,15 @@ async function retrySession() {
         <p v-if="auth.error" class="login-view__error" role="alert">
           {{ auth.error }}
         </p>
-        <button type="submit" :disabled="auth.busy">
+        <UiButton
+          type="submit"
+          variant="primary"
+          size="large"
+          block
+          :loading="auth.busy"
+        >
           {{ auth.busy ? "正在验证…" : "登录平台" }}
-        </button>
+        </UiButton>
       </form>
       <div v-if="showSessionRetry" class="login-view__retry" role="status">
         <span>上次会话尚未恢复，可能是网络波动。</span>
@@ -195,7 +202,7 @@ async function retrySession() {
 .login-view input {
   width: 100%;
   min-height: 46px;
-  border: 1px solid rgba(120, 180, 220, 0.22);
+  border: 1px solid var(--color-input-border);
   border-radius: var(--radius-control);
   padding: 0 13px;
   outline: none;
@@ -204,28 +211,17 @@ async function retrySession() {
 }
 
 .login-view input:focus {
-  border-color: var(--color-primary-bright);
-  box-shadow: 0 0 0 3px rgba(40, 224, 200, 0.12);
-}
-
-.login-view button {
-  min-height: 46px;
-  border: 0;
-  border-radius: var(--radius-button);
-  background: var(--color-primary);
-  color: #fff;
-  cursor: pointer;
-  font-weight: 700;
-}
-
-.login-view button:disabled {
-  cursor: wait;
-  opacity: 0.65;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-ring);
 }
 
 .login-view__error {
   margin: -4px 0;
-  color: #ff8e8b;
+  border: 1px solid var(--color-danger-soft-border);
+  border-radius: var(--radius-button);
+  padding: 9px 12px;
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
   font-size: 12px;
 }
 
@@ -242,7 +238,7 @@ async function retrySession() {
   font-size: 12px;
 }
 
-/* 需完整覆盖 .login-view button 的提交按钮样式（同特异性，靠后定义）。 */
+/* 重试入口为文字型按钮；提交按钮已由 UiButton 承载，不再参与本条样式。 */
 .login-view__retry button {
   min-height: 0;
   border: 0;

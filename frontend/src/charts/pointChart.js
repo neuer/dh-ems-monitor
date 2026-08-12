@@ -4,6 +4,7 @@ import {
 } from "../utils/time.js";
 import { LEVEL_HEX } from "../utils/alarmMeta.js";
 import { escapeHtml } from "../utils/html.js";
+import { CHART_COLORS, hexToRgba } from "./chartTokens.js";
 
 const SOURCE_LABELS = {
   realtime: "实时",
@@ -14,11 +15,15 @@ const SOURCE_LABELS = {
 
 // 阈值线用告警级别色。ECharts option 读不到 CSS 变量，统一取
 // alarmMeta 的 LEVEL_HEX（字面值，与 tokens.css 的 --level-* 一致）。
-export function buildPointChartOption(point, series) {
+// 原型趋势卡为无轴纯净面积图：坐标轴标签/网格一律隐藏,读数交给 tooltip。
+// opts.color 供趋势页按系列调色板覆盖测点类型默认色。
+export function buildPointChartOption(point, series, opts = {}) {
   if (!point || series?.point_id !== point.resource_id) {
     throw new TypeError("point chart resource mismatch");
   }
-  const color = point.spot_type === 2 ? "#6b5bd0" : "#0f9d8f";
+  const color =
+    opts.color ??
+    (point.spot_type === 2 ? CHART_COLORS.diPurple : CHART_COLORS.primary);
   const runs = sourceRuns(series.points, point.spot_type === 2);
   const thresholds = thresholdLines(point.event_rules);
   const timestamps = series.points.map((sample) => sample.timestamp);
@@ -38,7 +43,7 @@ export function buildPointChartOption(point, series) {
           label: {
             show: true,
             position: "insideEndTop",
-            color: "#64708a",
+            color: CHART_COLORS.muted,
             fontSize: 10,
           },
           data: thresholds,
@@ -48,10 +53,10 @@ export function buildPointChartOption(point, series) {
     animationDuration: 260,
     color: [color],
     grid: {
-      left: 10,
-      right: 18,
+      left: 8,
+      right: 8,
       top: 24,
-      bottom: 16,
+      bottom: 8,
       containLabel: true,
     },
     tooltip: {
@@ -99,10 +104,13 @@ export function buildPointChartOption(point, series) {
     xAxis: {
       type: "time",
       boundaryGap: false,
-      axisLine: { lineStyle: { color: "#e4e8ee" } },
+      axisLine: { show: false },
       axisTick: { show: false },
+      // 原型趋势卡为无轴纯净面积图,标签隐藏;保留 Shanghai 刻度格式化
+      // 契约(formatter 受 device-detail 规格约束),便于需要时重新开启。
       axisLabel: {
-        color: "#9aa4b2",
+        show: false,
+        color: CHART_COLORS.faint,
         fontFamily: "JetBrains Mono",
         fontSize: 10,
         hideOverlap: true,
@@ -118,7 +126,8 @@ export function buildPointChartOption(point, series) {
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: {
-        color: "#9aa4b2",
+        show: false,
+        color: CHART_COLORS.faint,
         fontFamily: "JetBrains Mono",
         fontSize: 10,
         formatter:
@@ -127,9 +136,7 @@ export function buildPointChartOption(point, series) {
                 point.mapperValues?.[String(value)] ?? String(value)
             : undefined,
       },
-      splitLine: {
-        lineStyle: { color: "#eef1f5", type: "dashed" },
-      },
+      splitLine: { show: false },
     },
     series: runs.map((run, index) => ({
       name: SOURCE_LABELS[run.source],
@@ -140,6 +147,7 @@ export function buildPointChartOption(point, series) {
       symbolSize: 5,
       sampling: point.spot_type === 2 ? undefined : "lttb",
       step: point.spot_type === 2 ? "end" : false,
+      smooth: point.spot_type !== 2,
       connectNulls: false,
       lineStyle: {
         width: 2,
@@ -154,14 +162,26 @@ export function buildPointChartOption(point, series) {
       emphasis: {
         scale: 7,
         itemStyle: {
-          color: "#fff",
+          color: CHART_COLORS.onPrimary,
           borderColor: color,
           borderWidth: 2.5,
         },
       },
       areaStyle:
         run.source === "realtime" || run.source === "aggregate"
-          ? { color, opacity: 0.08 }
+          ? {
+              color: {
+                type: "linear",
+                x: 0,
+                y: 0,
+                x2: 0,
+                y2: 1,
+                colorStops: [
+                  { offset: 0, color: hexToRgba(color, 0.3) },
+                  { offset: 1, color: hexToRgba(color, 0.02) },
+                ],
+              },
+            }
           : undefined,
       markLine: index === 0 ? markLine : undefined,
     })),
@@ -213,7 +233,7 @@ function thresholdLines(rules) {
   const seen = new Set();
   for (const rule of rules) {
     if (rule.disabled === "true") continue;
-    const color = LEVEL_HEX[Number(rule.level) - 1] || "#e5701a";
+    const color = LEVEL_HEX[Number(rule.level) - 1] || CHART_COLORS.valueWarning;
     addThreshold(
       lines,
       seen,
@@ -228,7 +248,7 @@ function thresholdLines(rules) {
       rule.restore_operator,
       rule.restore_operand,
       "恢复阈值",
-      "#0f9d8f",
+      CHART_COLORS.primary,
     );
   }
   return lines;

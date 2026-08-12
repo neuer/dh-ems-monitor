@@ -17,6 +17,8 @@ defineOptions({ name: "SystemSettingsView" });
 const store = useSystemStore();
 const auth = useAuthStore();
 const feedback = ref("");
+// success / error / note 三态：保存结果必须分流，失败不得用成功色。
+const feedbackTone = ref("success");
 const isAdmin = computed(() => auth.user?.role === "admin");
 const draft = reactive({
   ems: {
@@ -227,6 +229,7 @@ async function save() {
   if (Object.keys(smsPatch).length > 0) patch.sms = smsPatch;
 
   if (Object.keys(patch).length === 0) {
+    feedbackTone.value = "note";
     feedback.value = "设置没有变更，无需保存";
     return;
   }
@@ -236,13 +239,16 @@ async function save() {
     draft.wecom_webhook_url = "";
     draft.smtp.password = "";
     draft.sms.app_secret = "";
+    feedbackTone.value = "success";
     feedback.value = "系统设置已保存；EMS 连接参数在 collector 下一次安全重连时生效，通知渠道由 worker 定时自动重载，采集与补数参数在 collector 重启后生效";
   } catch {
     // store.saveSettings 已把服务端 detail 拼进 settingsError；
-    // actionError 与固定文案依次为兜底。
+    // actionError 与固定文案依次为兜底。读出后清空，避免与顶部错误横幅双份同现。
+    feedbackTone.value = "error";
     feedback.value = store.settingsError
       || store.actionError
       || "保存失败，请核对设置值";
+    store.settingsError = "";
   }
 }
 
@@ -563,7 +569,11 @@ function lines(value) {
       </div>
 
       <footer class="settings-actions">
-        <span v-if="feedback" role="status">{{ feedback }}</span>
+        <span
+          v-if="feedback"
+          :class="`settings-actions__feedback--${feedbackTone}`"
+          role="status"
+        >{{ feedback }}</span>
         <UiButton
           data-action="save-settings"
           variant="primary"
@@ -574,6 +584,9 @@ function lines(value) {
         </UiButton>
       </footer>
     </template>
+    <p v-else class="settings-loading" role="status">
+      正在载入系统设置…
+    </p>
   </section>
 </template>
 
@@ -590,9 +603,9 @@ function lines(value) {
   justify-content: space-between;
   margin-bottom: 20px;
   padding: 20px 22px;
-  border: 1px solid #dfe5ec;
-  border-radius: 16px;
-  background: linear-gradient(115deg, #fff, #f4faf9);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-modal);
+  background: var(--gradient-hero);
 }
 
 .system-settings__hero > div:first-child > span,
@@ -643,10 +656,10 @@ function lines(value) {
 .settings-feedback {
   margin-bottom: 14px;
   padding: 10px 13px;
-  border: 1px solid #f1c6c4;
-  border-radius: 9px;
-  background: #fff5f4;
-  color: #b6312e;
+  border: 1px solid var(--color-danger-soft-border);
+  border-radius: var(--radius-button);
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
   font-size: 13px;
 }
 
@@ -660,9 +673,9 @@ function lines(value) {
 .settings-card {
   padding: 20px 22px;
   border: 1px solid var(--color-border);
-  border-radius: 14px;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(20, 32, 50, 0.04);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .settings-card--wide {
@@ -683,8 +696,8 @@ function lines(value) {
 
 .settings-card header > b {
   padding: 4px 9px;
-  border-radius: 20px;
-  background: rgba(15, 157, 143, 0.1);
+  border-radius: var(--radius-pill);
+  background: var(--color-primary-soft);
   color: var(--color-primary-hover);
   font-size: 11px;
 }
@@ -714,13 +727,17 @@ function lines(value) {
 
 .settings-field > span {
   display: flex;
-  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
   color: var(--color-muted);
   font-size: 12px;
 }
 
 .settings-field i {
-  color: var(--color-primary);
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-hover);
   font-size: 10px;
   font-style: normal;
 }
@@ -730,9 +747,9 @@ function lines(value) {
   width: 100%;
   min-height: 42px;
   border: 1px solid var(--color-input-border);
-  border-radius: 9px;
+  border-radius: var(--radius-button);
   outline: none;
-  background: #fff;
+  background: var(--color-surface);
   padding: 9px 11px;
   color: var(--color-ink);
   font: inherit;
@@ -749,7 +766,7 @@ function lines(value) {
 .settings-provider {
   margin-top: 16px;
   padding-top: 16px;
-  border-top: 1px solid #edf0f4;
+  border-top: 1px solid var(--color-divider);
 }
 
 .settings-provider:first-of-type {
@@ -778,20 +795,24 @@ function lines(value) {
 .settings-field input:focus,
 .settings-field textarea:focus {
   border-color: var(--color-primary);
-  box-shadow: 0 0 0 3px rgba(15, 157, 143, 0.12);
+  box-shadow: 0 0 0 3px var(--color-primary-ring);
 }
 
 .settings-toggle {
   display: flex;
-  min-height: 42px;
+  min-height: 44px;
   align-items: center;
   gap: 10px;
   padding: 8px 11px;
   border: 1px solid var(--color-border);
-  border-radius: 9px;
+  border-radius: var(--radius-button);
 }
 
 .settings-toggle input {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0;
   accent-color: var(--color-primary);
 }
 
@@ -815,15 +836,21 @@ function lines(value) {
   font-size: 11px;
 }
 
+.settings-loading {
+  margin: 48px 0;
+  color: var(--color-faint);
+  text-align: center;
+}
+
 .settings-lock {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 14px;
   padding: 10px 12px;
-  border: 1px solid #d9e8e5;
-  border-radius: 9px;
-  background: #f4faf9;
+  border: 1px solid var(--color-primary-border);
+  border-radius: var(--radius-button);
+  background: var(--color-primary-soft);
   font-size: 12px;
 }
 
@@ -850,15 +877,27 @@ function lines(value) {
   gap: 14px;
   margin-top: 20px;
   padding: 12px 16px;
-  border: 1px solid #dfe5ec;
-  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
   background: rgba(255, 255, 255, 0.95);
-  box-shadow: 0 -6px 18px rgba(20, 32, 50, 0.06);
+  /* 上向投影为 sticky 栏专有形态，tokens 无对应值，保留硬编码 */
+  box-shadow: var(--shadow-sticky);
   backdrop-filter: blur(10px);
 }
 
 .settings-actions span {
-  color: var(--color-primary-hover);
   font-size: 12px;
+}
+
+.settings-actions__feedback--note {
+  color: var(--color-muted);
+}
+
+.settings-actions__feedback--success {
+  color: var(--color-primary-hover);
+}
+
+.settings-actions__feedback--error {
+  color: var(--color-danger);
 }
 </style>

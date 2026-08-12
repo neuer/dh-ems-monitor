@@ -151,7 +151,7 @@ tbody tr:last-child td {
 
 .data-table__empty {
   height: 160px;
-  color: var(--color-disabled);
+  color: var(--color-faint);
   text-align: center;
 }
 </style>

@@ -304,7 +304,7 @@ function detailLabel(row) {
       </div>
     </section>
 
-    <footer class="notification-log__pagination">
+    <footer v-if="store.logTotal > 0" class="notification-log__pagination">
       <span>
         共 <strong>{{ store.logTotal }}</strong> 条 · 每页 {{ store.logPageSize }} 条
       </span>
@@ -380,7 +380,7 @@ function detailLabel(row) {
   gap: 5px;
   padding: 8px 16px;
   border: 1px solid var(--color-border);
-  border-radius: 10px;
+  border-radius: var(--radius-panel);
   background: var(--color-surface);
 }
 
@@ -423,7 +423,6 @@ function detailLabel(row) {
   min-width: 0;
   flex: 1;
   border: 0;
-  outline: 0;
   color: var(--color-ink);
   font: inherit;
   font-size: 13px;
@@ -461,27 +460,25 @@ function detailLabel(row) {
 
 .filter-line button {
   min-height: 30px;
-  padding: 0 11px;
-  border: 1px solid transparent;
-  border-radius: 20px;
-  background: transparent;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
   color: var(--color-muted);
   cursor: pointer;
   font: inherit;
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .filter-line button.active {
-  border-color: #17263f;
+  border-color: var(--color-sidebar);
   background: var(--color-sidebar);
-  color: var(--color-surface);
+  color: var(--color-on-dark-accent);
 }
 
 .filter-line .filter-line__reset {
   margin-left: auto;
-  border-color: var(--color-border);
-  border-radius: 8px;
-  background: var(--color-surface);
+  border-radius: var(--radius-control);
 }
 
 .notification-log__error {
@@ -490,10 +487,10 @@ function detailLabel(row) {
   gap: 12px;
   margin-bottom: 14px;
   padding: 10px 14px;
-  border: 1px solid rgba(229, 50, 47, 0.2);
-  border-radius: 9px;
-  background: rgba(229, 50, 47, 0.06);
-  color: var(--color-danger);
+  border: 1px solid var(--color-danger-soft-border);
+  border-radius: var(--radius-button);
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
   font-size: 12px;
 }
 
@@ -516,8 +513,8 @@ function detailLabel(row) {
   padding: 0 18px;
   background: var(--color-surface-muted);
   color: var(--color-recovered);
-  font-size: 11px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .notification-table__row {
@@ -525,6 +522,10 @@ function detailLabel(row) {
   padding: 0 18px;
   border-top: 1px solid var(--color-divider);
   font-size: 12px;
+}
+
+.notification-table__row:hover {
+  background: var(--color-row-hover);
 }
 
 .notification-table__row > div {
@@ -540,7 +541,7 @@ function detailLabel(row) {
   overflow: hidden;
   margin-top: 3px;
   color: var(--color-faint);
-  font-size: 10px;
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -587,7 +588,7 @@ function detailLabel(row) {
 
 .notification-table__empty {
   padding: 46px;
-  color: var(--color-muted);
+  color: var(--color-faint);
   font-size: 12px;
   text-align: center;
 }
@@ -616,24 +617,24 @@ function detailLabel(row) {
 
 .notification-log__pagination button {
   min-width: 34px;
-  min-height: 34px;
+  min-height: 32px;
   border: 1px solid var(--color-border);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
+  padding: 0 10px;
   background: var(--color-surface);
   color: var(--color-muted);
   cursor: pointer;
-  font: inherit;
-  font-size: 11px;
+  font-size: 13px;
 }
 
 .notification-log__pagination button.active {
-  border-color: var(--color-primary);
-  background: var(--color-primary);
-  color: var(--color-surface);
+  border-color: var(--color-sidebar);
+  background: var(--color-sidebar);
+  color: var(--color-on-primary);
 }
 
 .notification-log__pagination button:disabled {
   cursor: not-allowed;
-  opacity: 0.45;
+  color: var(--color-disabled);
 }
 </style>

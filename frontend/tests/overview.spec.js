@@ -644,6 +644,11 @@ describe("overview state and prototype-preserving view", () => {
     expect(wrapper.text()).toContain("回风温度过高");
     expect(wrapper.findAll("[data-subsystem]")).toHaveLength(10);
     expect(wrapper.find(".overview-mobile__hero").exists()).toBe(true);
+    // 移动端 KPI 与桌面同 5 卡(2-2-1),首卡"活动告警"红卡可点进告警中心
+    const mobileKpis = wrapper.findAll(".overview-mobile__kpi");
+    expect(mobileKpis).toHaveLength(5);
+    expect(mobileKpis[0].text()).toContain("活动告警");
+    expect(mobileKpis[0].element.tagName).toBe("BUTTON");
     expect(
       wrapper
         .findAll(".overview-kpi")

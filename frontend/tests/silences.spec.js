@@ -342,11 +342,17 @@ describe("silence rules state and same-language view", () => {
       store.actionError = "删除静默规则失败";
       throw new Error("删除静默规则失败");
     });
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     const remove = wrapper.findAll("button").find(
       (button) => button.text() === "删除",
     );
     await remove.trigger("click");
+    await flushPromises();
+    // 原生 confirm 已改为 UiModal 确认弹层：确认前不得触发删除
+    expect(store.remove).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain("删除后该规则立即退出通知降噪");
+    await wrapper
+      .find("[data-testid='silence-remove-confirm']")
+      .trigger("click");
     await flushPromises();
 
     const feedback = wrapper.find(".silence-feedback");

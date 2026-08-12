@@ -286,9 +286,9 @@ function daysAgoInput(days, endOfDay = false) {
   justify-content: space-between;
   margin-bottom: 16px;
   padding: 20px 22px;
-  border: 1px solid #dfe5ec;
-  border-radius: 16px;
-  background: linear-gradient(115deg, var(--color-surface), #f6f8fb);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-modal);
+  background: var(--gradient-hero);
 }
 
 .audit-log__hero > div:first-child > span {
@@ -348,15 +348,21 @@ function daysAgoInput(days, endOfDay = false) {
 
 .audit-filters input,
 .audit-filters select {
-  min-height: 40px;
-  border: 1px solid #d7dde5;
-  border-radius: 8px;
+  min-height: 42px;
+  border: 1px solid var(--color-input-border);
+  border-radius: var(--radius-control);
   outline: none;
   background: var(--color-surface);
   padding: 0 10px;
   color: var(--color-ink);
   font: inherit;
   font-size: 12px;
+}
+
+.audit-filters input:focus,
+.audit-filters select:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-ring);
 }
 
 .audit-filters > div {
@@ -367,17 +373,20 @@ function daysAgoInput(days, endOfDay = false) {
 .audit-log__error {
   margin-bottom: 14px;
   padding: 10px 13px;
-  border: 1px solid #f1c6c4;
-  border-radius: 9px;
-  background: #fff5f4;
-  color: #b6312e;
+  border: 1px solid var(--color-danger-soft-border);
+  border-radius: var(--radius-button);
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
   font-size: 13px;
 }
 
 .audit-table {
+  /* overflow: clip 不产生滚动容器，sticky 表头相对页面滚动生效；
+     不支持的浏览器回退 hidden（sticky 静默失效，与现状一致）。 */
   overflow: hidden;
+  overflow: clip;
   border: 1px solid var(--color-border);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
   background: var(--color-surface);
 }
 
@@ -391,21 +400,33 @@ function daysAgoInput(days, endOfDay = false) {
 }
 
 .audit-table__head {
+  position: sticky;
+  z-index: 1;
+  top: 0;
   padding: 10px 16px;
-  background: #f7f8fa;
-  color: #7b8799;
-  font-size: 11px;
-  font-weight: 700;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
+  color: var(--color-recovered);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .audit-table__item {
   border-top: 1px solid var(--color-divider);
 }
 
+.audit-table__head + .audit-table__item {
+  border-top: 0;
+}
+
 .audit-table__row {
   min-height: 58px;
   padding: 8px 16px;
   font-size: 12px;
+}
+
+.audit-table__row:hover {
+  background: var(--color-row-hover);
 }
 
 .audit-table__row time {
@@ -432,8 +453,8 @@ function daysAgoInput(days, endOfDay = false) {
 .audit-table__row > b {
   width: fit-content;
   padding: 3px 8px;
-  border-radius: 20px;
-  background: rgba(15, 157, 143, 0.11);
+  border-radius: var(--radius-pill);
+  background: var(--color-primary-soft);
   color: var(--color-primary-hover);
   font-size: 11px;
 }
@@ -448,27 +469,33 @@ function daysAgoInput(days, endOfDay = false) {
 }
 
 .audit-table__row button {
-  min-height: 32px;
+  min-height: 34px;
+  padding: 0 8px;
   border: 0;
+  border-radius: var(--radius-control);
   background: transparent;
-  color: var(--color-primary);
+  color: var(--color-primary-hover);
   cursor: pointer;
   font: inherit;
   font-size: 11px;
+}
+
+.audit-table__row button:hover {
+  background: var(--color-primary-soft);
 }
 
 .audit-diff {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: 1px;
-  border-top: 1px solid #e9edf2;
-  background: #e9edf2;
+  border-top: 1px solid var(--color-divider);
+  background: var(--color-divider);
 }
 
 .audit-diff section {
   min-width: 0;
   padding: 13px 16px;
-  background: #fafbfc;
+  background: var(--color-surface-muted);
 }
 
 .audit-diff span {

@@ -11,3 +11,5 @@ coverage/
 tmp/
 output/
 artifacts/restore-drills/
+.firecrawl/
+frontend/.polish/

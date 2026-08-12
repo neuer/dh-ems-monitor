@@ -43,6 +43,17 @@
   --color-on-dark-faint: #6f8ba3;
   --color-recovered: #8a94a3;
   --color-error-text: #c02f2c;
+  --color-on-primary: #ffffff;
+  --color-on-dark-bright: #cfe0ee;
+  --color-primary-ring: rgba(15, 157, 143, 0.14);
+  --color-primary-focus: rgba(15, 157, 143, 0.24);
+  --color-danger-soft: #fff5f4;
+  --color-danger-soft-border: #f1c6c4;
+  --color-warning-soft: #fff8e8;
+  --color-warning-soft-border: rgba(230, 154, 0, 0.24);
+  --color-warning-soft-text: #8a6200;
+  --color-recovered-soft: rgba(138, 148, 163, 0.14);
+  --gradient-hero: linear-gradient(115deg, #ffffff, #f6fbfa 55%, #eef8f6);
   --color-value-normal: #0c9a6e;
   --color-value-warning: #e5701a;
   --color-connect: #12b3a3;
@@ -91,6 +102,7 @@
   --radius-pill: 20px;
 
   --shadow-card: 0 1px 3px rgba(20, 32, 50, 0.04);
+  --shadow-sticky: 0 -6px 18px rgba(20, 32, 50, 0.06);
   --shadow-hover: 0 4px 14px rgba(15, 157, 143, 0.12);
   --shadow-sheet: -14px 0 34px rgba(0, 0, 0, 0.22);
   --shadow-modal: 0 30px 80px rgba(0, 0, 0, 0.4);

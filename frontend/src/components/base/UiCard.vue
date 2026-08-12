@@ -21,9 +21,9 @@ defineProps({
       <slot name="header">
         <div class="ui-card__heading">
           <h2 v-if="title" class="ui-card__title">{{ title }}</h2>
-          <p v-if="subtitle" class="ui-card__subtitle">{{ subtitle }}</p>
         </div>
       </slot>
+      <p v-if="subtitle" class="ui-card__subtitle">{{ subtitle }}</p>
       <div v-if="$slots.actions" class="ui-card__actions">
         <slot name="actions" />
       </div>
@@ -80,9 +80,14 @@ defineProps({
 }
 
 .ui-card__subtitle {
-  margin: 3px 0 0;
+  margin: 0 0 0 auto;
   color: var(--color-faint);
   font-size: 12px;
+  text-align: right;
+}
+
+.ui-card__subtitle + .ui-card__actions {
+  margin-left: 12px;
 }
 
 .ui-card__actions {

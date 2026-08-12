@@ -7,6 +7,7 @@ import {
 } from "vue";
 import { useRouter } from "vue-router";
 
+import { CHART_COLORS } from "../charts/chartTokens.js";
 import TrendChart from "../components/base/TrendChart.vue";
 import { useStatisticsStore } from "../stores/statistics.js";
 import { toShanghaiInput } from "../stores/trends.js";
@@ -68,7 +69,7 @@ const chartOption = computed(() => ({
     right: 0,
     itemWidth: 9,
     itemHeight: 9,
-    textStyle: { color: "#64708a", fontSize: 11 },
+    textStyle: { color: CHART_COLORS.muted, fontSize: 11 },
   },
   tooltip: {
     trigger: "axis",
@@ -77,15 +78,15 @@ const chartOption = computed(() => ({
   xAxis: {
     type: "category",
     data: (store.stats?.daily || []).map((item) => item.date.slice(5)),
-    axisLine: { lineStyle: { color: "#d9e0e9" } },
+    axisLine: { lineStyle: { color: CHART_COLORS.border } },
     axisTick: { show: false },
-    axisLabel: { color: "#7d889a", fontSize: 10 },
+    axisLabel: { color: CHART_COLORS.muted, fontSize: 10 },
   },
   yAxis: {
     type: "value",
     minInterval: 1,
-    axisLabel: { color: "#7d889a", fontSize: 10 },
-    splitLine: { lineStyle: { color: "#edf0f4" } },
+    axisLabel: { color: CHART_COLORS.muted, fontSize: 10 },
+    splitLine: { lineStyle: { color: CHART_COLORS.divider } },
   },
   series: LEVELS.map((level) => ({
     name: `${level.value}级 ${level.name}`,
@@ -186,7 +187,9 @@ function levelPercentage(level) {
           ALARM INTELLIGENCE · ASIA/SHANGHAI
         </p>
         <h1>告警统计分析</h1>
-        <p>每个告警 GUID 独立计数，所有卡片、排行和趋势随时间范围联动。</p>
+        <p class="statistics-toolbar__desc">
+          每个告警 GUID 独立计数，所有卡片、排行和趋势随时间范围联动。
+        </p>
       </div>
       <div class="statistics-toolbar__controls">
         <div class="statistics-segments" aria-label="统计时间范围">
@@ -201,13 +204,12 @@ function levelPercentage(level) {
             {{ option.name }}
           </button>
         </div>
-        <label class="statistics-switch">
+        <label class="statistics-silenced">
           <input
             type="checkbox"
             :checked="store.includeSilenced"
             @change="toggleIncluded"
           >
-          <span aria-hidden="true" />
           包含静默 / 屏蔽
         </label>
       </div>
@@ -236,7 +238,9 @@ function levelPercentage(level) {
           required
         >
       </label>
-      <button type="submit" :disabled="store.loading">应用</button>
+      <button type="submit" :disabled="store.loading">
+        {{ store.loading ? "应用中…" : "应用" }}
+      </button>
     </form>
 
     <div v-if="store.error" class="statistics-error" role="alert">
@@ -249,22 +253,24 @@ function levelPercentage(level) {
       :aria-busy="store.loading"
     >
       <article class="metric-card metric-card--primary">
-        <span>告警总量</span>
+        <span class="metric-card__label">告警总量<i aria-hidden="true" /></span>
         <strong>{{ store.stats?.total ?? "—" }}</strong>
         <small>{{ deltaLabel(store.stats?.delta_pct ?? null) }}</small>
       </article>
       <article class="metric-card">
-        <span>平均 MTTA</span>
+        <span class="metric-card__label">平均 MTTA<i aria-hidden="true" /></span>
         <strong>{{ formatDuration(store.stats?.mtta_avg_s) }}</strong>
         <small>产生 → 平台本地确认</small>
       </article>
       <article class="metric-card">
-        <span>MTTA 中位数</span>
+        <span class="metric-card__label">MTTA 中位数<i aria-hidden="true" /></span>
         <strong>{{ formatDuration(store.stats?.mtta_median_s) }}</strong>
         <small>降低极端时长干扰</small>
       </article>
       <article class="metric-card">
-        <span>平均恢复时长 · MTTR</span>
+        <span class="metric-card__label">
+          平均恢复时长 · MTTR<i aria-hidden="true" />
+        </span>
         <strong>{{ formatDuration(store.stats?.mttr_avg_s) }}</strong>
         <small>产生 → EMS / 对账恢复</small>
       </article>
@@ -417,37 +423,39 @@ function levelPercentage(level) {
 <style scoped>
 .statistics-view {
   display: grid;
-  gap: 14px;
-  padding: 18px 20px 32px;
+  min-width: 920px;
+  gap: 16px;
+  padding: 24px 26px 48px;
   color: var(--color-ink);
 }
 
 .statistics-toolbar {
   display: flex;
-  min-height: 82px;
-  align-items: flex-start;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 24px;
-  padding: 4px 2px;
+  padding: 20px 22px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-modal);
+  background: var(--gradient-hero);
 }
 
 .statistics-toolbar h1 {
-  margin: 3px 0 4px;
-  font-family: var(--font-display);
-  font-size: 25px;
-  letter-spacing: 0.2px;
+  margin: 4px 0 5px;
+  font-size: 24px;
 }
 
-.statistics-toolbar p {
+.statistics-toolbar__desc {
   margin: 0;
-  color: #738095;
-  font-size: 12px;
+  color: var(--color-muted);
+  font-size: 13px;
 }
 
 .statistics-toolbar__eyebrow {
-  color: var(--color-primary) !important;
+  margin: 0;
+  color: var(--color-primary);
   font-family: var(--font-mono);
-  font-size: 9px !important;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 1.2px;
 }
@@ -456,89 +464,50 @@ function levelPercentage(level) {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding-top: 6px;
 }
 
 .statistics-segments {
   display: flex;
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-  background: #fff;
+  align-items: center;
+  gap: 8px;
 }
 
 .statistics-segments button {
-  min-height: 31px;
-  padding: 0 13px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #6f7b8e;
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-muted);
   cursor: pointer;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 13px;
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
 }
 
 .statistics-segments button.active {
-  background: var(--color-primary-soft);
-  color: var(--color-primary-hover);
+  border-color: var(--color-sidebar);
+  background: var(--color-sidebar);
+  color: var(--color-on-dark-accent);
 }
 
-.statistics-switch {
+.statistics-silenced {
   display: flex;
-  min-height: 38px;
   align-items: center;
-  gap: 7px;
-  padding: 0 11px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-  background: #fff;
-  color: #5f6b7d;
+  gap: 6px;
+  color: var(--color-muted);
   cursor: pointer;
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 12px;
+  white-space: nowrap;
 }
 
-.statistics-switch input {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.statistics-switch > span {
-  position: relative;
-  width: 30px;
-  height: 17px;
-  border-radius: 9px;
-  background: #cbd3de;
-  transition: background 160ms ease;
-}
-
-.statistics-switch > span::after {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 13px;
-  height: 13px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(20, 32, 50, 0.2);
-  content: "";
-  transition: transform 160ms ease;
-}
-
-.statistics-switch input:checked + span {
-  background: var(--color-primary);
-}
-
-.statistics-switch input:checked + span::after {
-  transform: translateX(13px);
-}
-
-.statistics-switch input:focus-visible + span {
-  outline: 2px solid var(--color-info);
-  outline-offset: 2px;
+.statistics-silenced input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--color-primary);
 }
 
 .statistics-custom {
@@ -548,7 +517,7 @@ function levelPercentage(level) {
   padding: 11px 14px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
-  background: #fff;
+  background: var(--color-surface);
   box-shadow: var(--shadow-card);
 }
 
@@ -558,7 +527,7 @@ function levelPercentage(level) {
 }
 
 .statistics-custom label span {
-  color: #788498;
+  color: var(--color-muted);
   font-size: 10px;
   font-weight: 600;
 }
@@ -566,19 +535,24 @@ function levelPercentage(level) {
 .statistics-custom input {
   height: 34px;
   padding: 0 10px;
-  border: 1px solid #dfe4eb;
-  border-radius: 7px;
+  border: 1px solid var(--color-input-border);
+  border-radius: var(--radius-control);
   color: var(--color-ink);
   font: 11px var(--font-mono);
+}
+
+.statistics-custom input:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-ring);
 }
 
 .statistics-custom button {
   height: 34px;
   padding: 0 15px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-button);
   background: var(--color-primary);
-  color: #fff;
+  color: var(--color-on-primary);
   cursor: pointer;
   font-size: 11px;
   font-weight: 700;
@@ -586,76 +560,76 @@ function levelPercentage(level) {
 
 .statistics-error {
   padding: 10px 13px;
-  border: 1px solid #f2b9b7;
-  border-radius: 8px;
-  background: #fff2f1;
-  color: #a52622;
-  font-size: 12px;
+  border: 1px solid var(--color-danger-soft-border);
+  border-radius: var(--radius-button);
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
+  font-size: 13px;
 }
 
 .statistics-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  gap: 16px;
 }
 
 .metric-card {
-  position: relative;
   display: grid;
   min-height: 116px;
   align-content: center;
-  gap: 5px;
-  padding: 17px 18px;
-  overflow: hidden;
+  gap: 4px;
+  padding: 18px 20px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
-  background: #fff;
+  background: var(--color-surface);
   box-shadow: var(--shadow-card);
 }
 
-.metric-card::after {
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: 64px;
-  height: 3px;
-  background: #d7e0ea;
-  content: "";
+.metric-card__label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--color-muted);
+  font-size: 13px;
 }
 
-.metric-card--primary::after {
+.metric-card__label i {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--color-faint);
+}
+
+.metric-card--primary .metric-card__label i {
   background: var(--color-primary);
-}
-
-.metric-card > span {
-  color: #6f7b8e;
-  font-size: 11px;
-  font-weight: 600;
 }
 
 .metric-card > strong {
   font-family: var(--font-display);
-  font-size: 27px;
+  font-size: 30px;
   font-weight: 700;
+  line-height: 1.2;
   letter-spacing: 0.2px;
 }
 
 .metric-card > small {
-  color: #8a95a6;
-  font-size: 9px;
+  color: var(--color-faint);
+  font-size: 12px;
 }
 
 .statistics-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 16px;
 }
 
 .statistics-card {
   padding: 15px 17px 17px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
-  background: #fff;
+  background: var(--color-surface);
   box-shadow: var(--shadow-card);
 }
 
@@ -675,7 +649,7 @@ function levelPercentage(level) {
 }
 
 .statistics-card__index {
-  color: #b0bac8;
+  color: var(--color-faint);
   font: 700 10px/20px var(--font-mono);
 }
 
@@ -687,13 +661,13 @@ function levelPercentage(level) {
 
 .statistics-card header p {
   margin: 2px 0 0;
-  color: #a0a9b7;
+  color: var(--color-faint);
   font: 700 8px var(--font-mono);
   letter-spacing: 1px;
 }
 
 .statistics-card header > small {
-  color: #8792a2;
+  color: var(--color-faint);
   font-size: 9px;
 }
 
@@ -748,7 +722,7 @@ function levelPercentage(level) {
 }
 
 .type-distribution > div > span {
-  color: #8894a5;
+  color: var(--color-faint);
   font: 9px var(--font-mono);
 }
 
@@ -764,7 +738,7 @@ function levelPercentage(level) {
 
 .level-distribution small,
 .type-distribution small {
-  color: #8c97a7;
+  color: var(--color-faint);
   text-align: right;
   font: 9px var(--font-mono);
 }
@@ -805,11 +779,10 @@ function levelPercentage(level) {
 .ranking-list button:focus-visible {
   border-radius: 7px;
   background: var(--color-row-hover);
-  outline: none;
 }
 
 .ranking-list button > span {
-  color: #9ba5b4;
+  color: var(--color-faint);
   font: 700 10px var(--font-mono);
 }
 
@@ -831,7 +804,7 @@ function levelPercentage(level) {
 
 .ranking-list small {
   margin-top: 2px;
-  color: #8b96a6;
+  color: var(--color-faint);
   font: 8px var(--font-mono);
 }
 
@@ -857,7 +830,12 @@ function levelPercentage(level) {
 
 @media (max-width: 1100px) {
   .statistics-toolbar {
+    align-items: flex-start;
     flex-direction: column;
+  }
+
+  .statistics-silenced {
+    min-height: 44px;
   }
 
   .statistics-metrics {

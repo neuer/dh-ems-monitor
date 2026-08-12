@@ -43,6 +43,14 @@ const rangeOptions = [
 const selectedPointValue = computed(() =>
   store.selectedPoint ? formatPointValue(store.selectedPoint) : null,
 );
+// location 是 EMS 原始斜杠路径（可能极长），头部只展示末两级空间名，
+// 完整路径放 title 提示。
+const deviceLocation = computed(() => {
+  const parts = (store.device?.location || "")
+    .split("/")
+    .filter((segment) => segment.trim().length > 0);
+  return parts.length ? parts.slice(-2).join(" · ") : "位置未知";
+});
 const chartOption = computed(() => {
   if (
     !store.selectedPoint ||
@@ -66,9 +74,7 @@ const pointSheetStyle = computed(() => ({
   transition: sheetDragging.value
     ? "none"
     : "transform var(--transition-sheet)",
-  boxShadow: sheetOffset.value
-    ? "-14px 0 34px rgba(0,0,0,.22)"
-    : undefined,
+  boxShadow: sheetOffset.value ? "var(--shadow-sheet)" : undefined,
 }));
 
 function queryValue(value) {
@@ -299,7 +305,9 @@ onBeforeUnmount(() => store.stop());
         <div class="device-heading__identity">
           <h1>{{ store.device.name }}</h1>
           <span>{{ store.device.device_type || "未分类设备" }}</span>
-          <small>{{ store.device.location || "位置未知" }}</small>
+          <small :title="store.device.location || null">
+            {{ deviceLocation }}
+          </small>
         </div>
         <span
           class="device-heading__status"
@@ -525,7 +533,21 @@ onBeforeUnmount(() => store.stop());
         </div>
       </template>
       <div v-else class="point-detail__empty">
-        <span aria-hidden="true">⌁</span>
+        <svg
+          width="56"
+          height="40"
+          viewBox="0 0 56 40"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M2 22h14l6-14 8 26 6-12h18"
+            stroke="currentColor"
+            stroke-width="2.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
         <p>选择测点查看实时曲线与详情</p>
       </div>
     </aside>
@@ -578,12 +600,12 @@ onBeforeUnmount(() => store.stop());
 .device-row {
   display: flex;
   width: 100%;
-  min-height: 52px;
+  min-height: 46px;
   align-items: center;
   gap: 9px;
   border: 0;
   border-radius: var(--radius-control);
-  padding: 8px 10px;
+  padding: 6px 10px;
   background: transparent;
   cursor: pointer;
   text-align: left;
@@ -632,7 +654,7 @@ onBeforeUnmount(() => store.stop());
   border-radius: var(--radius-pill);
   padding: 1px 6px;
   background: var(--color-danger);
-  color: #fff;
+  color: var(--color-on-primary);
   font-family: var(--font-mono);
   font-size: 10px;
 }
@@ -650,10 +672,10 @@ onBeforeUnmount(() => store.stop());
   align-items: center;
   gap: 8px;
   margin-bottom: 12px;
-  border: 1px solid rgba(229, 50, 47, 0.24);
-  border-radius: var(--radius-control);
+  border: 1px solid var(--color-danger-soft-border);
+  border-radius: var(--radius-button);
   padding: 10px 12px;
-  background: rgba(229, 50, 47, 0.06);
+  background: var(--color-danger-soft);
   color: var(--color-error-text);
   font-size: 13px;
 }
@@ -705,7 +727,7 @@ onBeforeUnmount(() => store.stop());
   flex: none;
   border-radius: var(--radius-pill);
   padding: 3px 10px;
-  background: rgba(15, 157, 143, 0.12);
+  background: var(--color-primary-soft);
   color: var(--color-primary-hover);
   font-size: 12px;
   font-weight: 600;
@@ -811,8 +833,8 @@ onBeforeUnmount(() => store.stop());
 
 .point-value {
   color: var(--color-ink);
-  font-family: var(--font-mono);
-  font-size: 18px;
+  font-family: var(--font-display);
+  font-size: 22px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -866,6 +888,11 @@ onBeforeUnmount(() => store.stop());
   min-height: 0;
   flex: none;
   overflow-y: auto;
+  background: var(--color-canvas);
+}
+
+/* 空态与画布同色、无分隔线；选中测点后才呈现面板白底与左边框 */
+.point-detail--open {
   border-left: 1px solid var(--color-border);
   background: var(--color-surface);
 }
@@ -917,7 +944,7 @@ onBeforeUnmount(() => store.stop());
   border: 1px solid var(--color-border);
   border-radius: 7px;
   padding: 0 4px;
-  background: #fff;
+  background: var(--color-surface);
   color: var(--color-muted);
   cursor: pointer;
   font-size: 11px;
@@ -1052,10 +1079,10 @@ onBeforeUnmount(() => store.stop());
   flex-direction: column;
   gap: 4px;
   margin-top: 16px;
-  border: 1px solid #cdeee8;
+  border: 1px solid var(--color-primary-border);
   border-radius: var(--radius-panel);
   padding: 14px;
-  background: #f0faf8;
+  background: var(--color-primary-soft);
   color: var(--color-primary-hover);
   font-size: 12px;
 }
@@ -1073,8 +1100,8 @@ onBeforeUnmount(() => store.stop());
   text-align: center;
 }
 
-.point-detail__empty > span {
-  font-size: 42px;
+.point-detail__empty svg {
+  display: block;
 }
 
 .point-detail__mobile-heading {
@@ -1117,7 +1144,7 @@ onBeforeUnmount(() => store.stop());
     border: 1px solid var(--color-border);
     border-radius: var(--radius-pill);
     padding: 0 15px;
-    background: #fff;
+    background: var(--color-surface);
   }
 
   .device-row--active {
@@ -1265,7 +1292,7 @@ onBeforeUnmount(() => store.stop());
     border: 0;
     padding: 0;
     background: transparent;
-    color: #9fb8cc;
+    color: var(--color-sidebar-text);
     cursor: pointer;
     font-size: 30px;
   }

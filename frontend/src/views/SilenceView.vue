@@ -56,6 +56,8 @@ const feedback = ref("");
 // 反馈条色调：success 成功 / warning 部分失败 / error 失败
 const feedbackTone = ref("success");
 const editorError = ref("");
+// 待确认的删除目标：非空时打开 UiModal 确认弹层（替代原生 confirm）
+const pendingRemove = ref(null);
 const draft = reactive(emptyDraft());
 let scopeTimer = null;
 
@@ -161,6 +163,8 @@ async function runScopeSearch() {
   await store.searchScopes(draft.scope_type, scopeQuery.value);
   scopeError.value =
     !store.scopeOptions.length && store.actionError ? store.actionError : "";
+  // 搜索失败也会点亮页面反馈条（actionError），色调不能停留在成功色
+  if (scopeError.value) feedbackTone.value = "error";
 }
 
 function toggleLevel(level) {
@@ -270,8 +274,13 @@ async function toggleRule(rule) {
   }
 }
 
-async function removeRule(rule) {
-  if (!window.confirm(`删除“${rule.scope_name}”的静默规则？`)) return;
+function askRemove(rule) {
+  pendingRemove.value = rule;
+}
+
+async function confirmRemove() {
+  const rule = pendingRemove.value;
+  if (!rule) return;
   feedback.value = "";
   try {
     await store.remove(rule.id);
@@ -283,6 +292,8 @@ async function removeRule(rule) {
     }
   } catch {
     feedbackTone.value = "error";
+  } finally {
+    pendingRemove.value = null;
   }
 }
 
@@ -342,7 +353,7 @@ function formatTime(value) {
           {{ filter.name }}
         </button>
       </div>
-      <span class="silence-count">共 {{ store.rules.length }} 条</span>
+      <span class="silence-count">共 <b>{{ store.rules.length }}</b> 条</span>
       <UiButton
         v-if="isAdmin"
         data-testid="silence-create"
@@ -363,7 +374,11 @@ function formatTime(value) {
       {{ store.actionError || feedback }}
     </p>
 
-    <section class="silence-table" data-testid="silence-table">
+    <section
+      class="silence-table"
+      data-testid="silence-table"
+      :aria-busy="store.loading"
+    >
       <div
         class="silence-grid silence-grid--head"
         :class="{ 'silence-grid--admin': isAdmin }"
@@ -422,7 +437,7 @@ function formatTime(value) {
             <button type="button" @click="toggleRule(rule)">
               {{ rule.enabled ? "停用" : "启用" }}
             </button>
-            <button type="button" class="danger" @click="removeRule(rule)">
+            <button type="button" class="danger" @click="askRemove(rule)">
               删除
             </button>
           </span>
@@ -592,6 +607,41 @@ function formatTime(value) {
         </UiButton>
       </template>
     </UiModal>
+
+    <UiModal
+      :open="pendingRemove !== null"
+      title="删除静默规则"
+      width="460px"
+      :dismissible="!store.mutating"
+      @close="pendingRemove = null"
+    >
+      <div v-if="pendingRemove" class="silence-confirm">
+        <p class="silence-confirm__target">
+          <strong>{{ pendingRemove.scope_name }}</strong>
+          <span>
+            {{ scopeTypeName(pendingRemove.scope_type) }} ·
+            {{ scheduleText(pendingRemove) }} ·
+            {{ levelNames(pendingRemove.levels) }}
+          </span>
+        </p>
+        <p class="silence-confirm__note">
+          删除后该规则立即退出通知降噪，此操作不可恢复。
+        </p>
+      </div>
+      <template #footer>
+        <UiButton :disabled="store.mutating" @click="pendingRemove = null">
+          取消
+        </UiButton>
+        <UiButton
+          variant="danger"
+          :loading="store.mutating"
+          data-testid="silence-remove-confirm"
+          @click="confirmRemove"
+        >
+          确认删除
+        </UiButton>
+      </template>
+    </UiModal>
   </main>
 </template>
 
@@ -599,7 +649,7 @@ function formatTime(value) {
 .silence-workspace {
   display: flex;
   height: 100%;
-  min-width: 900px;
+  min-width: 920px;
   min-height: 0;
   flex-direction: column;
   gap: 14px;
@@ -630,7 +680,7 @@ function formatTime(value) {
 .silence-segments button {
   min-height: 32px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-tag);
   padding: 0 14px;
   background: transparent;
   color: var(--color-muted);
@@ -639,8 +689,8 @@ function formatTime(value) {
 }
 
 .silence-segments button.active {
-  background: var(--color-primary-soft);
-  color: var(--color-primary-hover);
+  background: var(--color-sidebar);
+  color: var(--color-on-dark-accent);
   font-weight: 700;
 }
 
@@ -651,18 +701,31 @@ function formatTime(value) {
   font-size: 12px;
 }
 
+.silence-count b {
+  color: var(--color-primary);
+}
+
 .silence-feedback {
+  flex: none;
   margin: -4px 0;
+  border: 1px solid var(--color-primary-border);
+  border-radius: var(--radius-button);
+  padding: 10px 14px;
+  background: var(--color-primary-soft);
   color: var(--color-primary-hover);
   font-size: 12px;
 }
 
 .silence-feedback--warning {
-  color: var(--color-warning);
+  border-color: var(--color-warning-soft-border);
+  background: var(--color-warning-soft);
+  color: var(--color-warning-soft-text);
 }
 
 .silence-feedback--error {
-  color: var(--color-danger);
+  border-color: var(--color-danger-soft-border);
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
 }
 
 .silence-table {
@@ -774,8 +837,8 @@ function formatTime(value) {
 }
 
 .silence-state--disabled {
-  background: #f0f1f3;
-  color: #8d96a1;
+  background: var(--color-surface-subtle);
+  color: var(--color-faint);
 }
 
 .silence-actions {
@@ -785,7 +848,7 @@ function formatTime(value) {
 .silence-actions button {
   min-height: 34px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-tag);
   padding: 0 7px;
   background: transparent;
   color: var(--color-primary-hover);
@@ -807,7 +870,7 @@ function formatTime(value) {
   align-items: center;
   justify-content: center;
   gap: 12px;
-  color: var(--color-disabled);
+  color: var(--color-faint);
 }
 
 .silence-editor,
@@ -851,6 +914,12 @@ function formatTime(value) {
   opacity: 0;
 }
 
+/* 隐身 input 的焦点落到可见的 span 上，保证键盘焦点可辨 */
+.editor-segments input:focus-visible + span {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-ring);
+}
+
 .editor-segments span,
 .level-options button,
 .weekday-options button {
@@ -864,6 +933,12 @@ function formatTime(value) {
   color: var(--color-muted);
   cursor: pointer;
   font-size: 12px;
+}
+
+.editor-segments span:hover,
+.level-options button:hover,
+.weekday-options button:hover {
+  border-color: var(--color-primary-border);
 }
 
 .editor-segments input:checked + span,
@@ -917,7 +992,7 @@ function formatTime(value) {
 .editor-field input:focus,
 .editor-field textarea:focus {
   border-color: var(--color-primary);
-  box-shadow: 0 0 0 3px rgba(15, 157, 143, 0.14);
+  box-shadow: 0 0 0 3px var(--color-primary-ring);
 }
 
 .editor-field small {
@@ -985,6 +1060,43 @@ function formatTime(value) {
 .editor-error {
   margin: 0;
   color: var(--color-danger);
+  font-size: 12px;
+}
+
+.silence-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.silence-confirm__target {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  padding: 12px 14px;
+  background: var(--color-surface-muted);
+}
+
+.silence-confirm__target strong {
+  font-size: 14px;
+}
+
+.silence-confirm__target span {
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.silence-confirm__note {
+  margin: 0;
+  border: 1px solid var(--color-danger-soft-border);
+  border-radius: var(--radius-control);
+  padding: 8px 12px;
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
   font-size: 12px;
 }
 

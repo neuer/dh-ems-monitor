@@ -38,6 +38,8 @@ const editorError = ref("");
 const feedback = ref("");
 // 反馈条色调：success 成功 / warning 部分失败 / error 失败
 const feedbackTone = ref("success");
+// 待确认的删除目标：非空时打开 UiModal 确认弹层（替代原生 confirm）
+const pendingRemove = ref(null);
 const draft = reactive(emptyDraft());
 
 const isAdmin = computed(() => auth.user?.role === "admin");
@@ -205,10 +207,13 @@ async function toggleEndpoint(endpoint) {
   }
 }
 
-async function removeEndpoint(endpoint) {
-  if (!window.confirm(`删除 Webhook 端点“${endpoint.name}”？投递流水会保留。`)) {
-    return;
-  }
+function askRemove(endpoint) {
+  pendingRemove.value = endpoint;
+}
+
+async function confirmRemove() {
+  const endpoint = pendingRemove.value;
+  if (!endpoint) return;
   feedback.value = "";
   try {
     await store.remove(endpoint.id);
@@ -220,6 +225,8 @@ async function removeEndpoint(endpoint) {
     }
   } catch {
     feedbackTone.value = "error";
+  } finally {
+    pendingRemove.value = null;
   }
 }
 
@@ -357,13 +364,23 @@ function timeLabel(value) {
             {{ endpoint.fail_count }} / 20
           </span>
           <span class="webhook-actions" data-testid="webhook-row-actions">
-            <button type="button" @click="openEdit(endpoint)">编辑</button>
-            <button type="button" @click="toggleEndpoint(endpoint)">
+            <button
+              type="button"
+              :disabled="store.mutating"
+              @click="openEdit(endpoint)"
+            >
+              编辑
+            </button>
+            <button
+              type="button"
+              :disabled="store.mutating"
+              @click="toggleEndpoint(endpoint)"
+            >
               {{ endpoint.enabled ? "停用" : "启用" }}
             </button>
             <button
               type="button"
-              :disabled="store.testingId === endpoint.id"
+              :disabled="store.mutating || store.testingId === endpoint.id"
               @click="sendTest(endpoint)"
             >
               {{ store.testingId === endpoint.id ? "发送中…" : "发送测试" }}
@@ -371,7 +388,12 @@ function timeLabel(value) {
             <button type="button" @click="store.openDeliveries(endpoint.id)">
               流水
             </button>
-            <button type="button" class="danger" @click="removeEndpoint(endpoint)">
+            <button
+              type="button"
+              class="danger"
+              :disabled="store.mutating"
+              @click="askRemove(endpoint)"
+            >
               删除
             </button>
           </span>
@@ -534,33 +556,66 @@ function timeLabel(value) {
           </div>
         </template>
       </section>
-      <template #footer>
+      <template v-if="store.deliveriesTotal > 0" #footer>
         <span class="delivery-pagination">
           共 <strong>{{ store.deliveriesTotal }}</strong> 条
         </span>
-        <button
-          type="button"
-          :disabled="store.deliveriesPage <= 1"
-          @click="store.setDeliveriesPage(store.deliveriesPage - 1)"
+        <div class="delivery-pager">
+          <button
+            type="button"
+            :disabled="store.deliveriesPage <= 1"
+            @click="store.setDeliveriesPage(store.deliveriesPage - 1)"
+          >
+            上一页
+          </button>
+          <button
+            v-for="page in deliveryPageNumbers"
+            :key="page"
+            type="button"
+            :class="{ active: page === store.deliveriesPage }"
+            @click="store.setDeliveriesPage(page)"
+          >
+            {{ page }}
+          </button>
+          <button
+            type="button"
+            :disabled="store.deliveriesPage >= deliveryPageCount"
+            @click="store.setDeliveriesPage(store.deliveriesPage + 1)"
+          >
+            下一页
+          </button>
+        </div>
+      </template>
+    </UiModal>
+
+    <UiModal
+      :open="pendingRemove !== null"
+      title="删除 Webhook 端点"
+      width="460px"
+      :dismissible="!store.mutating"
+      @close="pendingRemove = null"
+    >
+      <div v-if="pendingRemove" class="webhook-confirm">
+        <p class="webhook-confirm__target">
+          <strong>{{ pendingRemove.name }}</strong>
+          <span>{{ pendingRemove.url }}</span>
+        </p>
+        <p class="webhook-confirm__note">
+          删除后不再向该端点投递新告警，此操作不可恢复；已产生的投递流水保留。
+        </p>
+      </div>
+      <template #footer>
+        <UiButton :disabled="store.mutating" @click="pendingRemove = null">
+          取消
+        </UiButton>
+        <UiButton
+          variant="danger"
+          :loading="store.mutating"
+          data-testid="webhook-remove-confirm"
+          @click="confirmRemove"
         >
-          上一页
-        </button>
-        <button
-          v-for="page in deliveryPageNumbers"
-          :key="page"
-          type="button"
-          :class="{ active: page === store.deliveriesPage }"
-          @click="store.setDeliveriesPage(page)"
-        >
-          {{ page }}
-        </button>
-        <button
-          type="button"
-          :disabled="store.deliveriesPage >= deliveryPageCount"
-          @click="store.setDeliveriesPage(store.deliveriesPage + 1)"
-        >
-          下一页
-        </button>
+          确认删除
+        </UiButton>
       </template>
     </UiModal>
   </main>
@@ -569,23 +624,29 @@ function timeLabel(value) {
 <style scoped>
 .webhook-access {
   display: flex;
-  height: 100%;
+  min-height: 280px;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 8px;
+  margin: 24px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
   color: var(--color-muted);
+  font-size: 13px;
 }
 
 .webhook-access strong {
   color: var(--color-ink);
-  font-size: 16px;
+  font-size: 18px;
 }
 
 .webhook-workspace {
   display: flex;
   height: 100%;
-  min-width: 960px;
+  min-width: 920px;
   min-height: 0;
   flex-direction: column;
   gap: 14px;
@@ -623,26 +684,24 @@ function timeLabel(value) {
 .webhook-feedback {
   flex: none;
   margin: 0;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-  padding: 8px 12px;
-  background: var(--color-surface);
-  color: var(--color-muted);
+  border: 1px solid var(--color-primary-border);
+  border-radius: var(--radius-button);
+  padding: 10px 14px;
+  background: var(--color-primary-soft);
+  color: var(--color-primary-hover);
   font-size: 12px;
 }
 
-.webhook-feedback--success {
-  color: var(--color-primary-hover);
-}
-
 .webhook-feedback--warning {
-  border-color: var(--color-warning);
-  color: var(--color-warning);
+  border-color: var(--color-warning-soft-border);
+  background: var(--color-warning-soft);
+  color: var(--color-warning-soft-text);
 }
 
 .webhook-feedback--error {
-  border-color: var(--color-danger);
-  color: var(--color-danger);
+  border-color: var(--color-danger-soft-border);
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
 }
 
 .webhook-table {
@@ -654,6 +713,7 @@ function timeLabel(value) {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
   background: var(--color-surface);
+  box-shadow: var(--shadow-card);
 }
 
 .webhook-grid {
@@ -666,16 +726,21 @@ function timeLabel(value) {
 
 .webhook-grid--head {
   position: sticky;
+  z-index: 2;
   top: 0;
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface-subtle);
-  color: var(--color-faint);
-  font-size: 11px;
-  font-weight: 700;
+  background: var(--color-surface-muted);
+  color: var(--color-recovered);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .webhook-row + .webhook-row {
-  border-top: 1px solid var(--color-border);
+  border-top: 1px solid var(--color-divider);
+}
+
+.webhook-row:hover {
+  background: var(--color-row-hover);
 }
 
 .webhook-name,
@@ -718,16 +783,22 @@ function timeLabel(value) {
 .webhook-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 3px;
 }
 
 .webhook-actions button {
+  min-height: 34px;
   border: 0;
+  border-radius: var(--radius-tag);
+  padding: 0 7px;
   background: transparent;
-  color: var(--color-primary);
+  color: var(--color-primary-hover);
   cursor: pointer;
-  font-size: 12px;
-  padding: 0;
+  font-size: 11px;
+}
+
+.webhook-actions button:hover:not(:disabled) {
+  background: var(--color-primary-soft);
 }
 
 .webhook-actions button:disabled {
@@ -756,17 +827,20 @@ function timeLabel(value) {
 }
 
 .webhook-editor fieldset {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   margin: 0;
-  padding: 10px 12px 12px;
+  border: 0;
+  padding: 0;
 }
 
 .webhook-editor legend {
-  color: var(--color-faint);
-  font-size: 11px;
+  margin-bottom: 6px;
+  padding: 0;
+  color: var(--color-ink-secondary);
+  font-size: 13px;
   font-weight: 700;
-  padding: 0 4px;
 }
 
 .editor-field {
@@ -781,11 +855,17 @@ function timeLabel(value) {
 }
 
 .editor-field input {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-  font-size: 13px;
   min-height: 36px;
+  border: 1px solid var(--color-input-border);
+  border-radius: var(--radius-control);
   padding: 0 10px;
+  outline: none;
+  font-size: 13px;
+}
+
+.editor-field input:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-ring);
 }
 
 .editor-field small {
@@ -808,25 +888,31 @@ function timeLabel(value) {
 
 .level-options {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .level-options button {
+  display: flex;
+  min-height: 38px;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-control);
   background: var(--color-surface);
   color: var(--color-muted);
   cursor: pointer;
   font-size: 12px;
-  min-height: 30px;
-  padding: 0 14px;
+}
+
+.level-options button:hover {
+  border-color: var(--color-primary-border);
 }
 
 .level-options button.active {
-  border-color: var(--color-primary);
+  border-color: var(--color-primary-border);
   background: var(--color-primary-soft);
-  color: var(--color-primary);
+  color: var(--color-primary-hover);
   font-weight: 700;
 }
 
@@ -850,16 +936,21 @@ function timeLabel(value) {
 
 .delivery-grid--head {
   position: sticky;
+  z-index: 2;
   top: 0;
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface-subtle);
-  color: var(--color-faint);
-  font-size: 11px;
-  font-weight: 700;
+  background: var(--color-surface-muted);
+  color: var(--color-recovered);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .delivery-row + .delivery-row {
-  border-top: 1px solid var(--color-border);
+  border-top: 1px solid var(--color-divider);
+}
+
+.delivery-row:hover {
+  background: var(--color-row-hover);
 }
 
 .delivery-time {
@@ -876,7 +967,80 @@ function timeLabel(value) {
 
 .delivery-pagination {
   margin-right: auto;
-  color: var(--color-faint);
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.delivery-pagination strong {
+  color: var(--color-primary);
+  font-family: var(--font-mono);
+}
+
+.delivery-pager {
+  display: flex;
+  gap: 5px;
+}
+
+.delivery-pager button {
+  min-width: 34px;
+  min-height: 32px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  padding: 0 10px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.delivery-pager button.active {
+  border-color: var(--color-sidebar);
+  background: var(--color-sidebar);
+  color: var(--color-on-primary);
+}
+
+.delivery-pager button:disabled {
+  cursor: not-allowed;
+  color: var(--color-disabled);
+}
+
+.webhook-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.webhook-confirm__target {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  padding: 12px 14px;
+  background: var(--color-surface-muted);
+}
+
+.webhook-confirm__target strong {
+  font-size: 14px;
+}
+
+.webhook-confirm__target span {
+  overflow: hidden;
+  color: var(--color-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.webhook-confirm__note {
+  margin: 0;
+  border: 1px solid var(--color-danger-soft-border);
+  border-radius: var(--radius-control);
+  padding: 8px 12px;
+  background: var(--color-danger-soft);
+  color: var(--color-error-text);
   font-size: 12px;
 }
 </style>

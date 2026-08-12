@@ -4,7 +4,7 @@ import globals from "globals";
 
 export default [
   {
-    ignores: ["dist/", "coverage/"],
+    ignores: ["dist/", "coverage/", ".polish/"],
   },
   js.configs.recommended,
   ...pluginVue.configs["flat/essential"],

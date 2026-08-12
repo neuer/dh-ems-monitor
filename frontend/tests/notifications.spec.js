@@ -553,7 +553,8 @@ describe("notification configuration and logs views", () => {
     setActivePinia(pinia);
     const store = useNotificationStore();
     store.logs = [];
-    store.logTotal = 0;
+    // total=0 时整条分页不渲染，这里给非零总数以断言页大小文案
+    store.logTotal = 25;
     store.logError = "通知记录暂时不可用";
     store.logPageSize = 20;
     store.logInitialized = true;
